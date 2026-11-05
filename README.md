@@ -4,7 +4,7 @@
 
 **面向 Ascend NPU 的 TorchTitan 训练扩展**
 
-[快速开始](#快速开始) · [模型与配方](#模型文档) · [文档导航](#文档导航) · [社区交流](#社区交流) · [参与贡献](#开发)
+[快速开始](#快速开始) · [模型与配方](#模型文档) · [文档导航](#文档导航) · [社区交流](#社区交流) · [参与贡献](#开发) · [问题反馈](https://gitcode.com/Ascend/torchtitan-ascend/issues)
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
