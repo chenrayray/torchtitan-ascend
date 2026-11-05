@@ -20,7 +20,7 @@
 
 ## 快速开始
 
-当前安装指南面向 **A5（Ascend 950）、Linux aarch64、Python 3.12 和 CANN 9.2.0**。完整依赖版本、安装步骤及其他硬件的兼容性入口见[安装指南](INSTALL.md)。
+当前安装指南面向 **Ascend 950、Linux aarch64、Python 3.12 和 CANN 9.2.0**。完整依赖版本、安装步骤及其他硬件的兼容性入口见[安装指南](INSTALL.md)。
 
 完成安装，并按[运行验证](INSTALL.md#运行验证)加载训练环境后，在 **TorchTitan 源码目录**执行单卡 Qwen3 debug 配方：
 
