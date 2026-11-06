@@ -2,7 +2,7 @@
 
 ## 环境要求
 
-- 硬件与系统：A5（Ascend 950）、Linux aarch64。
+- 硬件与系统：Ascend 950、Linux aarch64。
 - 软件：Python 3.12、CANN 9.2.0 及配套驱动和固件。
 - 构建工具：Git、支持 C++20 的编译器、Clang/LLD 和 zlib 开发库。
 

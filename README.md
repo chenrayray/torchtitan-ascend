@@ -4,25 +4,29 @@
 
 **面向 Ascend NPU 的 TorchTitan 训练扩展**
 
-[快速开始](#快速开始) · [模型与配方](#模型文档) · [文档导航](#文档导航) · [社区交流](#社区交流) · [参与贡献](#开发) · [问题反馈](https://gitcode.com/Ascend/torchtitan-ascend/issues)
-
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Status](https://img.shields.io/badge/Status-Alpha-E34F26)
 
+[快速开始](#快速开始) · [模型与配方](#模型与配方) · [文档导航](#文档导航) · [社区交流](#社区交流) · [参与贡献](#参与贡献) · [问题反馈](https://gitcode.com/Ascend/torchtitan-ascend/issues)
+
 </div>
 
-**TorchTitan-Ascend** 为 [TorchTitan](https://github.com/pytorch/torchtitan) 提供昇腾 NPU 适配与优化，复用上游训练流程、配置接口和并行能力，通过 Ascend 配方与组件 override 接入设备实现。
+**TorchTitan-Ascend** 为 [TorchTitan](https://github.com/pytorch/torchtitan) 提供昇腾 NPU 适配与优化，通过 Ascend 配方与组件 override 接入设备实现。
 
-- **上游能力复用**：沿用 TorchTitan 的训练入口、模型配置和并行机制，训练框架继续由上游维护。
-- **Ascend 组件优化**：通过 override 接入注意力、归一化及其他算子实现。
-- **模型配方入口**：提供 Qwen3、Qwen3.5、Kimi K3 和 DeepSeek V4.1 的 NPU 配方与使用文档。
+- **复用上游框架**：沿用 TorchTitan 的训练流程、配置接口和并行机制。
+- **接入 Ascend 优化**：提供注意力、归一化等组件的 NPU 实现。
+- **通过配方配置训练**：使用 Python 配方选择模型、数据与组件实现。
 
 ## 快速开始
 
-当前安装指南面向 **Ascend 950、Linux aarch64、Python 3.12 和 CANN 9.2.0**。完整依赖版本、安装步骤及其他硬件的兼容性入口见[安装指南](INSTALL.md)。
+### 1. 准备环境
 
-完成安装，并按[运行验证](INSTALL.md#运行验证)加载训练环境后，在 **TorchTitan 源码目录**执行单卡 Qwen3 debug 配方：
+按[安装指南](INSTALL.md)准备依赖，并完成[训练环境加载](INSTALL.md#运行验证)。当前安装基线为 Ascend 950、Linux aarch64、Python 3.12 和 CANN 9.2.0，对齐 TorchTitan 0.4.0；完整版本与其他硬件的兼容性入口见安装指南。
+
+### 2. 跑通单卡示例
+
+在 **TorchTitan 源码目录**执行 Qwen3 debug 配方：
 
 ```bash
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
@@ -30,9 +34,15 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     ./run_train.sh
 ```
 
-示例使用内置 tokenizer 和测试数据，随机初始化模型，预期运行 **10 步并正常退出**。其他模型的数据准备、配方与运行条件见下方模型文档。
+示例使用内置 tokenizer 和测试数据，随机初始化模型，预期运行 **10 步并正常退出**。
 
-## 模型文档
+### 3. 选择模型与数据
+
+通过 `MODULE` 指定 Python 配方模块，通过 `CONFIG` 选择其中返回训练配置的函数。按下方模型文档准备专用依赖与数据；使用本地文本数据可参考 [Qwen3.5 0.8B 数据准备](docs/models/qwen3_5.md#数据准备)和[自定义数据示例](docs/models/qwen3_5.md#自定义数据)。
+
+<a id="模型文档"></a>
+
+## 模型与配方
 
 | 模型 | 现有配方 | 数据类型 | 额外依赖 |
 |---|---|---|---|
@@ -41,32 +51,36 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 | [Kimi K3](docs/models/kimi_k3.md) | debug | 图文 | fla-npu 算子包 |
 | [DeepSeek V4.1](docs/models/deepseek_v4_1.md) | debug | 文本 | 基础环境 |
 
-现有配方不代表完整训练或所有并行组合已完成验证。具体运行条件、限制与验证证据见对应模型文档及公开评审记录；正式支持状态遵循[维护策略](docs/maintenance.md#2-基线与支持状态)。
+具体运行条件、限制与验证证据见对应模型文档及公开评审记录。现有配方不代表完整训练或所有并行组合已完成验证；正式支持状态遵循[维护策略](docs/maintenance.md#2-基线与支持状态)。
+
+<a id="文档"></a>
 
 ## 文档导航
 
-| 内容 | 入口 |
-|---|---|
-| 环境准备与最小运行 | [安装指南](INSTALL.md) |
-| 模型依赖、数据与训练配置 | [模型文档](#模型文档) |
-| 开发步骤与提交 PR | [贡献指南](CONTRIBUTING.md) |
-| 静态检查与测试 | [静态与文档检查](CONTRIBUTING.md#静态与文档检查)、[现有测试入口](CONTRIBUTING.md#现有测试入口) |
-| 代码与 Ascend 适配约束 | [开发规范](AGENTS.md) |
-| 维护、评审与验收规则 | [维护策略](docs/maintenance.md) |
+**使用与验证**
+
+- [安装指南](INSTALL.md)：环境、依赖与最小运行验证。
+- [模型与配方](#模型与配方)：模型依赖、数据准备与训练配置。
+- [测试入口](CONTRIBUTING.md#现有测试入口) · [CI 镜像与用例运行](ci/OVERVIEW.zh.md)：检查前提、执行方式与覆盖范围。
+
+**开发与扩展**
+
+- [贡献指南](CONTRIBUTING.md) · [开发规范](AGENTS.md) · [维护策略](docs/maintenance.md)：开发步骤、适配约束与评审规则。
+- [上游配置指南](https://github.com/pytorch/torchtitan/blob/45e33cd413b64cb37a7840cfd3c9765d3c639ae1/torchtitan/config/README.md) · [组件 override](https://github.com/pytorch/torchtitan/blob/45e33cd413b64cb37a7840cfd3c9765d3c639ae1/torchtitan/config/OVERRIDE.md)：本仓所用 TorchTitan 版本的接口参考；NPU 运行条件以本仓文档为准。
 
 ## 社区交流
 
-欢迎参与 [Ascend for PyTorch Distributed SIG](https://gitcode.com/Ascend/community/blob/master/AscendForPyTorch/sigs/distributed/README.md)，交流 TorchTitan 在昇腾平台上的使用经验，参与模型适配、分布式训练与性能优化讨论。
+欢迎参与 **[Ascend for PyTorch Distributed SIG](https://gitcode.com/Ascend/community/blob/master/AscendForPyTorch/sigs/distributed/README.md)**，交流使用经验，共同讨论模型适配、分布式训练与性能优化。
 
-- **参加 SIG 例会与技术讨论**：通过 [SIG 主页](https://gitcode.com/Ascend/community/blob/master/AscendForPyTorch/sigs/distributed/README.md#联系方式)了解会议日历、交流渠道和参与方式。
-- **报告问题或提出建议**：通过[本仓 Issues](https://gitcode.com/Ascend/torchtitan-ascend/issues)提交问题、需求和改进建议，便于公开跟踪与协作。
-- **参与设计讨论**：查看[架构设计讨论](https://gitcode.com/Ascend/torchtitan-ascend/issues/5)，了解已有方案与背景。
+[例会与交流方式](https://gitcode.com/Ascend/community/blob/master/AscendForPyTorch/sigs/distributed/README.md#联系方式) · [问题与建议](https://gitcode.com/Ascend/torchtitan-ascend/issues) · [架构设计讨论](https://gitcode.com/Ascend/torchtitan-ascend/issues/5)
 
-## 开发
+<a id="开发"></a>
 
-欢迎改进文档、参与验证和提交代码。按[贡献指南](CONTRIBUTING.md)准备环境、选择检查并提交 PR；没有 NPU 也可以参与文档和满足依赖条件的配置检查。
+## 参与贡献
 
-提交前请阅读[开发规范](AGENTS.md)，按改动范围完成[静态检查与相关测试](CONTRIBUTING.md#3-验证改动)，并在 PR 中记录实际验证结果。具体步骤见[提交 PR](CONTRIBUTING.md#4-提交-pr)。
+欢迎改进文档、参与验证和提交代码。没有 NPU 也可以参与文档和满足依赖条件的配置检查。
+
+从[贡献指南](CONTRIBUTING.md)开始，阅读[开发规范](AGENTS.md)，按改动范围完成[静态检查与相关测试](CONTRIBUTING.md#3-验证改动)，并在 [PR](CONTRIBUTING.md#4-提交-pr) 中记录实际验证结果。
 
 ## 许可证
 
