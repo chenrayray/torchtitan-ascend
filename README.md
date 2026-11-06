@@ -82,6 +82,10 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 从[贡献指南](CONTRIBUTING.md)开始，阅读[开发规范](AGENTS.md)，按改动范围完成[静态检查与相关测试](CONTRIBUTING.md#3-验证改动)，并在 [PR](CONTRIBUTING.md#4-提交-pr) 中记录实际验证结果。
 
+## 关于昇腾
+
+昇腾为基于华为昇腾 AI 处理器和软件的行业应用及服务提供全栈 AI 计算基础设施。您可以通过访问[昇腾社区](https://www.hiascend.com/zh/)，了解关于昇腾的更多信息。
+
 ## 许可证
 
 本项目采用 [Apache-2.0](LICENSE) 许可证。第三方组件归属见 [Third_Party_Open_Source_Software_Notice](Third_Party_Open_Source_Software_Notice)。
