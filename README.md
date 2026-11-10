@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 ![Status](https://img.shields.io/badge/Status-Alpha-E34F26)
 
-[快速开始](#快速开始) · [模型与配方](#模型与配方) · [文档导航](#文档导航) · [社区交流](#社区交流) · [参与贡献](#参与贡献) · [问题反馈](https://gitcode.com/Ascend/torchtitan-ascend/issues)
+[快速开始](#快速开始) · [特性](#特性) · [模型与配方](#模型与配方) · [文档导航](#文档导航) · [社区交流](#社区交流) · [参与贡献](#参与贡献) · [问题反馈](https://gitcode.com/Ascend/torchtitan-ascend/issues)
 
 </div>
 
@@ -41,6 +41,57 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 ### 3. 选择模型与数据
 
 通过 `MODULE` 指定 Python 配方模块，通过 `CONFIG` 选择其中返回训练配置的函数。按下方模型文档准备专用依赖与数据；使用本地文本数据可参考 [Qwen3.5 0.8B 数据准备](docs/models/qwen3_5.md#数据准备)和[自定义数据示例](docs/models/qwen3_5.md#自定义数据)。
+
+## 特性
+
+<table>
+<tr>
+<td valign="top" width="50%">
+
+**分布式并行**
+- FSDP2、HSDP 和 DDP
+- Tensor Parallel 和 Sequence Parallel
+- FSDP/DDP 与 TP、CP 的组合
+- Context Parallel：all-gather KV 和 Ulysses
+- Expert Parallel 与 FSDP、TP 的组合
+
+**显存与性能优化**
+- FlexAttention 和 varlen attention
+- Activation Checkpointing：Full、Selective 和 Regional
+- Regional `torch.compile`（RoPE 区域）
+- BF16 optimizer states
+
+**训练能力**
+- Grain data pipeline：packing、weighted mixing 和 checkpointable state
+- Pretraining、SFT（多轮对话 loss mask）和 LoRA
+- DistMuon、EMA 和 DeepSeek V3 Multi-token Prediction
+- Warmup-Stable-Decay LR schedule 和 Validation
+
+</td>
+<td valign="top" width="50%">
+
+**Checkpoint**
+- Distributed Checkpoint 保存与同拓扑恢复
+- 跨拓扑 model-only 恢复和异步保存
+- Hugging Face safetensors 直接加载与保存
+- HF 与 DCP 双向转换
+
+**调试与观测**
+- Metrics：loss、memory、throughput、TFLOPs 和 MFU
+- TensorBoard 和 W&B
+- Ascend Profiler 和 Memory Snapshot
+- Structured Logging
+- Deterministic Mode 和 Loss Comparison
+- SDC Replay
+
+**扩展机制**
+- Python recipes
+- Component Overrides
+- GraphTrainer
+
+</td>
+</tr>
+</table>
 
 <a id="模型文档"></a>
 
