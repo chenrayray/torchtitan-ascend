@@ -24,7 +24,7 @@
 
 ### 1. 准备环境
 
-按[安装指南](INSTALL.md)准备依赖，并完成[训练环境加载](INSTALL.md#运行验证)。当前安装基线为 Ascend 950、Linux aarch64、Python 3.12 和 CANN 9.2.0，对齐 TorchTitan 0.4.0；完整版本与其他硬件的兼容性入口见安装指南。
+按[安装指南](INSTALL.md)准备依赖，并完成[训练环境加载](INSTALL.md#运行验证)。当前安装基线为 Ascend 950PR&DT系列产品、Linux aarch64、Python 3.12 和 CANN 9.2.0，对齐 TorchTitan 0.4.0；完整版本与其他硬件的兼容性入口见安装指南。
 
 ### 2. 跑通单卡示例
 
