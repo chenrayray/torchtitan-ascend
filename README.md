@@ -16,9 +16,9 @@
 
 昇腾为基于华为昇腾 AI 处理器和软件的行业应用及服务提供全栈 AI 计算基础设施。您可以通过访问[昇腾社区](https://www.hiascend.com/zh/)，了解关于昇腾的更多信息。
 
-- **复用上游框架**：沿用 TorchTitan 的训练流程、配置接口和并行机制。
-- **接入 Ascend 优化**：提供注意力、归一化等组件的 NPU 实现。
-- **通过配方配置训练**：使用 Python 配方选择模型、数据与组件实现。
+- **PyTorch 原生训练**：复用 TorchTitan 的模型、训练流程与分布式并行能力，跟随上游持续演进。
+- **昇腾亲和优化**：通过组件 override 接入 NPU 注意力、归一化等算子实现，沿用上游训练接口。
+- **灵活的训练配方**：使用 Python 函数配置模型、数据和优化组件，从 debug 示例开始定制训练。
 
 ## 快速开始
 
@@ -93,8 +93,6 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 </tr>
 </table>
 
-<a id="模型文档"></a>
-
 ## 模型与配方
 
 | 模型 | 现有配方 | 数据类型 | 额外依赖 |
@@ -105,8 +103,6 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 | [DeepSeek V4.1](docs/models/deepseek_v4_1.md) | debug | 文本 | 基础环境 |
 
 具体运行条件、限制与验证证据见对应模型文档及公开评审记录。现有配方不代表完整训练或所有并行组合已完成验证；正式支持状态遵循[维护策略](docs/maintenance.md#2-基线与支持状态)。
-
-<a id="文档"></a>
 
 ## 文档导航
 
@@ -126,8 +122,6 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 欢迎参与 **[Ascend for PyTorch Distributed SIG](https://gitcode.com/Ascend/community/blob/master/AscendForPyTorch/sigs/distributed/README.md)**，交流使用经验，共同讨论模型适配、分布式训练与性能优化。
 
 [例会与交流方式](https://gitcode.com/Ascend/community/blob/master/AscendForPyTorch/sigs/distributed/README.md#联系方式) · [问题与建议](https://gitcode.com/Ascend/torchtitan-ascend/issues) · [架构设计讨论](https://gitcode.com/Ascend/torchtitan-ascend/issues/5)
-
-<a id="开发"></a>
 
 ## 参与贡献
 
