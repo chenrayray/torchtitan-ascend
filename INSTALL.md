@@ -14,7 +14,7 @@
 | Triton-Ascend | `3.6.0` |
 | TorchTitan | `0.4.0`，提交 `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
 
-A2 / A3 的兼容性状态见 [Issue #7](https://gitcode.com/Ascend/torchtitan-ascend/issues/7)，各模型的支持范围见[模型与配方](README.md#模型与配方)。
+Atlas A2系列产品 / Atlas A3系列产品 的兼容性状态见 [Issue #7](https://gitcode.com/Ascend/torchtitan-ascend/issues/7)，各模型的支持范围见[模型与配方](README.md#模型与配方)。
 
 ## 准备环境
 
