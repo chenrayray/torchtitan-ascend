@@ -115,7 +115,6 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 **开发与扩展**
 
 - [贡献指南](CONTRIBUTING.md) · [开发规范](AGENTS.md) · [维护策略](docs/maintenance.md)：开发步骤、适配约束与评审规则。
-- [上游配置指南](https://github.com/pytorch/torchtitan/blob/45e33cd413b64cb37a7840cfd3c9765d3c639ae1/torchtitan/config/README.md) · [组件 override](https://github.com/pytorch/torchtitan/blob/45e33cd413b64cb37a7840cfd3c9765d3c639ae1/torchtitan/config/OVERRIDE.md)：本仓所用 TorchTitan 版本的接口参考；NPU 运行条件以本仓文档为准。
 
 ## 社区交流
 
