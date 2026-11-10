@@ -14,7 +14,7 @@
 
 **TorchTitan-Ascend** 为 [TorchTitan](https://github.com/pytorch/torchtitan) 提供昇腾 NPU 适配与优化，通过 Ascend 配方与组件 override 接入设备实现。
 
-昇腾为基于华为昇腾 AI 处理器和软件的行业应用及服务提供全栈 AI 计算基础设施。您可以通过访问[昇腾社区](https://www.hiascend.com/zh/)，了解关于昇腾的更多信息。
+关于昇腾NPU：昇腾NPU（Neural Processing Unit，神经网络处理器）是华为开发的系列AI加速器。
 
 - **PyTorch 原生训练**：复用 TorchTitan 的模型、训练流程与分布式并行能力，跟随上游持续演进。
 - **昇腾亲和优化**：通过组件 override 接入 NPU 注意力、归一化等算子实现，沿用上游训练接口。
