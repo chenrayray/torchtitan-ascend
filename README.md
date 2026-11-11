@@ -128,6 +128,10 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 从[贡献指南](CONTRIBUTING.md)开始，阅读[开发规范](AGENTS.md)，按改动范围完成[静态检查与相关测试](CONTRIBUTING.md#3-验证改动)，并在 [PR](CONTRIBUTING.md#4-提交-pr) 中记录实际验证结果。
 
+## 免责声明
+
+本项目仅供调试和开发使用。使用者需自行确保所执行命令的安全性，并对使用过程中产生的数据做好权限控制。使用本项目即表示您同意并接受以上声明。
+
 ## 许可证
 
 本项目采用 [Apache-2.0](LICENSE) 许可证。第三方组件归属见 [Third_Party_Open_Source_Software_Notice](Third_Party_Open_Source_Software_Notice)。
