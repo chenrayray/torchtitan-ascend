@@ -7,7 +7,7 @@
 | Target | Image Name | Base Image |
 | ------ | ------ | ------ |
 | CPU | `torchtitan-ascend-ci:cpu` | `python:3.12-slim-bookworm` |
-| Atlas A2 series products NPU | `torchtitan-ascend-ci:a2` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
+| A2 NPU | `torchtitan-ascend-ci:a2` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
 
 The build entrypoint is `ci/build.sh`, the Dockerfile is `ci/Dockerfile`, and the default architecture is `linux/arm64`. The images install TorchTitan at `/opt/torchtitan` and preinstall this repository and its dependencies at `/opt/torchtitan-ascend` as the baseline environment. Tests run from `/opt/torchtitan`.
 
@@ -19,9 +19,9 @@ The image build prepares the baseline from `refactor/npu-override` in the [offic
 | PyTorch / torchvision | `2.15.0+cpu` / `0.29.2+cpu` |
 | TorchTitan | v0.4.0, commit `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
 | pytest | `8.3.5` |
-| Atlas A2 series products dependencies | CANN `9.2.0`, torch_npu, Triton-Ascend, `fla_npu` (`ascend910b`) |
+| A2 dependencies | CANN `9.2.0`, torch_npu, Triton-Ascend, `fla_npu` (`ascend910b`) |
 
-See [install.sh](install.sh) for the fixed commits and installation steps for Atlas A2 series products dependencies.
+See [install.sh](install.sh) for the fixed commits and installation steps for A2 dependencies.
 
 ## Build Images
 
@@ -38,7 +38,7 @@ Run from the repository root on an aarch64 build machine with Docker installed a
 # Build the CPU test image: torchtitan-ascend-ci:cpu
 bash ci/build.sh cpu
 
-# Build the Atlas A2 series products NPU test image: torchtitan-ascend-ci:a2
+# Build the A2 NPU test image: torchtitan-ascend-ci:a2
 bash ci/build.sh a2
 ```
 
@@ -51,21 +51,21 @@ Run the following commands inside the container using the source at `/opt/torcht
 | Target | Test List |
 | ------ | ------ |
 | CPU | `ci/testlists/cpu.txt` |
-| Atlas A2 series products single card | `ci/testlists/a2-1card.txt` |
-| Atlas A2 series products two cards | `ci/testlists/a2-2card.txt` |
-| Atlas A2 series products eight cards | `ci/testlists/a2-8card.txt` |
+| A2 single card | `ci/testlists/a2-1card.txt` |
+| A2 two cards | `ci/testlists/a2-2card.txt` |
+| A2 eight cards | `ci/testlists/a2-8card.txt` |
 
 ```bash
 # CPU
 bash /opt/torchtitan-ascend/ci/run-testlist.sh cpu
 
-# Atlas A2 series products single card
+# A2 single card
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-1card
 
-# Atlas A2 series products two cards
+# A2 two cards
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-2card
 
-# Atlas A2 series products eight cards
+# A2 eight cards
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
@@ -80,7 +80,7 @@ docker run --rm torchtitan-ascend-ci:cpu \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh cpu
 ```
 
-### Local Atlas A2 series products Validation
+### Local A2 Validation
 
 The following example runs the 8-card list. Run in Bash on a host with the Ascend driver installed and device IDs `0..7`:
 
@@ -121,7 +121,7 @@ Exit codes: `0` means no final failures were reported, `1` means failures remain
 | Target | Test File Location in This Repository | Test List |
 | ------ | ------ | ------ |
 | CPU | Matching path under `tests/unit_tests/cpu/` | `ci/testlists/cpu.txt` |
-| Atlas A2 series products | Same relative path as upstream under `tests/`, such as `tests/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
+| A2 | Same relative path as upstream under `tests/`, such as `tests/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
 
 Make changes on a personal branch in the host checkout. Prepare the complete test file when adaptation is required. When reusing an unchanged test from the pinned TorchTitan version, add only its list entry. CPU tests must run without NPU packages installed. Verify that each test file and node ID exists in the pinned upstream version. Same-path adaptations are allowed; do not add repository-specific test cases.
 
@@ -137,7 +137,7 @@ Assign each new NPU test to `a2-1card.txt`, `a2-2card.txt`, or `a2-8card.txt` ac
 
 ### 2. Prepare the Target Test Image
 
-Use the target CPU or Atlas A2 series products image; update the image when dependencies change.
+Use the target CPU or A2 image; update the image when dependencies change.
 
 ### 3. Start a Validation Container
 
@@ -149,7 +149,7 @@ docker run --rm -it torchtitan-ascend-ci:cpu bash
 ```
 
 ```bash
-# Atlas A2 series products
+# A2
 docker run --rm -it --network host --ipc host \
     --device=/dev/davinci{0..7} \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
@@ -160,7 +160,7 @@ docker run --rm -it --network host --ipc host \
 
 ### 4. Collect and Check New Tests
 
-Run inside the container. For Atlas A2 series products tests, replace `cpu` with the corresponding Atlas A2 series products list target:
+Run inside the container. For A2 tests, replace `cpu` with the corresponding A2 list target:
 
 ```bash
 cd /opt/torchtitan-ascend
@@ -177,7 +177,7 @@ Inside the corresponding container, run the complete list for its target:
 # From the checkout root inside the CPU container
 bash ci/run-testlist.sh cpu
 
-# From the checkout root inside the Atlas A2 series products container, select the allocated device count
+# From the checkout root inside the A2 container, select the allocated device count
 bash ci/run-testlist.sh a2-1card
 bash ci/run-testlist.sh a2-2card
 bash ci/run-testlist.sh a2-8card

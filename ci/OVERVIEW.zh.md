@@ -7,7 +7,7 @@
 | 目标 | 镜像名称 | 基础镜像 |
 | ------ | ------ | ------ |
 | CPU | `torchtitan-ascend-ci:cpu` | `python:3.12-slim-bookworm` |
-| Atlas A2系列产品 NPU | `torchtitan-ascend-ci:a2` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
+| A2 NPU | `torchtitan-ascend-ci:a2` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
 
 构建入口为 `ci/build.sh`，Dockerfile 为 `ci/Dockerfile`，默认架构为 `linux/arm64`。镜像将 TorchTitan 安装到 `/opt/torchtitan`，在 `/opt/torchtitan-ascend` 预装本仓及依赖，作为基础环境；测试在 `/opt/torchtitan` 下执行。
 
@@ -19,9 +19,9 @@
 | PyTorch / torchvision | `2.15.0+cpu` / `0.29.2+cpu` |
 | TorchTitan | v0.4.0，提交 `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
 | pytest | `8.3.5` |
-| Atlas A2系列产品 依赖 | CANN `9.2.0`、torch_npu、Triton-Ascend、`fla_npu`（`ascend910b`） |
+| A2 依赖 | CANN `9.2.0`、torch_npu、Triton-Ascend、`fla_npu`（`ascend910b`） |
 
-Atlas A2系列产品 依赖的固定提交和安装步骤见 [install.sh](install.sh)。
+A2 依赖的固定提交和安装步骤见 [install.sh](install.sh)。
 
 ## 构建镜像
 
@@ -38,7 +38,7 @@ Atlas A2系列产品 依赖的固定提交和安装步骤见 [install.sh](instal
 # 构建 CPU 测试镜像：torchtitan-ascend-ci:cpu
 bash ci/build.sh cpu
 
-# 构建 Atlas A2系列产品 NPU 测试镜像：torchtitan-ascend-ci:a2
+# 构建 A2 NPU 测试镜像：torchtitan-ascend-ci:a2
 bash ci/build.sh a2
 ```
 
@@ -51,21 +51,21 @@ bash ci/build.sh a2
 | 目标 | 用例清单 |
 | ------ | ------ |
 | CPU | `ci/testlists/cpu.txt` |
-| Atlas A2系列产品 单卡 | `ci/testlists/a2-1card.txt` |
-| Atlas A2系列产品 双卡 | `ci/testlists/a2-2card.txt` |
-| Atlas A2系列产品 8 卡 | `ci/testlists/a2-8card.txt` |
+| A2 单卡 | `ci/testlists/a2-1card.txt` |
+| A2 双卡 | `ci/testlists/a2-2card.txt` |
+| A2 8 卡 | `ci/testlists/a2-8card.txt` |
 
 ```bash
 # CPU
 bash /opt/torchtitan-ascend/ci/run-testlist.sh cpu
 
-# Atlas A2系列产品 单卡
+# A2 单卡
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-1card
 
-# Atlas A2系列产品 双卡
+# A2 双卡
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-2card
 
-# Atlas A2系列产品 8 卡
+# A2 8 卡
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
@@ -80,7 +80,7 @@ docker run --rm torchtitan-ascend-ci:cpu \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh cpu
 ```
 
-### 本地验证 Atlas A2系列产品
+### 本地验证 A2
 
 以下以 8 卡清单为例。由 Bash 执行，要求宿主机已安装昇腾驱动，设备编号为 `0..7`：
 
@@ -121,7 +121,7 @@ BATCH=100 bash ci/run-testlist.sh cpu --collect-only
 | 目标 | 本仓测试文件位置 | 登记清单 |
 | ------ | ------ | ------ |
 | CPU | `tests/unit_tests/cpu/` 下的对应路径 | `ci/testlists/cpu.txt` |
-| Atlas A2系列产品 | `tests/` 下与上游相同的相对路径，例如 `tests/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
+| A2 | `tests/` 下与上游相同的相对路径，例如 `tests/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
 
 在宿主机的本仓个人分支中修改。需要适配时，准备完整测试文件；直接复用固定版本 TorchTitan 已有且无需修改的测试时，只登记清单。CPU 用例应能在未安装 NPU 包的环境中运行。登记前确认测试文件和 node ID 存在于固定版本的上游仓库；可提交必要的同路径适配，不新增本仓自定义用例。
 
@@ -137,7 +137,7 @@ tests/unit_tests/cpu/config/test_configurable.py::TestConfigurable::test_valid_c
 
 ### 2. 准备对应测试镜像
 
-使用对应的 CPU 或 Atlas A2系列产品 镜像；依赖变更时更新镜像。
+使用对应的 CPU 或 A2 镜像；依赖变更时更新镜像。
 
 ### 3. 启动验证容器
 
@@ -149,7 +149,7 @@ docker run --rm -it torchtitan-ascend-ci:cpu bash
 ```
 
 ```bash
-# Atlas A2系列产品
+# A2
 docker run --rm -it --network host --ipc host \
     --device=/dev/davinci{0..7} \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
@@ -160,7 +160,7 @@ docker run --rm -it --network host --ipc host \
 
 ### 4. 收集并核对新增用例
 
-在容器内执行以下命令，Atlas A2系列产品 用例将 `cpu` 替换为对应的 Atlas A2系列产品 清单目标：
+在容器内执行以下命令，A2 用例将 `cpu` 替换为对应的 A2 清单目标：
 
 ```bash
 cd /opt/torchtitan-ascend
@@ -177,7 +177,7 @@ bash ci/run-testlist.sh cpu --collect-only
 # CPU 容器的待测仓库根目录
 bash ci/run-testlist.sh cpu
 
-# Atlas A2系列产品 容器的待测仓库根目录，按分配卡数执行对应清单
+# A2 容器的待测仓库根目录，按分配卡数执行对应清单
 bash ci/run-testlist.sh a2-1card
 bash ci/run-testlist.sh a2-2card
 bash ci/run-testlist.sh a2-8card
