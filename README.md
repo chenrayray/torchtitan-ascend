@@ -2,6 +2,11 @@
 
 # TorchTitan-Ascend
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/torchtitan-ascend-dark.svg">
+  <img src="docs/assets/torchtitan-ascend-light.svg" alt="TorchTitan and Ascend logos" width="560">
+</picture>
+
 **面向 Ascend NPU 的 TorchTitan 训练扩展**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
