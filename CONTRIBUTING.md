@@ -131,7 +131,11 @@ ASCEND_RT_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 \
 | 验证证据 | 按[验收规则](docs/maintenance.md#5-验收规则)记录；可记录在 issue、PR 或可追溯报告中，不强制入仓 |
 | 重要设计与策略提案 | 在社区创建 RFC issue，记录方案、讨论与决议，关联实现或文档 PR |
 
-新增补丁按[补丁准入与退出](docs/maintenance.md#补丁准入与退出)准备来源、适用范围、验证与维护记录，并取得适用的 SIG 决策。当前[源码补丁](fixes/README.md)与[运行时补丁](torchtitan_ascend/patches/README.md)分别记录实现；目录迁移不代表获得交付批准。
+新增补丁按[补丁准入与退出](docs/maintenance.md#补丁准入与退出)准备来源、适用范围、验证与维护记录，并取得适用的 SIG 决策。
+
+变更依赖源码补丁时，同步更新[安装补丁清单](fixes/README.md)和对应依赖版本的安装说明。
+
+运行时补丁的存放位置遵循[目录约定](torchtitan_ascend/patches/README.md#目录约定)。新增、移动或删除运行时补丁时，同步更新[运行时补丁清单](torchtitan_ascend/patches/README.md#当前修复)。
 
 RFC 决议形成后，长期维护规则与技术设计分别更新维护策略和架构或组件文档；任务、阶段计划及实验过程保留在 issue 或实验记录中。若复制模板正文到平台，将相对链接替换为所用分支或提交的完整 URL。
 
