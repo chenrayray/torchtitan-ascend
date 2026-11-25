@@ -20,6 +20,7 @@ from torchtitan.models.common.attention.cp_mla import (
 from torchtitan.models.common.attention.kda import InnerKDA, KDA
 from torchtitan.models.common.attention.mla import MLAAttention
 from torchtitan.models.kimi_k3.flavors import _kimi_k3_config, _vision_encoder_config
+from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 from torchtitan_recipes.tests.models.kimi_k3 import (
     _dist_muon_optimizer,
@@ -27,6 +28,7 @@ from torchtitan_recipes.tests.models.kimi_k3 import (
 )
 
 from torchtitan_ascend.config import override_target
+from torchtitan_ascend.overrides.common.metrics import BatchFlopsMetricsProcessor
 from torchtitan_ascend.overrides.moonep.experts import npu_moonep
 from torchtitan_ascend.overrides.moonep.training import MoonEPTrainer
 
@@ -34,7 +36,7 @@ _GATED_RMSNORM_REGION = "gated_rmsnorm"
 
 
 def kimi_k3_npu_adapter(config: Trainer.Config) -> None:
-    """Apply Ascend KDA kernels and runtime settings."""
+    """Apply Ascend KDA kernels, batch FLOPs metrics, and runtime settings."""
     from torchtitan_ascend.overrides.common.attention.kda import npu_kda
 
     config.model.local_compile_regions = [
@@ -43,6 +45,8 @@ def kimi_k3_npu_adapter(config: Trainer.Config) -> None:
         if region != _GATED_RMSNORM_REGION
     ]
     config.comm.train_timeout_seconds = max(config.comm.train_timeout_seconds, 600)
+    if type(config.metrics) is MetricsProcessor.Config:
+        config.metrics = derive(config.metrics, BatchFlopsMetricsProcessor.Config)
 
     config.override.imports = [
         *config.override.imports,

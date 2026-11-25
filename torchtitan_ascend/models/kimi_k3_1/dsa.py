@@ -442,6 +442,37 @@ class KimiDSAAttention(KimiMLAAttention):
             if not isinstance(self.inner_attention, KimiDSALatentAttention.Config):
                 raise ValueError("Kimi DSA requires KimiDSALatentAttention.Config.")
 
+        def flops_per_token(self, seq_len: int) -> int:
+            """Nominal DSA and indexer matmuls, without causal sparsity or replay."""
+            selected = min(seq_len, self.indexer.index_topk)
+            index_width = self.indexer.num_index_heads * self.indexer.index_head_dim
+            inner = self.inner_attention
+            latent = inner.kv_lora_rank
+            query_width = latent + inner.qk_rope_head_dim
+            # Full Top-K scores have no gradient; only selected scores train.
+            flops = (
+                6 * inner.n_heads * (query_width + latent) * selected
+                + 2 * index_width * seq_len
+            )
+            if self.inner_attention.aux_loss is not None:
+                flops += (
+                    6 * index_width * selected
+                    + 2 * inner.n_heads * query_width * selected
+                )
+            return flops
+
+        def batch_flops_per_token(self, seq_len: int) -> int:
+            """Adjust the batch estimator's 6P term for indexer projections."""
+            indexer = self.indexer
+            index_weights = sum(
+                projection.in_features * projection.out_features
+                for projection in (indexer.wq_b, indexer.wk, indexer.weights_proj)
+            )
+            # Inputs are detached, so only forward and weight gradients are needed.
+            # Without the auxiliary loss, the indexer has no backward consumer.
+            has_aux = self.inner_attention.aux_loss is not None
+            return self.flops_per_token(seq_len) - (2 if has_aux else 4) * index_weights
+
         @property
         def softmax_scale(self) -> float:
             return self.inner_attention.softmax_scale

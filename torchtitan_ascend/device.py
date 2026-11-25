@@ -21,6 +21,12 @@ def get_num_vector_cores() -> int:
     return torch.npu.get_device_properties(torch.npu.current_device()).vector_core_num
 
 
+@cache
+def get_cube_core_num() -> int:
+    """Cache the worker's Cube Core count after its device is selected."""
+    return torch.npu.get_device_properties(torch.npu.current_device()).cube_core_num
+
+
 def require_device(*supported: str, feature: str) -> None:
     """Require an NPU whose name starts with one of the supported model prefixes."""
     name = get_device_name()
