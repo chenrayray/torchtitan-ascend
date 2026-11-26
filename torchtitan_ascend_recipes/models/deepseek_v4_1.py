@@ -5,7 +5,7 @@
 # https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro
 #
 # Modification points:
-# 1. Add the V4.1 NPU debug training recipe;
+# 1. Add the V4.1 NPU debug training recipes;
 # 2. Enable RoPE, RMSNorm and SwiGLU overrides;
 # 3. Configure packed C4 data, AdamW and FSDP/TP/EP training.
 #
@@ -55,8 +55,16 @@ def npu_changes(config: Trainer.Config) -> None:
     )
     from torchtitan_ascend.overrides.common.norm import npu_rmsnorm
     from torchtitan_ascend.overrides.common.rope import npu_real_cache_rope
+    from torchtitan_ascend.overrides.deepseek_v4_1.mhc_post import ascendc_mhc_post
+    from torchtitan_ascend.overrides.deepseek_v4_1.mhc_pre import ascendc_mhc_pre
 
-    for override_fn in (npu_real_cache_rope, npu_rmsnorm, npu_shared_expert_swiglu):
+    for override_fn in (
+        npu_real_cache_rope,
+        npu_rmsnorm,
+        npu_shared_expert_swiglu,
+        ascendc_mhc_post,
+        ascendc_mhc_pre,
+    ):
         add_override(config, override_fn)
 
 

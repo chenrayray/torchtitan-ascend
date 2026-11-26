@@ -97,6 +97,7 @@ class _V41Sinkhorn(HcSplitSinkhorn):
 class HcPre(HcPre):
     """V4.1 HcPre: collapse with the incoming ``pre_mix``, emit the next one."""
 
+    hc_mult: int
     norm_eps: float
     hc_fn: torch.Tensor
     hc_scale: torch.Tensor

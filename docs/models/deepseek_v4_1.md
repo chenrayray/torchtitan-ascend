@@ -15,7 +15,7 @@
 | `deepseek_v4_1_debugmodel_npu` | 40 层 debug | 上游自带 tokenizer 和 C4 测试数据 |
 | `deepseek_v4_1_debugmodel_hyper_npu` | 40 层 debug，HyperParallel FSDP2 | 同上 |
 
-默认使用 BF16 混合精度、AdamW 和 eager 执行，并启用 Ascend RoPE、RMSNorm 和 SwiGLU override。最大上下文长度为 512，每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
+默认使用 BF16 混合精度、AdamW 和 eager 执行，并启用 Ascend RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。最大上下文长度为 512，每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
 
 两份配方共用上游 loss、优化器和训练入口。DeepSeek V4.1 的 Hyper 配方当前验证 TP=EP=1。CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。
 
@@ -39,7 +39,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 ## 自定义数据
 
-`deepseek_v4_1_debugmodel_npu()` 只接受 `tp` 和 `ep` 参数，数据源固定为 C4 测试数据。自定义数据和其他训练参数需在单独的配方模块中配置。
+debug 配方只接受 `tp` 和 `ep` 参数，数据源固定为 C4 测试数据。自定义数据和其他训练参数需在单独的配方模块中配置。
 
 默认 TP=1、EP=1，使用 FSDP2。TP 大于 1 时启用序列并行；TP 需满足 MoE 约束 `EP >= TP`。
 
