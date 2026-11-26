@@ -4,6 +4,8 @@
 
 完成[基础安装](../../INSTALL.md)。当前适配基于 TorchTitan `v0.4.0`（`45e33cd413b64cb37a7840cfd3c9765d3c639ae1`），无需额外安装模型专用算子包。
 
+选择 Hyper 配方时，按 [HyperParallel FSDP2 安装步骤](../../fixes/README.md#hyperparallel-fsdp2) 准备固定版本和补丁。
+
 ## 训练配置
 
 配置模块：`torchtitan_ascend_recipes.models.deepseek_v4_1`。
@@ -11,10 +13,11 @@
 | CONFIG | 模型 | 数据 |
 |---|---|---|
 | `deepseek_v4_1_debugmodel_npu` | 40 层 debug | 上游自带 tokenizer 和 C4 测试数据 |
+| `deepseek_v4_1_debugmodel_hyper_npu` | 40 层 debug，HyperParallel FSDP2 | 同上 |
 
 默认使用 BF16 混合精度、AdamW 和 eager 执行，并启用 Ascend RoPE、RMSNorm 和 SwiGLU override。最大上下文长度为 512，每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
 
-配方保留上游 loss、优化器和并行实现。CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。
+两份配方共用上游 loss、优化器和训练入口。DeepSeek V4.1 的 Hyper 配方当前验证 TP=EP=1。CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。
 
 ## 数据准备
 
@@ -31,6 +34,8 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     CONFIG=deepseek_v4_1_debugmodel_npu \
     ./run_train.sh
 ```
+
+使用 HyperParallel FSDP2 时设置 `CONFIG=deepseek_v4_1_debugmodel_hyper_npu`。
 
 ## 自定义数据
 

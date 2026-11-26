@@ -52,6 +52,9 @@ import spmd_types as spmd
 import torch
 import torch_remat as remat
 from torch import nn
+from torchtitan.config import TrainingConfig
+from torchtitan.config.parallelism import ParallelismConfig
+from torchtitan.distributed.parallelism_context import ParallelismContext
 from torchtitan.models.base.module import ModuleList
 from torchtitan.models.common.attention import (
     AttentionMetadataMap,
@@ -266,6 +269,36 @@ class DeepSeekV41Model(DeepSeekV4Model):
             n_layers: int = 4
             norm_eps: float = 1e-06
             mtp_layers: list["MTPBlock.Config"] | None = None
+
+    def _apply_fsdp(
+        self,
+        *,
+        parallelism_context: ParallelismContext,
+        training: TrainingConfig,
+        parallelism: ParallelismConfig,
+    ) -> None:
+        """Select FSDP without changing the model's computation."""
+        backend = getattr(parallelism, "fsdp_backend", "torch")
+        if backend == "torch":
+            super()._apply_fsdp(
+                parallelism_context=parallelism_context,
+                training=training,
+                parallelism=parallelism,
+            )
+            return
+        if backend != "hyper_parallel":
+            raise ValueError(f"Unsupported FSDP backend: {backend}")
+        # Keep HyperParallel optional for the native FSDP path.
+        from torchtitan_ascend.models.deepseek_v4_1.hp_fsdp import (
+            apply_hyper_parallel_fsdp,
+        )
+
+        apply_hyper_parallel_fsdp(
+            self,
+            parallelism_context=parallelism_context,
+            training=training,
+            parallelism=parallelism,
+        )
 
     def __init__(self, config: Config):
         # Reuse upstream V4's TP/CP validation, then init as a plain decoder:

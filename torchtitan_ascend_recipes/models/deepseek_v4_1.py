@@ -42,6 +42,9 @@ from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 
 from torchtitan_ascend.config.override_utils import add_override
+from torchtitan_ascend.extensions.hyper_parallel.fsdp.parallelism import (
+    HyperParallelismConfig,
+)
 from torchtitan_ascend.models.deepseek_v4_1 import build_model_config
 
 
@@ -57,13 +60,11 @@ def npu_changes(config: Trainer.Config) -> None:
         add_override(config, override_fn)
 
 
-def deepseek_v4_1_debugmodel_npu(
-    *,
-    tp: int = 1,
-    ep: int = 1,
+def _deepseek_v4_1_debugmodel_npu(
+    *, parallelism_cls: type[ParallelismConfig], tp: int, ep: int
 ) -> Trainer.Config:
-    """Validate the DeepSeek V4.1 debug model with ten steps on C4 test data."""
-    parallelism = ParallelismConfig(
+    """Build the shared debug recipe with the selected parallelism."""
+    parallelism = parallelism_cls(
         tensor_parallel_degree=tp,
         expert_parallel_degree=ep,
         enable_sequence_parallel=(tp > 1),
@@ -106,3 +107,25 @@ def deepseek_v4_1_debugmodel_npu(
     )
     npu_changes(config)
     return config
+
+
+def deepseek_v4_1_debugmodel_npu(
+    *,
+    tp: int = 1,
+    ep: int = 1,
+) -> Trainer.Config:
+    """Validate the DeepSeek V4.1 debug model with native FSDP."""
+    return _deepseek_v4_1_debugmodel_npu(
+        parallelism_cls=ParallelismConfig, tp=tp, ep=ep
+    )
+
+
+def deepseek_v4_1_debugmodel_hyper_npu(
+    *,
+    tp: int = 1,
+    ep: int = 1,
+) -> Trainer.Config:
+    """Validate the DeepSeek V4.1 debug model with HyperParallel FSDP."""
+    return _deepseek_v4_1_debugmodel_npu(
+        parallelism_cls=HyperParallelismConfig, tp=tp, ep=ep
+    )

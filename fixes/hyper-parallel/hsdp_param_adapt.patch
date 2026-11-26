@@ -1,0 +1,11 @@
+--- a/hyper_parallel/core/fully_shard/hsdp_param.py
++++ b/hyper_parallel/core/fully_shard/hsdp_param.py
+@@ -330,7 +330,7 @@
+                 if mesh_idx == self._spmd_shard_mesh_dim:
+                     continue
+                 if placement.is_shard(shard_placement.dim):
+-                    split_factor *= self._spmd_mesh.mesh_shape[mesh_idx]
++                    split_factor *= self._spmd_mesh.size(mesh_idx)
+             placements[self._spmd_shard_mesh_dim] = (
+                 StridedShard(shard_placement.dim, split_factor=split_factor)
+                 if split_factor > 1

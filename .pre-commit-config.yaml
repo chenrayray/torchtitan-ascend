@@ -92,7 +92,28 @@ repos:
       language: python
       additional_dependencies:
         - pyrefly == 0.45.1
-      args: ["--remove-unused-ignores", "--summarize-errors"]
+      args:
+        - "--remove-unused-ignores"
+        - "--summarize-errors"
+        - "--project-excludes"
+        - "torchtitan_ascend/extensions/hyper_parallel/**"
+        - "--project-excludes"
+        - "torchtitan_ascend/models/deepseek_v4_1/hp_fsdp.py"
+        - "--project-excludes"
+        - "tests/extensions/hyper-parallel/**"
+
+    - id: hyper-pyrefly-check
+      name: Pyrefly (HyperParallel integration)
+      entry: python pre-commit/check_hyper_pyrefly.py
+      types_or: [python, pyi]
+      pass_filenames: false
+      require_serial: true
+      stages: [pre-commit, pre-merge-commit, pre-push, manual]
+      language: python
+      additional_dependencies:
+        - --no-deps
+        - pyrefly==1.4.1
+        - hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/4144bb242f1a696308e75bd609cb61c9143b3d8f.tar.gz
 
 
 - repo: local
