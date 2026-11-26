@@ -49,6 +49,15 @@ class AscendMC2RoutedExperts(RoutedExperts):
         # Apply only on layers whose dispatch region is retained by torch_remat.
         recompute_routed_input: bool = False
 
+        def __post_init__(self) -> None:
+            RoutedExperts.Config.__post_init__(self)
+            config = cast(RoutedExperts.Config, self)
+            if (
+                type(config.w13) is not GroupedLinear.Config
+                or type(config.w2) is not GroupedLinear.Config
+            ):
+                raise ValueError("MC2 requires plain GroupedLinear experts")
+
     def __init__(self, config: Config):
         super().__init__(config)
         self.recompute_routed_input = config.recompute_routed_input

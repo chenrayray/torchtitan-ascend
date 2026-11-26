@@ -198,6 +198,25 @@ def kimi_k3_7b_npu(
     return config
 
 
+def kimi_k3_debugmodel_w4a8_npu(
+    *, parallelism: ParallelismConfig | None = None, attn_backend: str = "varlen"
+) -> Trainer.Config:
+    """Opt into W4A8 for native routed experts; keep the BF16 recipe unchanged."""
+    from torchtitan_ascend.overrides.quantization import W4A8QATTransform
+
+    return apply_transforms(
+        kimi_k3_debugmodel_npu(parallelism=parallelism, attn_backend=attn_backend),
+        [
+            W4A8QATTransform(
+                include=[
+                    "layers.*.feed_forward.routed_experts.w13",
+                    "layers.*.feed_forward.routed_experts.w2",
+                ]
+            )
+        ],
+    )
+
+
 def kimi_k3_7b_moonep(
     *, parallelism: ParallelismConfig | None = None, attn_backend: str = "varlen"
 ) -> MoonEPTrainer.Config:

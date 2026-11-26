@@ -231,3 +231,58 @@ MC2 默认关闭 routed-input 重放。需要用额外的反向通信减少激�
 ```
 
 该选项仅在 EP 大于 1 且 remat 策略保留 dispatch 区域的层生效。反向为计算 `w13` 权重梯度额外执行一次 AllToAll。Ascend 950 的 MC2 combine 将 token 和路由分数按各自的 dtype 传给算子，两者均支持 BF16、FP16 和 FP32。
+
+### 5.4 W4A8 量化训练
+
+`kimi_k3_debugmodel_w4a8_npu` 配方启用量化感知训练（QAT），让模型在训练时适应低精度计算带来的误差。量化范围仅包含各层路由专家的 `w13/w2` 投影；路由器、注意力、普通及共享前馈网络、LatentMoE 上下投影保持原实现。
+
+硬件仅支持 Ascend 950。在第 2 节环境基础上，使用以下固定依赖组合：
+
+| 组件 | 版本 | 提交 |
+|---|---|---|
+| torchao | `0.18.0` | `5f2baf9d575cf732362594c998c399902942531f` |
+| torchao_npu | `0.18.0` | `522ddf1bb5cc6ffa297cd631f371c25156dce3f0` |
+
+参考 [W4A8 使用说明](https://gitcode.com/weixin_38374194/torchao_npu/blob/522ddf1bb5cc6ffa297cd631f371c25156dce3f0/docs/W4A8_QAT_usage.md)准备原生 CANN 算子。本仓通过插件公开接口 `torchao.w4a8.w4a8_grouped_mm` 执行专家分组矩阵乘法，无需另行调用插件的 `prepare/convert` 接口。缺少依赖或硬件不满足要求时直接报错，不自动回退到 BF16 或 CPU 模拟量化。
+
+完成第 5 节环境设置后，在 TorchTitan 源码目录启动：
+
+```bash
+cd "$TORCHTITAN_SRC"
+ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
+    MODULE=torchtitan_ascend_recipes.models.kimi_k3 CONFIG=kimi_k3_debugmodel_w4a8_npu \
+    ./run_train.sh
+```
+
+使用 `CONFIG=kimi_k3_debugmodel_npu` 即恢复 BF16 默认路径。
+
+#### 自定义选择范围
+
+使用 `apply_transforms()` 在构造模型前复制并转换配置，原配方不被修改。例如仅量化 `w13`，排除第 1 层（第 0 层为普通前馈网络）：
+
+```python
+from torchtitan.config.transform import apply_transforms
+from torchtitan_ascend.overrides.quantization import W4A8QATTransform
+from torchtitan_ascend_recipes.models.kimi_k3 import kimi_k3_debugmodel_npu
+
+
+def custom_qat():
+    return apply_transforms(
+        kimi_k3_debugmodel_npu(),
+        [W4A8QATTransform(
+            include=["layers.*.feed_forward.routed_experts.w13"],
+            exclude=["layers.1.feed_forward.routed_experts.w13"],
+        )],
+    )
+```
+
+`include` 必填，`exclude` 优先生效。两者按相对于模型根节点的完整模块名称（FQN）匹配，不带 `model.` 前缀；支持 `fnmatchcase` 通配符，如示例中用 `*` 选择所有层。每个模式都必须匹配到配置，排除后至少保留一个目标，否则报错。
+
+目标必须是普通 `RoutedExperts.Config` 下的 `GroupedLinear.Config`，且属性名为 `w13` 或 `w2`；不支持多个位置共享同一个专家或投影配置。其他模型使用相同结构时可复用 `W4A8QATTransform`，自定义专家结构需另行适配。
+
+#### 使用限制
+
+- 量化分组大小固定为 `block_size=32`。投影输入维度 `in_features` 和合并输出维度 `num_linears * out_features` 均须为 64 的倍数。
+- 保留原有高精度主权重和优化器，不提供 FP4 打包权重保存、低精度参数通信或量化模型导出，不保证降低显存占用或提升训练速度。
+- MC2 和 MoonEP 不调用这里被量化的子投影，不能与本 QAT 同时使用；调整配置转换顺序也不能组合使用。
+- EP>1、TP/PP/CP 与 QAT 的组合，以及完整断点续训尚未验证；第 1.2 节的 BF16 特性支持不代表这些量化组合已受支持。

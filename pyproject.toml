@@ -34,6 +34,7 @@ known_first_party = ["tests", "torchtitan_ascend", "torchtitan_ascend_recipes"]
 
 [tool.pyrefly]
 python-version = "3.12"
+search-path = ["pre-commit/stubs"]
 project-includes = ["torchtitan_ascend/**/*.py", "torchtitan_ascend_recipes/**/*.py", "pre-commit/**/*.py"]
 # Match TorchTitan v0.4.0: tests are excluded from Pyrefly.
 project-excludes = ["**/tests/**"]

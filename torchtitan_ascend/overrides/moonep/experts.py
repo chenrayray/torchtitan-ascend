@@ -16,6 +16,8 @@ from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.models.common.moe.token_dispatcher import BaseEPTokenDispatcher
 
+from torchtitan_ascend.overrides.quantization import W4A8GroupedLinear
+
 from . import ops
 from .runtime import get_runtime
 from .settings import MoonEPConfig
@@ -204,6 +206,12 @@ class MoonEPRoutedExperts(RoutedExperts):
                 config.w2, GroupedLinear.Config
             ):
                 raise ValueError("MoonEP requires GroupedLinear experts")
+            if isinstance(config.w13, W4A8GroupedLinear.Config) or isinstance(
+                config.w2, W4A8GroupedLinear.Config
+            ):
+                raise ValueError(
+                    "MoonEP bypasses projection forward and cannot use W4A8 QAT"
+                )
             if config.output_postprocess is not None:
                 raise ValueError("MoonEP does not support expert output_postprocess")
 
