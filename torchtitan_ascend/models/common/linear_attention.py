@@ -40,6 +40,8 @@ class _CausalConv1d(torch.autograd.Function):
 
 
 def causal_conv1d(x, weight, cu_seqlens):
-    offsets = cu_seqlens.tolist() if cu_seqlens is not None else [0, x.shape[0]]
+    offsets = [0, x.shape[0]] if cu_seqlens is None else cu_seqlens
+    if isinstance(offsets, torch.Tensor):
+        offsets = offsets.tolist()
     weight = weight[:, 0].T.to(x.dtype).contiguous()
     return functional.silu(_CausalConv1d.apply(x.contiguous(), weight, offsets))

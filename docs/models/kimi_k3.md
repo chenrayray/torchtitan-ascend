@@ -22,7 +22,7 @@ Kimi K3 使用 Kimi Delta Attention（KDA）与 Multi-head Latent Attention（ML
 | FSDP2 / HSDP | 支持完全分片数据并行和混合分片数据并行训练 |
 | DDP | 支持多卡分布式数据并行训练 |
 | Pipeline Parallel（PP） | 支持多卡流水线并行训练 |
-| Context Parallel（CP） | 支持多卡上下文并行训练 <br> MLA 支持 Ulysses 和 AllGather-KV 实现，KDA 支持 Ulysses 实现 |
+| Context Parallel（CP） | 支持多卡上下文并行训练 <br> MLA 支持 Ulysses 和 AllGather-KV 实现 <br> KDA 支持 Ulysses 和 KCP 实现 |
 | Expert Parallel（EP，MoE） | 支持多卡混合专家并行训练 |
 | `torch.compile` | 支持图编译与局部编译，局部编译配置排除 `gated_rmsnorm` |
 
@@ -39,12 +39,20 @@ export TORCHTITAN_SRC=/absolute/path/to/torchtitan
 
 ### 安装 fla-npu
 
+建议直接从 [flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu/releases) 官网，按设备对应的 CANN SoC 和架构下载 26.10.0 版本的完整 wheel。
+
+```bash
+uv pip install flash_linear_attention_npu_*.whl
+```
+
+如需从源码构建，使用相同 release tag 并构建完整算子集：
+
 ```bash
 export FLA_NPU_SRC=/absolute/path/to/flash-linear-attention-npu
 
 git clone https://github.com/flashserve/flash-linear-attention-npu.git "$FLA_NPU_SRC"
 cd "$FLA_NPU_SRC"
-git checkout 238a8ec002c45fe65ef956b17ed7c014153c1f42
+git checkout ccaed06323db64bb635ab90c8c95db473587592e
 uv pip install -r requirements.txt pip setuptools wheel packaging
 ```
 
@@ -57,8 +65,7 @@ Python 接口、Stable ABI 库和 OPP。
   cd "$FLA_NPU_SRC"
   # KDA 支持 Ascend 950 和 Ascend 910。按设备对应的 CANN SoC 设置下列变量
   export FLA_NPU_SOC=ascend950
-  FLA_NPU_OPS=causal_conv1d,causal_conv1d_bwd,chunk_gated_delta_rule_fwd,chunk_gated_delta_rule_bwd,chunk_kda_fwd,chunk_kda_bwd \
-      python scripts/build_wheel.py --no-progress
+  python scripts/build_wheel.py --no-progress
   uv pip install dist/*.whl
   ```
 
@@ -154,9 +161,9 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 | 支持特性 | 启用方式 | 备注 |
 |---|---|---|
 | MoonEP | 使用 `kimi_k3_7b_moonep` 配方 | 要求 Ascend 950 且 EP 并行数 > 1 |
-| Context Parallel（CP） | 设置 CP 度，构建新配方以调用 `kimi_k3_cp_transform`。 | 要求连续序列分片，关闭 CP 负载均衡。KDA 的注意力头数须能被 TP × CP 整除。 |
-| NPU 融合算子 | 构建新配方以调用 `kimi_k3_npu_fusion`。 | 融合 attention 匹配 Flex 配置，融合 SiTU-GLU 需要 `cann_ops_nn`。 |
-| 融合 permute/unpermute | 设置 EP 度，通过 `--override` 选择 dispatcher 或者 MC2。 | EP 度大于 1，all-to-all dispatcher 与 MC2 二选一，MC2 要求 `output_postprocess=None`。 |
+| Context Parallel（CP） | 设置 CP 度，构建新配方以调用 `kimi_k3_cp_transform`。 | 要求连续序列分片，关闭 CP 负载均衡。KDA 的 Ulysses 实现要求注意力头数须能被 TP × CP 整除 |
+| NPU 融合算子 | 构建新配方以调用 `kimi_k3_npu_fusion`。 | 融合 attention 匹配 Flex 配置，融合 SiTU-GLU 需要 `cann_ops_nn` |
+| 融合 permute/unpermute | 设置 EP 度，通过 `--override` 选择 dispatcher 或者 MC2。 | EP 度大于 1，all-to-all dispatcher 与 MC2 二选一，MC2 要求 `output_postprocess=None` |
 
 #### 5.3.1 MoonEP
 
@@ -187,8 +194,10 @@ def debug_cp2():
     config.parallelism.data_parallel_shard_degree = 1
     config.parallelism.context_parallel_degree = 2
     config.parallelism.context_parallel_load_balancer = None
-    return kimi_k3_cp_transform(config)
+    return kimi_k3_cp_transform(config, kda_cp_backend="ulysses", mla_cp_backend="ulysses")
 ```
+
+可通过修改 `kimi_k3_cp_transform` 的输入参数以选择不同的 KDA 和 MLA 实现。
 
 #### 5.3.3 NPU 融合算子
 

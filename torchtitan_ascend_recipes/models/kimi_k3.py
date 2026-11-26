@@ -79,13 +79,17 @@ def kimi_k3_npu_fusion(config: Trainer.Config) -> None:
 def kimi_k3_cp_transform(
     config: Trainer.Config,
     *,
-    kda_cp_backend: Literal["ulysses"] = "ulysses",
+    kda_cp_backend: Literal["ulysses", "kcp"] = "ulysses",
     mla_cp_backend: Literal["ulysses", "allgather_kv"] = "ulysses",
 ) -> Trainer.Config:
-    """Return a transformed copy using Ulysses KDA and the selected MLA backend."""
-    from torchtitan_ascend.overrides.common.attention.ulysses_cp_kda import npu_cp_kda
-
-    if kda_cp_backend != "ulysses":
+    """Return a transformed copy using the selected KDA and MLA CP backends."""
+    if kda_cp_backend == "ulysses":
+        from torchtitan_ascend.overrides.common.attention.ulysses_cp_kda import (
+            npu_cp_kda,
+        )
+    elif kda_cp_backend == "kcp":
+        from torchtitan_ascend.overrides.common.attention.kcp_cp_kda import npu_cp_kda
+    else:
         raise ValueError(f"Unknown Ascend KDA CP backend: {kda_cp_backend}")
     if mla_cp_backend not in {"ulysses", "allgather_kv"}:
         raise ValueError(f"Unknown MLA CP backend: {mla_cp_backend}")
@@ -97,7 +101,7 @@ def kimi_k3_cp_transform(
             "Ascend KDA CP requires contiguous partitions without a load balancer"
         )
     for layer in config.model.layers:
-        if isinstance(layer.attention, KDA.Config):
+        if kda_cp_backend == "ulysses" and isinstance(layer.attention, KDA.Config):
             heads = layer.attention.n_heads
             partitions = (
                 parallel.tensor_parallel_degree * parallel.context_parallel_degree
