@@ -11,7 +11,9 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
+from torch.distributed._functional_collectives import all_gather_tensor, wait_tensor
 from torchtitan.config import derive, override
+from torchtitan.distributed.spmd_types import spmd_mesh_group
 from torchtitan.models.common.attention import VarlenAttentionMetadata
 
 from torchtitan_ascend.models.kimi_k3_1.dsa import (
@@ -114,11 +116,20 @@ class AscendLIGAttention(AscendDSALatentAttention):
 
         # Empty rows use identical uniform teacher/student distributions. Their
         # zero query and weight also make every indexer gradient contribution zero.
-        teacher_THC = q_compact_THC.detach().masked_fill(empty_T[:, None, None], 0)
+        teacher_THC = q_compact_THC.detach()
+        lse_TH = lse_TH.detach()
+        tp_group = spmd_mesh_group("tp")
+        if tp_group is not None:
+            # LIG needs the full distribution over teacher heads before its KL.
+            teacher_THC = wait_tensor(
+                all_gather_tensor(teacher_THC.contiguous(), 1, tp_group)
+            )
+            lse_TH = wait_tensor(all_gather_tensor(lse_TH.contiguous(), 1, tp_group))
+        teacher_THC = teacher_THC.masked_fill(empty_T[:, None, None], 0)
         qi_THDi = qi_THDi.masked_fill(empty_T[:, None, None], 0)
         weights_TH = weights_TH.masked_fill(empty_T[:, None], 0)
         maximum_TH = torch.where(
-            empty_T[:, None], counts_T.float().log()[:, None], lse_TH.detach()
+            empty_T[:, None], counts_T.float().log()[:, None], lse_TH
         )
         # Native LIG averages G heads without renormalizing missing head mass.
         # Zero-probability padding therefore also needs a G/H teacher correction.
@@ -146,6 +157,10 @@ class AscendLIGAttention(AscendDSALatentAttention):
             attention_metadata.cu_seq_k,
             self.softmax_scale,
         )
+        if tp_group is not None:
+            # Match SparseIndexerLoss: replicated student gradients sum across TP.
+            metric = raw_sum.detach()
+            raw_sum = metric + (raw_sum - metric) / tp_group.size()
         return self.aux_loss.inject(raw_sum, carrier=carrier, denominator=denominator)
 
 

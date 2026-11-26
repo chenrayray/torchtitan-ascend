@@ -136,11 +136,8 @@ def build_model_config(
     index_topk: int = 2048,
     multimodal: bool = False,
 ) -> KimiK31Model.Config:
-    if (
-        parallelism.tensor_parallel_degree != 1
-        or parallelism.context_parallel_degree != 1
-    ):
-        raise ValueError("Kimi K3.1 DSA reference attention requires TP=CP=1.")
+    if parallelism.context_parallel_degree != 1:
+        raise ValueError("Kimi K3.1 DSA reference attention requires CP=1.")
     if seq_len <= 0:
         raise ValueError("seq_len must be positive.")
     if flavor == "debugmodel":

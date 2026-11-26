@@ -493,8 +493,8 @@ class KimiDSAAttention(KimiMLAAttention):
         del positions
         if not isinstance(attention_metadata, VarlenAttentionMetadata):
             raise ValueError("Kimi DSA requires packed varlen attention metadata.")
-        if spmd_mesh_size("tp") > 1 or spmd_mesh_size("cp") > 1:
-            raise ValueError("Kimi DSA reference attention requires TP=CP=1.")
+        if spmd_mesh_size("cp") > 1:
+            raise ValueError("Kimi DSA reference attention requires CP=1.")
 
         x_TD = maybe_gather_tp_input(self, x_TD)
         q_latent_TA = self.wq_a(x_TD)
