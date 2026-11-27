@@ -41,6 +41,7 @@
 | --- | --- | --- |
 | `common/` | [attention_gym.py](common/attention_gym.py) | 对可选 CUDA 后端缺失复用 Attention Gym 的占位实现；实际构造缺失内核及基础依赖缺失时仍报错。 |
 | `common/` | [gather_attn.py](common/gather_attn.py) | NPU 上将 packed gather attention 的 KV advanced indexing 改为展平表的 F.embedding 查表：前向避开 AI_CPU Index 慢算子，反向走 embedding_dense_backward 的 index_add 路径；数值与上游 reference 一致，非 NPU 设备沿用原实现。 |
+| `common/` | [kimi_vision_scatter.py](common/kimi_vision_scatter.py) | Kimi K3/K3.1 将有序的多个视觉占位段合并为一次索引写入，减少反向的整张文本梯度复制。仅替换 Kimi 模块的绑定，保留 v0.4.0 公共函数的原地写入接口。TorchTitan 基线包含 [#6217](https://github.com/pytorch/torchtitan/pull/6217) 或等价实现后可删除。 |
 | `common/` | [rope.py](common/rope.py) | 将复数 RoPE 缓存拆分索引后重建，兼容不支持 complex64 索引的 NPU 路径。 |
 | `common/` | [varlen_attention](common/varlen_attention/__init__.py) | 将公共 varlen API 连接到 NPU 前后向，按 Q/K 配对过滤空文档槽，保留文档边界及参数校验。 |
 | `common/` | [fused_swiglu.py](common/fused_swiglu.py) | 为上游 SwiGLU 前后向算子补充 PrivateUse1 派发。 |
@@ -55,6 +56,7 @@
 | 根目录 | [storage.py](storage.py) | 使用 NPUStorageImpl 构造外部 storage，包括 remat 的空数据占位对象；依赖安装阶段的 storage 补丁。 |
 | `distributed/` | [causal_conv1d_spmd.py](distributed/causal_conv1d_spmd.py) | 延迟注册本地因果卷积的 SPMD 类型规则。 |
 | `distributed/` | [_hyper_parallel_fsdp.py](distributed/_hyper_parallel_fsdp.py) | 选择 HyperParallel FSDP2 后安装参数构造器分派。带有 Ascend 布局元数据的参数使用 Torch DTensor 存储，其他参数走 Hyper 原构造器。 |
+| `distributed/` | [dist_muon_placement.py](distributed/dist_muon_placement.py) | TorchTitan v0.4.0 的 DistMuon 按各 rank 已承担的矩阵计算量分配 Owned、Shard 和 BlockShard 区域，保留 Newton–Schulz 矩阵边界。基线包含 [#5468](https://github.com/pytorch/torchtitan/pull/5468) 或等价实现后可删除。 |
 | `distributed/` | [pipeline_parallel.py](distributed/pipeline_parallel.py) | 在 NPU 上复用上游分布式初始化，并在构造 PipelineStage 前关闭独立的 PP per-edge 通信组（`pipeline_per_edge_p2p`），使用共享 HCCL 通信组；其他设备和进程组已初始化路径沿用上游实现。1F1B、Interleaved1F1B 和 PP/FSDP 组合已在 NPU 上完成短程拉起验证。 |
 | `distributed/` | [deepep.py](distributed/deepep.py) | 在 TrainingEngine 关闭阶段释放 DeepEP EPBuffer pool，先于进程组销毁；未启用 DeepEP 后端时为空操作，不导入 `deep_ep`。 |
 | `observability/` | [batch_flops.py](observability/batch_flops.py) | 在微批搬到设备前估算 FLOPs，按日志窗口累计。TorchTitan 提供逐批指标后，可移除 Kimi 估算和累计补丁。 |
