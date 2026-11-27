@@ -88,19 +88,9 @@ if [[ "$target" == a2 ]]; then
     python -c 'import triton; from pathlib import Path; assert (Path(triton.__path__[0]) / "backends/ascend/bishengir/bin/bishengir-compile").is_file()'
     rm -rf /tmp/torch_npu /tmp/triton-ascend /root/.cache
 
-    # The unchanged Ascend conftest requires the complete A2 FLA package, which
-    # INSTALL.md does not cover because it targets A5 without fla_npu.
-    checkout https://github.com/flashserve/flash-linear-attention-npu.git /tmp/fla-npu \
-        54ae09b1243cd851d986c2624a57bbb5ee63dc27
-    uv pip install -r /tmp/fla-npu/requirements.txt pip setuptools wheel
-    (
-        cd /tmp/fla-npu
-        FLA_NPU_SOC=ascend910b python scripts/check_npu_env.py --build-only
-        FLA_NPU_SOC=ascend910b python scripts/build_wheel.py \
-            --no-progress --build-args="-j${MAX_JOBS}"
-        uv pip install --no-deps dist/flash_linear_attention_npu_a2-*.whl
-    )
-    rm -rf /tmp/fla-npu
+    uv pip install -c "$source_dir/constraints.txt" \
+        --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/ \
+        flash-linear-attention-npu-a2
 
     mkdir -p /opt/npu-bootstrap
     cat > /opt/npu-bootstrap/sitecustomize.py <<'PY'

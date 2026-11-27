@@ -4,3 +4,6 @@ torchvision==0.29.2+cpu
 # PyArrow 26 requires NumPy 2 at import time; the backend build uses NumPy 1.26.
 numpy==1.26.4
 pyarrow==21.0.0
+# Select the wheel matching the NPU generation.
+flash-linear-attention-npu-a2==0.dev20261120+main.dc1113e
+flash-linear-attention-npu-a5==0.dev20261120+main.dc1113e

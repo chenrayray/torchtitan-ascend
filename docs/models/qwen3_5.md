@@ -2,26 +2,7 @@
 
 ## 安装
 
-完成[基础安装](../../INSTALL.md)。本模型使用 [flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu) 的 AscendC 算子，要求 Ascend 950、GNU Make 和 gawk。以下命令从包含 `torchtitan-ascend`、`torchtitan` 的工作目录执行。
-
-### 准备源码
-
-```bash
-git clone https://github.com/flashserve/flash-linear-attention-npu.git
-git -C flash-linear-attention-npu checkout 54ae09b1243cd851d986c2624a57bbb5ee63dc27
-uv pip install -r flash-linear-attention-npu/requirements.txt pip setuptools wheel packaging
-```
-
-### 构建算子
-
-```bash
-cd flash-linear-attention-npu
-FLA_NPU_SOC=ascend950 \
-FLA_NPU_OPS=causal_conv1d,causal_conv1d_bwd,chunk_gated_delta_rule_fwd,chunk_gated_delta_rule_bwd \
-    python scripts/build_wheel.py --no-progress
-uv pip install dist/*.whl
-cd ..
-```
+按[基础安装](../../INSTALL.md)准备环境，并安装适用于 Ascend 950 的 [FLA NPU wheel](../../INSTALL.md#fla-npu)。
 
 ## 训练配置
 

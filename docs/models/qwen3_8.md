@@ -23,7 +23,7 @@ debugmodel 为验收用迷你模型，具体参数见 [CONFIG 设置](../../torc
 
 ## 2. 环境安装
 
-参考[基础安装](../../INSTALL.md)完成环境搭建。GDN 使用 fla-npu 的 AscendC 算子，其构建方式见 [Qwen3.5 安装说明](qwen3_5.md#安装)。
+参考[基础安装](../../INSTALL.md)完成环境搭建。GDN 使用 fla-npu 的 AscendC 算子，按[全局安装说明](../../INSTALL.md#fla-npu)安装对应芯片的 wheel。
 
 将 `torchtitan-ascend` 和 `torchtitan` 的实际项目路径设为环境变量。
 

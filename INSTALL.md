@@ -91,6 +91,19 @@ git clone https://github.com/pytorch/torchtitan.git
 git -C torchtitan checkout 45e33cd413b64cb37a7840cfd3c9765d3c639ae1
 ```
 
+### FLA NPU
+
+在已安装上述 PyTorch、torch_npu 和 Triton-Ascend 的环境中，从两个仓的共同父目录安装 FLA。Ascend 950 使用 A5 wheel，Ascend 910B 使用 A2 wheel。两个包均由项目的 `constraints.txt` 固定在同一 nightly 提交，每个环境只安装对应芯片的包。
+
+```bash
+uv pip install -c torchtitan-ascend/constraints.txt \
+    --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/ \
+    flash-linear-attention-npu-a5
+python -m fla_npu_opp_manage --status
+```
+
+在 910B 上将包名换成 `flash-linear-attention-npu-a2`。wheel 自带 Python 接口、Stable ABI 库和预编译 OPP。启动训练前核对当前环境加载的 vendor 为 `fla_npu_transformer`。 [FLA 源码版本](https://github.com/flashserve/flash-linear-attention-npu/commit/dc1113e2e9f2ed8c2b29ab94b3a385990be0fbeb)
+
 ## 安装本项目
 
 ```bash

@@ -53,7 +53,6 @@ ENV UV_CONSTRAINT=/opt/torchtitan-ascend/constraints.txt \
     CI_DEVICE=a2 \
     TORCH_DEVICE_BACKEND_AUTOLOAD=1 \
     TORCH_NPU_DEVICE_CAPABILITY=8.0
-# gawk is required by the fla_npu AscendC build scripts.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git build-essential gawk clang-15 lld-15 zlib1g-dev libzstd-dev libnuma-dev \
         ca-certificates curl wget vim less jq procps \

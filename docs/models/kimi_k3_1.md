@@ -26,7 +26,7 @@ Kimi K3.1 使用 Kimi Delta Attention（KDA）和 DeepSeek Sparse Attention（DS
 
 使用 Linux aarch64、Ascend 950DT、CANN `9.2.1`、驱动 `26.2.0.b020` 和配套固件。Python、PyTorch、TorchNPU 和 Triton-Ascend 版本见[精度验证环境](#6-精度验证)。复现实测环境时，Triton-Ascend launcher 使用 C++20。 [C++20 launcher 补丁](../../fixes/triton-ascend/TA-3-cxx20-launcher.patch)
 
-FLA NPU 使用 Kimi K3 安装指南固定的提交和 `ascend950` 构建目标，并按该指南配置 OPP。 [FLA NPU 安装](kimi_k3.md#安装-fla-npu)
+按[全局 FLA 安装说明](../../INSTALL.md#fla-npu)安装适用于 Ascend 950 的 A5 wheel。
 
 ### 构建 SFAG 算子
 

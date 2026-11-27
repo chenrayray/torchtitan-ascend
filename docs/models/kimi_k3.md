@@ -28,7 +28,7 @@ Kimi K3 使用 Kimi Delta Attention（KDA）与 Multi-head Latent Attention（ML
 
 ## 2. 环境安装
 
-参考[基础安装](../../INSTALL.md)完成环境搭建。本模型需额外安装 [flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu)、GNU Make 和 gawk。
+按[基础安装](../../INSTALL.md)准备环境，并安装对应芯片的 [FLA NPU wheel](../../INSTALL.md#fla-npu)。
 
 将 `torchtitan-ascend` 和 `torchtitan` 的实际项目路径设为环境变量。
 
@@ -36,38 +36,6 @@ Kimi K3 使用 Kimi Delta Attention（KDA）与 Multi-head Latent Attention（ML
 export ASCEND_REPO=/absolute/path/to/torchtitan-ascend
 export TORCHTITAN_SRC=/absolute/path/to/torchtitan
 ```
-
-### 安装 fla-npu
-
-建议直接从 [flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu/releases) 官网，按设备对应的 CANN SoC 和架构下载 26.10.0 版本的完整 wheel。
-
-```bash
-uv pip install flash_linear_attention_npu_*.whl
-```
-
-如需从源码构建，使用相同 release tag 并构建完整算子集：
-
-```bash
-export FLA_NPU_SRC=/absolute/path/to/flash-linear-attention-npu
-
-git clone https://github.com/flashserve/flash-linear-attention-npu.git "$FLA_NPU_SRC"
-cd "$FLA_NPU_SRC"
-git checkout ccaed06323db64bb635ab90c8c95db473587592e
-uv pip install -r requirements.txt pip setuptools wheel packaging
-```
-
-该提交支持 KDA 前向和反向使用 `layout="TND"`。请使用同一份 FLA wheel 中的
-Python 接口、Stable ABI 库和 OPP。
-
-- 构建算子
-
-  ```bash
-  cd "$FLA_NPU_SRC"
-  # KDA 支持 Ascend 950 和 Ascend 910。按设备对应的 CANN SoC 设置下列变量
-  export FLA_NPU_SOC=ascend950
-  python scripts/build_wheel.py --no-progress
-  uv pip install dist/*.whl
-  ```
 
 ### 安装 MoonEP（可选）
 
