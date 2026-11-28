@@ -76,6 +76,25 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 
 `kimi_k3_1_pro_npu` 可在自定义 Python 配方中设置 `seq_len` 和 `parallelism`。完整 Pro 训练、长上下文和官方量化权重加载待验证。 [配方定义](../../torchtitan_ascend_recipes/models/kimi_k3_1.py)
 
+### 5.3 选择 KDA 上下文并行后端
+
+构建带有 `kimi_k3_1_cp_transform` 的配方，修改命令配置 `MODULE` 和 `CONFIG` 以指向该配方。函数默认采用 Ulysses KDA。
+
+```python
+from torchtitan_ascend_recipes.models.kimi_k3_1 import (
+    kimi_k3_1_cp_transform,
+    kimi_k3_1_reduced_npu,
+)
+
+
+def reduced_cp2():
+    config = kimi_k3_1_reduced_npu()
+    config.parallelism.context_parallel_degree = 2
+    config.parallelism.context_parallel_load_balancer = None
+    config = kimi_k3_1_cp_transform(config, kda_cp_backend="ulysses")
+    return config
+```
+
 ## 6. 精度验证
 
 | 项目 | Ascend 950DT | NVIDIA H100 SXM |

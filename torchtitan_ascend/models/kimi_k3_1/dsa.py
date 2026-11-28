@@ -26,6 +26,7 @@ from torchtitan.models.common.attention import (
     local_head_split,
     VarlenAttentionMetadata,
 )
+from torchtitan.models.common.attention.cp_attention import CPInnerAttention
 from torchtitan.models.common.linear import maybe_gather_tp_input
 from torchtitan.models.deepseek_v4.compressor import SparseIndexerLoss
 from torchtitan.models.kimi_k3.attention import KimiMLAAttention
@@ -70,8 +71,9 @@ def select_topk(
     attention_metadata: VarlenAttentionMetadata | None,
     padding_mask_T: torch.Tensor | None,
     return_scores: bool,
+    query_offset: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Return global packed indices, using -1 for slots without a valid key."""
+    """Return indices into k_SDi, using -1 for slots without a valid key."""
     num_queries, num_keys = q_THDi.shape[0], k_SDi.shape[0]
     num_selected_slots = min(top_k, num_keys)
     if num_selected_slots == 0:
@@ -88,8 +90,9 @@ def select_topk(
         )
         query_positions_T = torch.arange(num_queries, device=scores_TS.device)
         key_positions_S = torch.arange(num_keys, device=scores_TS.device)
+        causal_positions_T = query_positions_T + query_offset
         valid_TS = torch.le(
-            key_positions_S.unsqueeze(0), query_positions_T.unsqueeze(1)
+            key_positions_S.unsqueeze(0), causal_positions_T.unsqueeze(1)
         )
         if attention_metadata is not None:
             query_docs_T = _document_ids(
@@ -105,9 +108,10 @@ def select_topk(
             valid_TS = valid_TS & ~padding_mask_T.unsqueeze(1)
             valid_TS = valid_TS & ~padding_mask_T.unsqueeze(0)
         scores_TS = scores_TS.masked_fill(~valid_TS, -torch.inf)
-        values_TK, indices_TK = torch.topk(
-            scores_TS, num_selected_slots, dim=-1, sorted=True
-        )
+        # Break ties by packed key order, including on compact CP windows.
+        values_TS, indices_TS = scores_TS.sort(dim=-1, descending=True, stable=True)
+        values_TK = values_TS[:, :num_selected_slots]
+        indices_TK = indices_TS[:, :num_selected_slots]
         indices_TK = indices_TK.to(torch.int32).masked_fill(~values_TK.isfinite(), -1)
 
     if not return_scores:
@@ -491,10 +495,13 @@ class KimiDSAAttention(KimiMLAAttention):
         padding_mask_T: torch.Tensor | None = None,
     ) -> torch.Tensor:
         del positions
-        if not isinstance(attention_metadata, VarlenAttentionMetadata):
-            raise ValueError("Kimi DSA requires packed varlen attention metadata.")
-        if spmd_mesh_size("cp") > 1:
-            raise ValueError("Kimi DSA reference attention requires CP=1.")
+        if not isinstance(self.inner_attention, CPInnerAttention):
+            if not isinstance(attention_metadata, VarlenAttentionMetadata):
+                raise ValueError("Kimi DSA requires packed varlen attention metadata.")
+            if spmd_mesh_size("cp") > 1:
+                raise ValueError(
+                    "Kimi DSA with CP requires a context-parallel attention transform."
+                )
 
         x_TD = maybe_gather_tp_input(self, x_TD)
         q_latent_TA = self.wq_a(x_TD)

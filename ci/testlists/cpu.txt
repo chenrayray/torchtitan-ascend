@@ -1564,3 +1564,6 @@ tests/unit_tests/cpu/models/common/test_kda_backward_layout.py::test_kda_backwar
 tests/unit_tests/cpu/models/common/test_kda_backward_layout.py::test_kda_backward_layout[raw-beta-normalized-qk]
 tests/unit_tests/cpu/models/common/test_kda_backward_layout.py::test_kda_backward_layout[sigmoid-beta-raw-qk]
 tests/unit_tests/cpu/models/common/test_kda_backward_layout.py::test_kda_backward_layout[sigmoid-beta-normalized-qk]
+
+# Kimi K3.1 packed DSA context parallelism (CPU/Gloo).
+tests/unit_tests/cpu/models/test_kimi_k3_1_cp.py

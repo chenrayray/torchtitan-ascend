@@ -6,6 +6,8 @@
 
 """Kimi K3.1 training recipes on Ascend."""
 
+from typing import Literal
+
 from torch import finfo, float32
 
 from torchtitan.components.data.multimodal.mm_datasets import (
@@ -92,6 +94,79 @@ def kimi_k3_1_npu_fusion(config: Trainer.Config) -> None:
         config.model.vision_encoder
     )
     enable_vision_rotary_mul()
+
+
+def kimi_k3_1_cp_transform(
+    config: Trainer.Config, *, kda_cp_backend: Literal["ulysses", "kcp"] = "ulysses"
+) -> Trainer.Config:
+    """Apply contiguous DSA CP and the selected KDA CP backend in place."""
+    from torchtitan.config.transform import (
+        ContextParallelTransform,
+        convert_config_type,
+    )
+    from torchtitan.models.common.attention.cp_kda import ContextParallelInnerKDA
+    from torchtitan.models.common.attention.kda import InnerKDA, KDA
+
+    from torchtitan_ascend.config.override_utils import add_override, swap_override
+
+    from torchtitan_ascend.models.kimi_k3_1.dsa import (
+        KimiDSAAttention,
+        KimiDSALatentAttention,
+    )
+    from torchtitan_ascend.overrides.kimi_k3_1.dsa import npu_lightning_indexer, npu_sfa
+    from torchtitan_ascend.overrides.kimi_k3_1.dsa_cp import (
+        AllGatherDSAIndexer,
+        AllToAllVDSALatentAttention,
+        npu_cp_lig_kl,
+        npu_cp_lightning_indexer,
+        npu_cp_sfa,
+    )
+    from torchtitan_ascend.overrides.kimi_k3_1.lig_kl import npu_lig_kl
+
+    if kda_cp_backend == "ulysses":
+        from torchtitan_ascend.overrides.common.attention.ulysses_cp_kda import (
+            npu_cp_kda,
+        )
+    elif kda_cp_backend == "kcp":
+        from torchtitan_ascend.overrides.common.attention.kcp_cp_kda import npu_cp_kda
+    else:
+        raise ValueError(f"Unknown Ascend KDA CP backend: {kda_cp_backend}")
+
+    parallel = config.parallelism
+    cp = parallel.context_parallel_degree
+    if cp < 2:
+        raise ValueError("Kimi DSA CP requires context_parallel_degree >= 2.")
+    if parallel.context_parallel_load_balancer is not None:
+        raise ValueError("DSA CP requires contiguous shards without a load balancer.")
+    if kda_cp_backend == "ulysses":
+        partitions = cp * parallel.tensor_parallel_degree
+        for layer in config.model.layers:
+            attention = layer.attention
+            if isinstance(attention, KDA.Config) and attention.n_heads % partitions:
+                raise ValueError(
+                    f"KDA heads ({attention.n_heads}) must be divisible by TP * CP ({partitions})"
+                )
+
+    ContextParallelTransform(
+        inner_attention_map={
+            KimiDSALatentAttention: AllToAllVDSALatentAttention,
+            InnerKDA: ContextParallelInnerKDA,
+        }
+    ).transform(config.model)
+    # The DSA indexer is a sibling of inner_attention and gathers its own keys.
+    for layer in config.model.layers:
+        if isinstance(layer.attention, KimiDSAAttention.Config):
+            layer.attention.indexer = convert_config_type(
+                layer.attention.indexer, AllGatherDSAIndexer
+            )
+
+    add_override(config, npu_cp_kda)
+    swap_override(config, remove=npu_lightning_indexer, add=npu_cp_lightning_indexer)
+    swap_override(config, remove=npu_sfa, add=npu_cp_sfa)
+    swap_override(config, remove=npu_lig_kl, add=npu_cp_lig_kl)
+    # Validate the new topology only after its inner attentions are in place.
+    config.__post_init__()
+    return config
 
 
 def kimi_k3_1_pro_npu(
