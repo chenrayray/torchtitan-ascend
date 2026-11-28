@@ -44,6 +44,8 @@ def kimi_k3_npu_adapter(config: Trainer.Config) -> None:
         for region in config.model.local_compile_regions
         if region != _GATED_RMSNORM_REGION
     ]
+    # Cold-cache Triton compile takes minutes; init must cover it (train_timeout tier starts after step 1).
+    config.comm.init_timeout_seconds = max(config.comm.init_timeout_seconds, 1800)
     config.comm.train_timeout_seconds = max(config.comm.train_timeout_seconds, 600)
     if type(config.metrics) is MetricsProcessor.Config:
         config.metrics = derive(config.metrics, BatchFlopsMetricsProcessor.Config)

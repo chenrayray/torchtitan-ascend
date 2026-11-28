@@ -31,8 +31,15 @@ from torchtitan_ascend.config import override_target
 from torchtitan_ascend.overrides.common.attention.gdn import npu_gated_delta_net
 
 
-def _text_config(flavor: str, *, hf_assets_path: str, dataset) -> Trainer.Config:
-    parallelism = ParallelismConfig()
+def _text_config(
+    flavor: str,
+    *,
+    hf_assets_path: str,
+    dataset,
+    parallelism: ParallelismConfig | None = None,
+) -> Trainer.Config:
+    if parallelism is None:
+        parallelism = ParallelismConfig()
     model = build_model_config(
         flavor, seq_len=256, attn_backend="varlen", parallelism=parallelism
     )
@@ -76,12 +83,15 @@ def _text_config(flavor: str, *, hf_assets_path: str, dataset) -> Trainer.Config
     )
 
 
-def qwen35_debugmodel_npu() -> Trainer.Config:
+def qwen35_debugmodel_npu(
+    *, parallelism: ParallelismConfig | None = None
+) -> Trainer.Config:
     """Ten-step text training with the upstream debug decoder and test assets."""
     return _text_config(
         "debugmodel",
         hf_assets_path="./tests/assets/tokenizer",
         dataset=DATASETS["c4_test"],
+        parallelism=parallelism,
     )
 
 
