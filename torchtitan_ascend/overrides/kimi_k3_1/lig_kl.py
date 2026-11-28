@@ -8,12 +8,15 @@ teacher uses supported padded head count G.
 
 import math
 from dataclasses import dataclass
+from typing import cast
 
 import torch
 import torch.nn.functional as F
+import torch_remat as remat
 from torch.distributed._functional_collectives import all_gather_tensor, wait_tensor
 from torchtitan.config import derive, override
 from torchtitan.distributed.spmd_types import spmd_mesh_group
+from torchtitan.models.base.module import Module
 from torchtitan.models.common.attention import VarlenAttentionMetadata
 
 from torchtitan_ascend.models.kimi_k3_1.dsa import (
@@ -100,6 +103,33 @@ class AscendLIGAttention(AscendDSALatentAttention):
     ) -> torch.Tensor:
         assert self.aux_loss is not None
         assert attention_metadata is not None and indexer_features is not None
+        module = cast(Module, self)
+        raw_sum = remat.region(
+            self._indexer_kl,
+            module.remat_region_name("indexer_kl"),
+            recompute=module.remat_should_recompute("indexer_kl"),
+        )(
+            q_compact_THC,
+            k_compact_TC,
+            topk_indices_TK,
+            lse_TH,
+            padding_mask_T=padding_mask_T,
+            attention_metadata=attention_metadata,
+            indexer_features=indexer_features,
+        )
+        return self.aux_loss.inject(raw_sum, carrier=carrier, denominator=denominator)
+
+    def _indexer_kl(
+        self,
+        q_compact_THC: torch.Tensor,
+        k_compact_TC: torch.Tensor,
+        topk_indices_TK: torch.Tensor,
+        lse_TH: torch.Tensor,
+        *,
+        padding_mask_T: torch.Tensor | None,
+        attention_metadata: VarlenAttentionMetadata,
+        indexer_features: IndexerFeatures,
+    ) -> torch.Tensor:
         qi_THDi, ki_TDi, weights_TH = indexer_features
         valid_TK = torch.ge(topk_indices_TK, 0)
         if padding_mask_T is not None:
@@ -161,7 +191,7 @@ class AscendLIGAttention(AscendDSALatentAttention):
             # Match SparseIndexerLoss: replicated student gradients sum across TP.
             metric = raw_sum.detach()
             raw_sum = metric + (raw_sum - metric) / tp_group.size()
-        return self.aux_loss.inject(raw_sum, carrier=carrier, denominator=denominator)
+        return raw_sum
 
 
 @override(

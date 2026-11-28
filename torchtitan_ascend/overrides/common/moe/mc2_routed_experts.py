@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from typing import cast
 
 import torch
-import torch.distributed as dist
 import torch_remat as remat
 from torchtitan.config import derive, override
 from torchtitan.distributed.spmd_types import maybe_set_sparse_mesh, spmd_sparse_mesh
@@ -18,6 +17,8 @@ from torchtitan_ascend.device import get_device_name
 from torchtitan_ascend.overrides.common.moe.mc2_gmm import (
     all2all_grouped_matmul,
     grouped_matmul_all2all,
+    MC2DispatchMetadata,
+    prepare_mc2_metadata,
     RoutedInputReplay,
 )
 from torchtitan_ascend.overrides.common.moe.permute import permute, unpermute
@@ -93,14 +94,14 @@ class AscendMC2RoutedExperts(RoutedExperts):
                 "MC2 does not support output_postprocess because w2 and return communication are fused."
             )
 
+        with maybe_set_sparse_mesh():
+            metadata = remat.region(
+                prepare_mc2_metadata,
+                self.token_dispatcher.remat_region_name("metadata"),
+                recompute=False,
+            )(num_local_tokens_per_expert_E, group=ep_mesh.get_group())
         recompute_dispatch = self.token_dispatcher.remat_should_recompute("dispatch")
-        (
-            gate_up_R2F,
-            local_inverse_indices_N,
-            send_counts,
-            recv_counts,
-            offsets_e,
-        ) = remat.region(
+        gate_up_R2F, local_inverse_indices_N = remat.region(
             self._dispatch_w13,
             self.token_dispatcher.remat_region_name("dispatch"),
             recompute=recompute_dispatch,
@@ -108,13 +109,13 @@ class AscendMC2RoutedExperts(RoutedExperts):
             x_TD,
             topk_expert_ids_TK,
             self.w13.weight,
-            num_local_tokens_per_expert_E,
+            metadata,
             replay_routed_input=self.recompute_routed_input and not recompute_dispatch,
         )
-        remat.recompute_needs_tensor(gate_up_R2F, offsets_e)
+        remat.recompute_needs_tensor(gate_up_R2F, metadata.offsets_e)
 
         with maybe_set_sparse_mesh():
-            hidden_RF = self.activation_fn(gate_up_R2F, offsets=offsets_e)
+            hidden_RF = self.activation_fn(gate_up_R2F, offsets=metadata.offsets_e)
 
         out_TD = remat.region(
             self._w2_combine,
@@ -123,8 +124,7 @@ class AscendMC2RoutedExperts(RoutedExperts):
         )(
             hidden_RF,
             self.w2.weight,
-            send_counts,
-            recv_counts,
+            metadata,
             local_inverse_indices_N,
             topk_scores_TK,
         )
@@ -137,18 +137,11 @@ class AscendMC2RoutedExperts(RoutedExperts):
         x_TD: torch.Tensor,
         topk_expert_ids_TK: torch.Tensor,
         weight_e2FD: torch.Tensor,
-        num_local_tokens_per_expert_E: torch.Tensor,
+        metadata: MC2DispatchMetadata,
         *,
         replay_routed_input: bool,
-    ) -> tuple[torch.Tensor, ...]:
-        # Count exchange and permutations must be saved with the fused collective.
-        ep_mesh = spmd_sparse_mesh()["ep"]
-        ep_size = ep_mesh.size()
-        ep_rank = ep_mesh.get_local_rank()
-        ep_group = ep_mesh.get_group()
-        num_experts = self.token_dispatcher.num_experts
-        num_local_experts = num_experts // ep_size
-        send_counts = num_local_tokens_per_expert_E
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        ep_group = spmd_sparse_mesh()["ep"].get_group()
         routed_input_ND, local_inverse_indices_N = permute(x_TD, topk_expert_ids_TK)
         replay = (
             RoutedInputReplay(x_TD, local_inverse_indices_N, topk_expert_ids_TK.size(1))
@@ -157,17 +150,6 @@ class AscendMC2RoutedExperts(RoutedExperts):
         )
 
         with maybe_set_sparse_mesh():
-            num_global_tokens_per_expert = torch.zeros(
-                ep_size, num_experts, dtype=send_counts.dtype, device=send_counts.device
-            )
-            dist.all_gather_into_tensor(
-                num_global_tokens_per_expert, send_counts, group=ep_group
-            )
-            start_idx = ep_rank * num_local_experts
-            end_idx = start_idx + num_local_experts
-            recv_counts_EP_e = num_global_tokens_per_expert[:, start_idx:end_idx]
-            recv_counts = recv_counts_EP_e.reshape(-1)
-            offsets_e = recv_counts_EP_e.sum(dim=0).cumsum(dim=0, dtype=torch.int32)
             weight_eD2F = weight_e2FD.flatten(1, 2).transpose(-2, -1)
             gate_up_R2F = cast(
                 torch.Tensor,
@@ -175,21 +157,19 @@ class AscendMC2RoutedExperts(RoutedExperts):
                     inputs=routed_input_ND.bfloat16(),
                     weights=weight_eD2F.bfloat16().contiguous(),
                     group=ep_group,
-                    send_counts=send_counts,
-                    recv_counts=recv_counts,
+                    metadata=metadata,
                     replay_routed_input=replay,
                 ),
             )
             gate_up_R2F = gate_up_R2F.unflatten(-1, (2, self.w13.out_features))
 
-        return gate_up_R2F, local_inverse_indices_N, send_counts, recv_counts, offsets_e
+        return gate_up_R2F, local_inverse_indices_N
 
     def _w2_combine(
         self,
         hidden_RF: torch.Tensor,
         weight_eDF: torch.Tensor,
-        send_counts: torch.Tensor,
-        recv_counts: torch.Tensor,
+        metadata: MC2DispatchMetadata,
         local_inverse_indices_N: torch.Tensor,
         topk_scores_TK: torch.Tensor,
     ) -> torch.Tensor:
@@ -200,8 +180,7 @@ class AscendMC2RoutedExperts(RoutedExperts):
                 inputs=hidden_RF,
                 weights=weight_eFD.bfloat16().contiguous(),
                 group=ep_group,
-                send_counts=recv_counts,
-                recv_counts=send_counts,
+                metadata=metadata,
             )
         return unpermute(
             routed_output_ND,

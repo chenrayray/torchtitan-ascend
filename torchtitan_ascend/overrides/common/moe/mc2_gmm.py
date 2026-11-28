@@ -1,9 +1,45 @@
 # SPDX-License-Identifier: Apache-2.0
+"""MC2 fused matmuls. P denotes EP ranks, E global experts and e local experts."""
+
 from typing import NamedTuple
 
 import torch
 import torch.distributed as dist
 import torch_npu
+
+
+class MC2DispatchMetadata(NamedTuple):
+    """Counts for the fused kernels, offsets for activation and rows for w13 replay."""
+
+    send_counts_cpu: torch.Tensor
+    recv_counts_cpu: torch.Tensor
+    recv_counts_by_rank: torch.Tensor
+    group_list_e: torch.Tensor
+    offsets_e: torch.Tensor
+
+
+def prepare_mc2_metadata(
+    num_local_tokens_per_expert_E: torch.Tensor, *, group
+) -> MC2DispatchMetadata:
+    ep_size = dist.get_world_size(group)
+    ep_rank = dist.get_rank(group)
+    num_experts = num_local_tokens_per_expert_E.numel()
+    num_local_experts = num_experts // ep_size
+    counts_PE = num_local_tokens_per_expert_E.new_empty((ep_size, num_experts))
+    dist.all_gather_into_tensor(counts_PE, num_local_tokens_per_expert_E, group=group)
+    start = ep_rank * num_local_experts
+    local_experts = slice(start, start + num_local_experts)
+    recv_counts_Pe = counts_PE[:, local_experts]
+    group_list_e = recv_counts_Pe.sum(dim=0)
+    # Both directions of the collective use the same host readback.
+    counts_cpu_PE = counts_PE.cpu()
+    return MC2DispatchMetadata(
+        counts_cpu_PE[ep_rank],
+        counts_cpu_PE[:, local_experts].reshape(-1),
+        recv_counts_Pe,
+        group_list_e,
+        group_list_e.cumsum(dim=0, dtype=torch.int32),
+    )
 
 
 class RoutedInputReplay(NamedTuple):
@@ -48,8 +84,7 @@ class AllToAllGroupedMatmul(torch.autograd.Function):
         inputs,
         weights,
         group,
-        send_counts,
-        recv_counts,
+        metadata,
         shared_inputs,
         shared_weight,
         replay_routed_input,
@@ -58,11 +93,8 @@ class AllToAllGroupedMatmul(torch.autograd.Function):
         global_rank = torch.distributed.get_global_rank(group, rank)
         hcomm = group._get_backend(torch.device("npu")).get_hccl_comm_name(global_rank)
         ep_world_size = torch.distributed.get_world_size(group)
-        counts_Pe = recv_counts.reshape(ep_world_size, -1)
-        group_list_tensor = counts_Pe.sum(dim=0)
-
-        send_counts = send_counts.tolist()
-        recv_counts = recv_counts.tolist()
+        send_counts = metadata.send_counts_cpu.tolist()
+        recv_counts = metadata.recv_counts_cpu.tolist()
 
         output, shared_output, permute_output = torch_npu.npu_alltoallv_gmm(
             inputs,
@@ -79,8 +111,8 @@ class AllToAllGroupedMatmul(torch.autograd.Function):
         tokens_TD = inverse_indices_N = replay_counts = None
         if replay_routed_input is not None:
             tokens_TD, inverse_indices_N, ctx.top_k = replay_routed_input
-            replay_counts = counts_Pe
-            num_experts = counts_Pe.size(1)
+            replay_counts = metadata.recv_counts_by_rank
+            num_experts = replay_counts.size(1)
             ctx.ep_group = group
             ctx.send_splits = [
                 sum(send_counts[start : start + num_experts])
@@ -103,7 +135,7 @@ class AllToAllGroupedMatmul(torch.autograd.Function):
         ctx.ep_world_size = ep_world_size
         ctx.send_counts = send_counts
         ctx.recv_counts = recv_counts
-        ctx.group_list_tensor = group_list_tensor
+        ctx.group_list_tensor = metadata.group_list_e
         return output, shared_output
 
     @staticmethod
@@ -167,7 +199,6 @@ class AllToAllGroupedMatmul(torch.autograd.Function):
             weights_grad,
             None,
             None,
-            None,
             shared_inputs_grad,
             shared_weight_grad,
             None,
@@ -181,8 +212,7 @@ class GroupedMatmulAllToAll(torch.autograd.Function):
         inputs,
         weights,
         group,
-        send_counts,
-        recv_counts,
+        metadata,
         shared_inputs,
         shared_weight,
     ):
@@ -190,10 +220,9 @@ class GroupedMatmulAllToAll(torch.autograd.Function):
         global_rank = torch.distributed.get_global_rank(group, rank)
         hcomm = group._get_backend(torch.device("npu")).get_hccl_comm_name(global_rank)
         ep_world_size = torch.distributed.get_world_size(group)
-        group_list_tensor = send_counts.reshape(ep_world_size, -1).sum(dim=0)
-
-        send_counts = send_counts.tolist()
-        recv_counts = recv_counts.tolist()
+        # Combine returns rows to their senders.
+        send_counts = metadata.recv_counts_cpu.tolist()
+        recv_counts = metadata.send_counts_cpu.tolist()
 
         output, shared_output = torch_npu.npu_gmm_alltoallv(
             inputs,
@@ -211,7 +240,7 @@ class GroupedMatmulAllToAll(torch.autograd.Function):
         ctx.ep_world_size = ep_world_size
         ctx.send_counts = send_counts
         ctx.recv_counts = recv_counts
-        ctx.group_list_tensor = group_list_tensor
+        ctx.group_list_tensor = metadata.group_list_e
         return output, shared_output
 
     @staticmethod
@@ -257,19 +286,16 @@ class GroupedMatmulAllToAll(torch.autograd.Function):
             weights_grad,
             None,
             None,
-            None,
             shared_inputs_grad,
             shared_weight_grad,
         )
 
 
-# send_counts: [num_global_experts], recv_counts: [num_global_experts]
 def all2all_grouped_matmul(
     inputs,
     weights,
     group,
-    send_counts,
-    recv_counts,
+    metadata: MC2DispatchMetadata,
     shared_inputs=None,
     shared_weight=None,
     *,
@@ -279,8 +305,7 @@ def all2all_grouped_matmul(
         inputs,
         weights,
         group,
-        send_counts,
-        recv_counts,
+        metadata,
         shared_inputs,
         shared_weight,
         replay_routed_input,
@@ -294,13 +319,12 @@ def grouped_matmul_all2all(
     inputs,
     weights,
     group,
-    send_counts,
-    recv_counts,
+    metadata: MC2DispatchMetadata,
     shared_inputs=None,
     shared_weight=None,
 ):
     output = GroupedMatmulAllToAll.apply(
-        inputs, weights, group, send_counts, recv_counts, shared_inputs, shared_weight
+        inputs, weights, group, metadata, shared_inputs, shared_weight
     )
     if shared_inputs is not None:
         return output[0], output[1]  # experts output and shared experts outputs

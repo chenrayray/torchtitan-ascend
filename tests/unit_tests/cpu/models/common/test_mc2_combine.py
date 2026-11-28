@@ -33,6 +33,35 @@ def mc2_ops():
         yield importlib.import_module(module), backend
 
 
+@pytest.mark.parametrize(
+    "rank,send,recv,group_list,offsets",
+    [
+        (0, [2, 4, 1, 3], [2, 4, 5, 1], [7, 5], [7, 12]),
+        (1, [5, 1, 3, 2], [1, 3, 3, 2], [4, 5], [4, 9]),
+    ],
+)
+def test_asymmetric_counts_from_one_gathered_readback(
+    mc2_ops, monkeypatch, rank, send, recv, group_list, offsets
+):
+    """Select sends by rank and receives by local expert columns."""
+    mc2, _ = mc2_ops
+    gathered = torch.tensor([[2, 4, 1, 3], [5, 1, 3, 2]])
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda _: 2)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda _: rank)
+    monkeypatch.setattr(
+        torch.distributed,
+        "all_gather_into_tensor",
+        lambda out, counts, **_: out.copy_(gathered),
+    )
+    metadata = mc2.prepare_mc2_metadata(gathered[rank], group=None)
+    assert metadata.send_counts_cpu.tolist() == send
+    assert metadata.recv_counts_cpu.tolist() == recv
+    assert metadata.recv_counts_by_rank.tolist() == [recv[:2], recv[2:]]
+    assert metadata.group_list_e.tolist() == group_list
+    assert metadata.offsets_e.tolist() == offsets
+    assert metadata.offsets_e.dtype == torch.int32
+
+
 @pytest.mark.parametrize("recompute_routed_input", [False, True])
 @pytest.mark.parametrize("recompute_dispatch", [False, True])
 @pytest.mark.parametrize("recompute_combine", [False, True])
@@ -49,15 +78,24 @@ def test_mc2_combine_region(
     inverse = torch.tensor([2, 1, 0, 3])
     counts = torch.tensor([2, 2])
 
-    def dispatch(x, ids, weight, local_counts, *, replay_routed_input):
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda _: 2)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda _: 0)
+
+    def gather(output, local_counts, *, group):
+        events.append("metadata")
+        output.copy_(local_counts.expand_as(output))
+
+    monkeypatch.setattr(torch.distributed, "all_gather_into_tensor", gather)
+
+    def dispatch(x, ids, weight, metadata, *, replay_routed_input):
         assert replay_routed_input == (
             recompute_routed_input and not recompute_dispatch
         )
         events.append("dispatch")
         routed = x.repeat_interleave(2, dim=0).index_select(0, inverse)
-        return routed @ weight, inverse, counts, counts, counts
+        return routed @ weight, inverse
 
-    def return_routed_tokens(*, inputs, weights, group, send_counts, recv_counts):
+    def return_routed_tokens(*, inputs, weights, group, metadata):
         events.append("combine")
         return inputs @ weights.T
 
@@ -99,6 +137,7 @@ def test_mc2_combine_region(
     actual_grads = torch.autograd.grad(output, parameters, grad)
     for actual, expected in zip(actual_grads, expected_grads, strict=True):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert events.count("metadata") == 1
     assert events.count("dispatch") == 1 + recompute_dispatch
     assert events.count("combine") == 1 + recompute_combine
     assert events.count("unpermute") == 1 + recompute_combine

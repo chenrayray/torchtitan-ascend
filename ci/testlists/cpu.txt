@@ -1567,3 +1567,6 @@ tests/unit_tests/cpu/models/common/test_kda_backward_layout.py::test_kda_backwar
 
 # Kimi K3.1 packed DSA context parallelism (CPU/Gloo).
 tests/unit_tests/cpu/models/test_kimi_k3_1_cp.py
+
+# Kimi K3.1 fused indexer KL configuration and activation retention.
+tests/unit_tests/cpu/models/test_kimi_k3_1_lig_kl.py

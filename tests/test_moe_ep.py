@@ -239,7 +239,9 @@ def test_deepep_dispatcher_ep(ep_runtime):
 @pytest.mark.parametrize(
     "recompute_routed_input", [False, True], ids=["store", "replay"]
 )
-def test_mc2_combine_remat_ep(ep_runtime, saved_regions, recompute_routed_input):
+def test_mc2_combine_remat_ep(
+    ep_runtime, monkeypatch, saved_regions, recompute_routed_input
+):
     """Compare mixed-dtype MC2 output and all input/weight gradients with eager."""
     rank, world_size, device = ep_runtime
     from torchtitan_ascend.device import get_device_name
@@ -267,17 +269,60 @@ def test_mc2_combine_remat_ep(ep_runtime, saved_regions, recompute_routed_input)
         linear.group_size = EXPERTS_PER_RANK
     assert model.allow_mixed_dtype
     model.configure_remat_regions(saved_regions)
-    x, scores, ids, counts = _inputs(rank, world_size, device, torch.bfloat16)
+    batches = []
+    eager = []
+    for microbatch in range(2):
+        x, scores, ids, _ = _inputs(rank, world_size, device, torch.bfloat16)
+        # Two live graphs must retain distinct local and remote routing counts.
+        ids[::3, 0] = (
+            ids[::3, 0] + rank + microbatch + 1
+        ) % config.token_dispatcher.num_experts
+        counts = torch.bincount(
+            ids.flatten().long(), minlength=config.token_dispatcher.num_experts
+        )
+        batches.append((x, scores, ids, counts))
+        output = model(x, scores, ids, counts)
+        grads = torch.autograd.grad(
+            output, (x, scores, model.w13.weight, model.w2.weight), x.detach()
+        )
+        eager.append((output.detach(), *grads))
 
-    def run(forward):
-        output = forward(x, scores, ids, counts)
-        # The EP mesh used in recomputation is registered on this thread.
-        with torch.autograd.set_multithreading_enabled(False):
+    calls = {"gather": 0, "readback": 0}
+    original_gather = dist.all_gather_into_tensor
+    original_cpu = torch.Tensor.cpu
+    original_tolist = torch.Tensor.tolist
+
+    def gather(*args, **kwargs):
+        calls["gather"] += 1
+        return original_gather(*args, **kwargs)
+
+    def cpu(tensor, *args, **kwargs):
+        if tensor.device.type == "npu":
+            calls["readback"] += 1
+        return original_cpu(tensor, *args, **kwargs)
+
+    def tolist(tensor):
+        assert tensor.device.type == "cpu", "unexpected device counts readback"
+        return original_tolist(tensor)
+
+    monkeypatch.setattr(dist, "all_gather_into_tensor", gather)
+    monkeypatch.setattr(torch.Tensor, "cpu", cpu)
+    monkeypatch.setattr(torch.Tensor, "tolist", tolist)
+    checkpointed = remat.checkpoint(region_name="experts")(model)
+    outputs = [checkpointed(*batch) for batch in batches]
+    assert calls == {"gather": 2, "readback": 2}
+    with torch.autograd.set_multithreading_enabled(False):
+        for output, batch, expected in reversed(
+            list(zip(outputs, batches, eager, strict=True))
+        ):
+            x, scores, _, _ = batch
             grads = torch.autograd.grad(
                 output, (x, scores, model.w13.weight, model.w2.weight), x.detach()
             )
-        return (output.detach(), *grads)
-
-    eager = run(model)
-    checkpointed = run(remat.checkpoint(region_name="experts")(model))
-    torch.testing.assert_close(checkpointed, eager, rtol=0.015625, atol=3e-4)
+            # Replayed w13 input uses a separate collective in backward.
+            replay = (
+                recompute_routed_input and "token_dispatcher.dispatch" in saved_regions
+            )
+            rtol, atol = (0.015625, 3e-4) if replay else (0, 0)
+            torch.testing.assert_close((output, *grads), expected, rtol=rtol, atol=atol)
+    assert calls == {"gather": 2, "readback": 2}

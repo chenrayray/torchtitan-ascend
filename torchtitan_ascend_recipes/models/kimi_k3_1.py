@@ -96,6 +96,25 @@ def kimi_k3_1_npu_fusion(config: Trainer.Config) -> None:
     enable_vision_rotary_mul()
 
 
+def kimi_k3_1_mc2_save_activations(config: Trainer.Config) -> None:
+    """Retain MC2 combine, KDA projections, shared w13 and pure DSA indexer KL."""
+    from torchtitan.distributed.activation_remat import ActivationRematConfig
+
+    config.activation_remat = ActivationRematConfig(
+        save_regions=[
+            "*token_dispatcher.combine",
+            "attention.q_proj.linear",
+            "attention.k_proj.linear",
+            "attention.v_proj.linear",
+            "attention.output_gate.linear",
+            "feed_forward.shared_experts.w13.linear",
+            "attention.inner_attention.indexer_kl",
+            "attention.output_proj.linear",
+        ],
+        recompute_regions=[],
+    )
+
+
 def kimi_k3_1_cp_transform(
     config: Trainer.Config, *, kda_cp_backend: Literal["ulysses", "kcp"] = "ulysses"
 ) -> Trainer.Config:
