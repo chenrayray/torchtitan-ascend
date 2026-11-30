@@ -8,6 +8,8 @@ advanced-indexing backward is itself inaccurate there.
 import pytest
 import torch
 
+from torchtitan.models.deepseek_v4.compressor import Indexer
+
 from torchtitan_ascend.models.deepseek_v4_1.indexer import (
     _student_logits,
     compressed_gather_indices,
@@ -70,3 +72,32 @@ def test_student_logits_matches_advanced_indexing(device, dtype, tol):
     ref_grads = torch.autograd.grad(ref.sum(), (ref_q, ref_k, ref_w))
     for grad, ref_grad in zip(grads, ref_grads, strict=True):
         torch.testing.assert_close(grad, ref_grad, **tol)
+
+
+@pytest.mark.parametrize("device", ["cpu", "npu"])
+def test_select_scores_match_student_logits(device):
+    """Selector's two-stage path must keep Indexer.select's discrete picks and scores."""
+    if device == "npu" and not torch.npu.is_available():
+        pytest.skip("NPU is unavailable")
+    torch.manual_seed(9)
+    dtype = torch.float64 if device == "cpu" else torch.bfloat16
+    cu_seqlens = torch.tensor([0, 12, 24], dtype=torch.int32, device=device)
+    idx_q, idx_k, weights = (
+        torch.randn(T, H, D, device=device, dtype=dtype, requires_grad=True),
+        torch.randn(N, D, device=device, dtype=dtype, requires_grad=True),
+        torch.randn(T, H, device=device, dtype=dtype, requires_grad=True),
+    )
+    with torch.no_grad():
+        indices, ref_scores = Indexer.select(
+            idx_q,
+            idx_k,
+            weights,
+            max_seqlen=T,
+            ratio=RATIO,
+            topk=K,
+            cu_seqlens=cu_seqlens,
+            return_scores=True,
+        )
+    scores = _student_logits(idx_q, idx_k, weights, indices, cu_seqlens, RATIO)
+    tol = {} if device == "cpu" else {"atol": 1e-2, "rtol": 1e-2}
+    torch.testing.assert_close(scores, ref_scores, **tol)

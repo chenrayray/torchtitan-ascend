@@ -253,15 +253,19 @@ class Selector(Module):
         cu_seqlens_k = compressed_cu_seqlens(cu_seqlens, self.compress_ratio)
         if not self.has_candidate_pool:
             topk = min(self.index_topk, max_seqlen // self.compress_ratio, num_cmp)
-            indices, scores = Indexer.select(
-                idx_q,
-                idx_k,
-                weights,
-                max_seqlen=max_seqlen,
-                ratio=self.compress_ratio,
-                topk=self.index_topk,
-                cu_seqlens=cu_seqlens,
-                return_scores=True,
+            with torch.no_grad():
+                indices, _ = Indexer.select(
+                    idx_q,
+                    idx_k,
+                    weights,
+                    max_seqlen=max_seqlen,
+                    ratio=self.compress_ratio,
+                    topk=self.index_topk,
+                    cu_seqlens=cu_seqlens,
+                    return_scores=False,
+                )
+            scores = _student_logits(
+                idx_q, idx_k, weights, indices, cu_seqlens, self.compress_ratio
             )
             return indices[:, :topk], scores[:, :topk], candidates
         visible_TN, newest_T1, newest_valid_T1, pool_start_T1 = _selection_mask(
