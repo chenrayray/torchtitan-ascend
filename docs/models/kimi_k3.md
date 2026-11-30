@@ -218,9 +218,11 @@ MC2 默认关闭 routed-input 重放。需要用额外的反向通信减少激�
 | 组件 | 版本 | 提交 |
 |---|---|---|
 | torchao | `0.18.0` | `5f2baf9d575cf732362594c998c399902942531f` |
-| torchao_npu | `0.18.0` | `522ddf1bb5cc6ffa297cd631f371c25156dce3f0` |
+| torchao-ascend | `0.18.0` | [`45ec879f`](https://gitcode.com/Ascend/torchao-ascend/commit/45ec879f375ee43aad68ab20d67169b96878c6d1) |
 
-参考 [W4A8 使用说明](https://gitcode.com/weixin_38374194/torchao_npu/blob/522ddf1bb5cc6ffa297cd631f371c25156dce3f0/docs/W4A8_QAT_usage.md)准备原生 CANN 算子。本仓通过插件公开接口 `torchao.w4a8.w4a8_grouped_mm` 执行专家分组矩阵乘法，无需另行调用插件的 `prepare/convert` 接口。缺少依赖或硬件不满足要求时直接报错，不自动回退到 BF16 或 CPU 模拟量化。
+按插件的 W4A8 使用说明准备原生 CANN 算子，并安装与训练环境匹配的 `cann_ops_nn` Torch 扩展。权重格式转换使用扩展注册的 `torch.ops.cann_ops_nn.mx_to_block_mx_quant`。 [W4A8 使用说明](https://gitcode.com/Ascend/torchao-ascend/blob/45ec879f375ee43aad68ab20d67169b96878c6d1/docs/W4A8_QAT_usage.md) · [CANN Torch 扩展构建说明](https://gitcode.com/cann/ops-nn/tree/master/torch_extension)
+
+本仓通过插件公开接口 `torchao.w4a8.w4a8_grouped_mm` 执行专家分组矩阵乘法，无需另行调用插件的 `prepare/convert` 接口。缺少依赖或硬件不满足要求时直接报错，不自动回退到 BF16 或 CPU 模拟量化。
 
 完成第 5 节环境设置后，在 TorchTitan 源码目录启动：
 

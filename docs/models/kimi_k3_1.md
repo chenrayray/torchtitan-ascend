@@ -70,7 +70,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
     CONFIG=kimi_k3_1_reduced_npu ./run_train.sh
 ```
 
-在自定义 Python 配方中，可调用 `kimi_k3_1_npu_fusion(config)` 启用 DSA 等融合算子。 [debug 配方融合验证](https://gitcode.com/Ascend/torchtitan-ascend/pull/195)
+基础配方已经启用 KDA 和 DSA 的 NPU 算子。在自定义 Python 配方中，可调用 `kimi_k3_1_npu_fusion(config)` 叠加归一化、MLP、Attention Residual 和视觉融合。 [debug 配方融合验证](https://gitcode.com/Ascend/torchtitan-ascend/pull/195)
 
 ### 5.2 Pro 配方
 
@@ -94,6 +94,39 @@ def reduced_cp2():
     config = kimi_k3_1_cp_transform(config, kda_cp_backend="ulysses")
     return config
 ```
+
+### 5.4 路由专家 W4A8 QAT
+
+在 Ascend 950 上使用 CANN Toolkit 和 950 算子包 `9.2.1`，安装固定版本的 TorchAO、TorchAO-Ascend 及所需的 CANN Torch 扩展。 [Kimi K3 的 W4A8 依赖说明](kimi_k3.md#54-w4a8-量化训练)
+
+将 §5.1 八卡启动命令的 `CONFIG` 改为 `kimi_k3_1_reduced_w4a8_npu`。该配方沿用 BF16 debug 配方的默认值，使用普通 dispatcher、EP1，每个数据并行 rank 使用 16384 个 token 槽位，运行 10 步。
+
+使用每个 rank 2304 个 token 槽位和 EP8 时，将以下自定义配方保存为 TorchTitan 源码根目录下的 `k31_w4a8_2304.py`。
+
+```python
+from torchtitan.config.parallelism import ParallelismConfig
+from torchtitan_ascend_recipes.models.kimi_k3_1 import kimi_k3_1_reduced_w4a8_npu
+
+
+def k31_w4a8_2304():
+    return kimi_k3_1_reduced_w4a8_npu(
+        seq_len=2304,
+        parallelism=ParallelismConfig(
+            data_parallel_shard_degree=8,
+            expert_parallel_degree=8,
+        ),
+    )
+```
+
+在同一目录启动训练。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
+    ENTRYPOINT=torchtitan_ascend.train MODULE=k31_w4a8_2304 \
+    CONFIG=k31_w4a8_2304 ./run_train.sh
+```
+
+该配方只转换减层模型七个 MoE 层的 `w13/w2` 投影，保留 BF16 参数、权重键和优化器配置。若要启用可选融合，先构造 QAT 配方，再调用 `kimi_k3_1_npu_fusion(config)`。普通 NPU grouped linear 的精确类型匹配会跳过已转换的投影。
 
 ## 6. 精度验证
 

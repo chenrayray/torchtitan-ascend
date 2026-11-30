@@ -24,6 +24,7 @@ from torchtitan.components.optim import (
 from torchtitan.components.tokenizer import MultiModalTokenizer
 from torchtitan.config import apply_overrides, derive, OverrideConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
+from torchtitan.config.transform import apply_transforms
 from torchtitan.distributed.activation_remat import DefaultActivationRematConfig
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.kimi_k3 import KIMI_K3_SPECIAL_TOKENS
@@ -46,6 +47,9 @@ from torchtitan_ascend.models.kimi_k3_1.model import (
 )
 
 from torchtitan_ascend_recipes.models.kimi_k3 import kimi_k3_npu_adapter
+
+
+_REDUCED_SEQ_LEN = 16384
 
 
 def kimi_k3_1_npu_adapter(config: Trainer.Config) -> None:
@@ -234,7 +238,7 @@ def kimi_k3_1_pro_npu(
 
 def kimi_k3_1_reduced_npu(
     *,
-    seq_len: int = 16384,
+    seq_len: int = _REDUCED_SEQ_LEN,
     parallelism: ParallelismConfig | None = None,
     attn_backend: str = "varlen",
 ) -> Trainer.Config:
@@ -311,3 +315,27 @@ def kimi_k3_1_reduced_npu(
     )
     kimi_k3_1_npu_adapter(config)
     return config
+
+
+def kimi_k3_1_reduced_w4a8_npu(
+    *,
+    seq_len: int = _REDUCED_SEQ_LEN,
+    parallelism: ParallelismConfig | None = None,
+    attn_backend: str = "varlen",
+) -> Trainer.Config:
+    """Enable W4A8 only for routed expert projections in the reduced recipe."""
+    from torchtitan_ascend.overrides.quantization import W4A8QATTransform
+
+    return apply_transforms(
+        kimi_k3_1_reduced_npu(
+            seq_len=seq_len, parallelism=parallelism, attn_backend=attn_backend
+        ),
+        [
+            W4A8QATTransform(
+                include=[
+                    "layers.*.feed_forward.routed_experts.w13",
+                    "layers.*.feed_forward.routed_experts.w2",
+                ]
+            )
+        ],
+    )
