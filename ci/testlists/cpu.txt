@@ -6,6 +6,10 @@ tests/unit_tests/cpu/test_profiler.py
 # Routed-expert W4A8 configuration and dense-reference contracts.
 tests/unit_tests/cpu/test_w4a8_qat.py
 
+# Kimi K3.1 MXFP8 recipe selection and BF16 communication configuration.
+tests/unit_tests/cpu/test_kimi_k3_1_mxfp8.py
+tests/unit_tests/cpu/test_mxfp8_linear_config.py
+
 # --- tests/unit_tests/cpu/components/checkpointer/test_checkpoint.py (72 cases) ---
 tests/unit_tests/cpu/components/checkpointer/test_checkpoint.py::TestBaseCheckpointManagerTracing::test_public_save_and_load_disable_grad_before_backend_calls
 tests/unit_tests/cpu/components/checkpointer/test_checkpoint.py::TestBaseCheckpointManagerTracing::test_save_and_load_trace_backend_hooks

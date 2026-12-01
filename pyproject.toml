@@ -14,6 +14,10 @@ dependencies = ["torchtitan==0.4.0", "attn-gym==0.0.17"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+mxfp8 = [
+    "torchao==0.18.0",
+    "torchao-ascend @ git+https://gitcode.com/Ascend/torchao-ascend.git@ad422a61aebea356fde984c979878ddf57fde6ee",
+]
 # Match TorchTitan v0.4.0 requirements-dev.txt; runtime dependencies stay above.
 dev = [
     "expecttest>=0.2.0",
@@ -42,7 +46,7 @@ project-includes = ["torchtitan_ascend/**/*.py", "torchtitan_ascend_recipes/**/*
 project-excludes = ["**/tests/**"]
 # These external runtime packages are unavailable in the isolated lint env.
 # Internal Ascend modules remain fully checked.
-replace-imports-with-any = ["torch", "torch.*", "torch_npu", "torch_npu.*", "torchtitan", "torchtitan.*", "torchtitan_recipes.*", "pytest", "renderers", "spmd_types", "spmd_types.*", "fla_npu.*", "numpy", "numpy.*", "tensorboard.*", "attn_gym", "attn_gym.*", "torch_remat", "torch_remat.*", "triton", "triton.*", "cann_ops_nn", "cann_ops_nn.*", "cann_ops_transformer", "cann_ops_transformer.*", "moonep", "moonep.*", "hyper_parallel", "hyper_parallel.*", "deep_ep", "deep_ep.*", "torchft", "torchft.*", "torchft_ascend", "torchft_ascend.*"]
+replace-imports-with-any = ["torch", "torch.*", "torch_npu", "torch_npu.*", "torchtitan", "torchtitan.*", "torchtitan_recipes.*", "pytest", "renderers", "spmd_types", "spmd_types.*", "fla_npu.*", "numpy", "numpy.*", "tensorboard.*", "attn_gym", "attn_gym.*", "torch_remat", "torch_remat.*", "triton", "triton.*", "cann_ops_nn", "cann_ops_nn.*", "cann_ops_transformer", "cann_ops_transformer.*", "moonep", "moonep.*", "hyper_parallel", "hyper_parallel.*", "deep_ep", "deep_ep.*", "torchft", "torchft.*", "torchft_ascend", "torchft_ascend.*", "torchao.prototype.*", "torchao.quantization.*", "torchao_ascend.*"]
 
 [tool.codespell]
 skip = ["*.json"]

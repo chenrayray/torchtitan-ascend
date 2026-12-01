@@ -339,3 +339,114 @@ def kimi_k3_1_reduced_w4a8_npu(
             )
         ],
     )
+
+
+def _kimi_k3_1_reduced_mxfp8(
+    *,
+    seq_len: int,
+    parallelism: ParallelismConfig | None,
+    attn_backend: str,
+    dense: bool,
+    moe: bool,
+) -> Trainer.Config:
+    from torchtitan_ascend.models.kimi_k3_1.dsa import KimiDSAAttention
+    from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8Transform
+
+    if parallelism is None:
+        parallelism = ParallelismConfig(
+            data_parallel_shard_degree=8,
+            expert_parallel_degree=8,
+            enable_sequence_parallel=False,
+        )
+    config = kimi_k3_1_reduced_npu(
+        seq_len=seq_len, parallelism=parallelism, attn_backend=attn_backend
+    )
+    dense_projections = set()
+    if dense:
+        dense_projections.update(
+            f"layers.0.feed_forward.{projection}" for projection in ("w13", "w2")
+        )
+        dense_projections.update(
+            f"layers.{index}.attention.wo"
+            for index, layer in enumerate(config.model.layers)
+            if isinstance(layer.attention, KimiDSAAttention.Config)
+        )
+        dense_projections.update(
+            f"layers.{index}.feed_forward.shared_experts.{projection}"
+            for index in range(1, 8)
+            for projection in ("w13", "w2")
+        )
+    grouped_projections = (
+        frozenset(
+            f"layers.{index}.feed_forward.routed_experts.{projection}"
+            for index in range(1, 8)
+            for projection in ("w13", "w2")
+        )
+        if moe
+        else frozenset()
+    )
+    config = apply_transforms(
+        config,
+        [
+            MXFP8Transform(
+                dense=frozenset(dense_projections), grouped=grouped_projections
+            )
+        ],
+    )
+    if not moe:
+        from torchtitan_ascend.overrides.common.linear.grouped_linear import (
+            npu_grouped_linear,
+        )
+
+        apply_overrides(
+            OverrideConfig(imports=[override_target(npu_grouped_linear)]), config
+        )
+    return config
+
+
+def kimi_k3_1_reduced_mxfp8_dense_npu(
+    *,
+    seq_len: int = 2304,
+    parallelism: ParallelismConfig | None = None,
+    attn_backend: str = "varlen",
+) -> Trainer.Config:
+    """Use MXFP8 for the dense FFN, shared FFNs, and DSA output projections."""
+    return _kimi_k3_1_reduced_mxfp8(
+        seq_len=seq_len,
+        parallelism=parallelism,
+        attn_backend=attn_backend,
+        dense=True,
+        moe=False,
+    )
+
+
+def kimi_k3_1_reduced_mxfp8_moe_npu(
+    *,
+    seq_len: int = 2304,
+    parallelism: ParallelismConfig | None = None,
+    attn_backend: str = "varlen",
+) -> Trainer.Config:
+    """Use MXFP8 for the seven routed expert layers."""
+    return _kimi_k3_1_reduced_mxfp8(
+        seq_len=seq_len,
+        parallelism=parallelism,
+        attn_backend=attn_backend,
+        dense=False,
+        moe=True,
+    )
+
+
+def kimi_k3_1_reduced_mxfp8_npu(
+    *,
+    seq_len: int = 2304,
+    parallelism: ParallelismConfig | None = None,
+    attn_backend: str = "varlen",
+) -> Trainer.Config:
+    """Enable MXFP8 dense and routed expert projections in the Debug recipe."""
+    return _kimi_k3_1_reduced_mxfp8(
+        seq_len=seq_len,
+        parallelism=parallelism,
+        attn_backend=attn_backend,
+        dense=True,
+        moe=True,
+    )

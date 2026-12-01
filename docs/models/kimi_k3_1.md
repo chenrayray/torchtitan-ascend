@@ -24,7 +24,7 @@ Kimi K3.1 使用 Kimi Delta Attention（KDA）和 DeepSeek Sparse Attention（DS
 
 ## 2. 环境安装
 
-使用 Linux aarch64、Ascend 950DT、CANN `9.2.1`、驱动 `26.2.0.b020` 和配套固件。Python、PyTorch、TorchNPU 和 Triton-Ascend 版本见[精度验证环境](#6-精度验证)。复现实测环境时，Triton-Ascend launcher 使用 C++20。 [C++20 launcher 补丁](../../fixes/triton-ascend/TA-3-cxx20-launcher.patch)
+在 Atlas 950 SuperPoD 上使用 950DT 卡、Linux aarch64、CANN `9.2.1`、驱动 `26.2.0.b020` 和配套固件。Python、PyTorch、TorchNPU 和 Triton-Ascend 版本见[精度验证环境](#6-精度验证)。复现实测环境时，Triton-Ascend launcher 使用 C++20。 [C++20 launcher 补丁](../../fixes/triton-ascend/TA-3-cxx20-launcher.patch)
 
 按[全局 FLA 安装说明](../../INSTALL.md#fla-npu)安装适用于 Ascend 950 的 A5 wheel。
 
@@ -128,11 +128,31 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 
 该配方只转换减层模型七个 MoE 层的 `w13/w2` 投影，保留 BF16 参数、权重键和优化器配置。若要启用可选融合，先构造 QAT 配方，再调用 `kimi_k3_1_npu_fusion(config)`。普通 NPU grouped linear 的精确类型匹配会跳过已转换的投影。
 
+### 5.5 Debug MXFP8 实验配方
+
+在 Atlas 950 SuperPoD 上使用 950DT 卡，并安装 CANN Toolkit 和 950 算子包 `9.2.1`。配置好 TorchTitan 和 TorchNPU 后，从 TorchTitan-Ascend 源码根目录安装 MXFP8 实验依赖。
+
+```bash
+python -m pip install -e '.[mxfp8]'
+```
+
+依赖固定到 TorchAO `0.18.0` 和 TorchAO-Ascend !181 的正式合入版本。启用 MoE MXFP8 的配方将原生 `[E,O,I]` 布局的专家权重直接交给 TorchAO-Ascend。 [TorchAO-Ascend !181](https://gitcode.com/Ascend/torchao-ascend/merge_requests/181)
+
+使用 §5.1 的八卡启动命令，将 `CONFIG` 设为下表中的配方。三个配方默认使用 FSDP8、普通 EP8、BF16 通信和每 rank 2304 个 token 槽位。
+
+| `CONFIG` | MXFP8 投影 |
+| --- | --- |
+| `kimi_k3_1_reduced_mxfp8_dense_npu` | 首层 FFN 和共享专家的 `w13/w2`，以及 DSA 的 `wo` |
+| `kimi_k3_1_reduced_mxfp8_moe_npu` | 七个 MoE 层的路由专家 `w13/w2` |
+| `kimi_k3_1_reduced_mxfp8_npu` | 上述 Dense 和路由专家投影 |
+
+矩阵乘使用 E4M3 数据和 E8M0 缩放因子，每 32 个元素沿归约维分组。路由专家的权重梯度按各自的 token 区间分组。Dense-only 配方对路由专家使用 Ascend BF16 分组矩阵乘。
+
 ## 6. 精度验证
 
-| 项目 | Ascend 950DT | NVIDIA H100 SXM |
+| 项目 | Atlas 950 SuperPoD | NVIDIA H100 SXM |
 |---|---|---|
-| 硬件与架构 | 单卡 96 GiB，aarch64 | 单卡 80 GB，x86_64 |
+| 硬件与架构 | 950DT，单卡 96 GiB，aarch64 | 单卡 80 GB，x86_64 |
 | Python | `3.12.16` | `3.12.3` |
 | PyTorch / Torchvision | `2.15.0+cpu` / `0.29.2+cpu` | `2.15.0+cu132` / `0.29.2` |
 | 运行时 / 驱动 | CANN `9.2.1` / `26.2.0.b020` | CUDA `13.2`、cuDNN `92600` / `615.71.09` |

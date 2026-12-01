@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Use Ascend BF16 Cube peak FLOPS when computing MFU."""
+"""Use Ascend device and quantization information for MFU reporting."""
 
 import logging
 import math
@@ -72,3 +72,44 @@ def omit_unavailable_mfu(original):
         )
 
     return compute
+
+
+@patch(target="torchtitan.quantization.utils:has_quantization", deferred=True)
+def detect_ascend_quantization(original):
+    @wraps(original)
+    def has_quantization(model_config) -> bool:
+        if original(model_config):
+            return True
+
+        from torchtitan.models.base.module import Module
+
+        from torchtitan_ascend.overrides.quantization import W4A8GroupedLinear
+
+        from torchtitan_ascend.overrides.quantization.mxfp8_grouped import (
+            AscendMXFP8GroupedLinear,
+        )
+        from torchtitan_ascend.overrides.quantization.mxfp8_linear import (
+            AscendMXFP8Linear,
+        )
+
+        quantized_configs = (
+            AscendMXFP8Linear.Config,
+            AscendMXFP8GroupedLinear.Config,
+            W4A8GroupedLinear.Config,
+        )
+        return any(
+            isinstance(config, quantized_configs)
+            for _, config, _, _ in model_config.traverse(Module.Config, recurse=True)
+        )
+
+    return has_quantization
+
+
+@patch(
+    target="torchtitan.training_engine:has_quantization", kind="replace", deferred=True
+)
+def bind_quantization_check(_original):
+    # The engine can already hold the original function when setup() is called.
+    from torchtitan.quantization.utils import has_quantization
+
+    return has_quantization

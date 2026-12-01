@@ -62,6 +62,6 @@
 | `distributed/` | [deepep.py](distributed/deepep.py) | 在 TrainingEngine 关闭阶段释放 DeepEP EPBuffer pool，先于进程组销毁；未启用 DeepEP 后端时为空操作，不导入 `deep_ep`。 |
 | `observability/` | [batch_flops.py](observability/batch_flops.py) | 在微批搬到设备前估算 FLOPs，按日志窗口累计。TorchTitan 提供逐批指标后，可移除 Kimi 估算和累计补丁。 |
 | `observability/` | [kimi_flops.py](observability/kimi_flops.py) | 通过 `get_nparams_and_flops()` 在切分前构建 K3/K3.1 的微批估算器。 |
-| `observability/` | [metrics.py](observability/metrics.py) | 910B 按子型号选 BF16 Cube 峰值，950 按 Cube 核数选档。未知子型号或核数时，MFU 显示 N/A，仍记录 TPS 和 TFLOPS。 |
+| `observability/` | [metrics.py](observability/metrics.py) | 910B 按子型号选 BF16 Cube 峰值，950 按 Cube 核数选档。为 [TorchTitan v0.4.0 的量化检测](https://github.com/pytorch/torchtitan/blob/45e33cd413b64cb37a7840cfd3c9765d3c639ae1/torchtitan/quantization/utils.py#L84)补充 Ascend MXFP8 和 W4A8 配置识别，同步更新 TrainingEngine 对检测函数的引用。子型号或核数未知、或启用量化时，终端显示 `mfu: N/A`，指标记录省略 `mfu(%)`，仍记录 TPS 和 TFLOPS。待所用 TorchTitan 基线支持外部量化配置检测后，移除这两处量化检测补丁。 |
 | `torchft/` | [torchft_c10d_restart_keys.py](torchft/torchft_c10d_restart_keys.py) | 在进程首个 `init_process_group` 前（facade 与 `distributed_c10d` 两个入口）按 torchrun 重启计数偏移 c10d 组名计数器，使本代全部 c10d 组落在全新 store 前缀；重启 worker 不再读到上一代的 HCCL rootInfo / Gloo 端点键（world 组 EI0015、checkpointer 拒连）。首次尝试保持上游行为。 |
 | `torchft/` | [dcp_gloo_plan.py](torchft/dcp_gloo_plan.py) | 同步 DCP 保存（`AsyncMode.DISABLED`）在 FT 检查点已建立 Gloo 组（`self.pg`）时传入 `process_group=self.pg`，把 plan 交换放到 CPU 张量上，避开 torch_npu 对象集合通信在 HCCL world 组上的设备侧 staging（恢复抖动下可读到垃圾尺寸并 OOM）。ASYNC 模式与 HF 导出保持上游行为。 |
