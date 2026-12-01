@@ -15,9 +15,11 @@
 | `deepseek_v4_1_debugmodel_npu` | 40 层 debug | 上游自带 tokenizer 和 C4 测试数据 |
 | `deepseek_v4_1_debugmodel_hyper_npu` | 40 层 debug，HyperParallel FSDP2 | 同上 |
 
-默认使用 BF16 混合精度、AdamW 和 eager 执行，并启用 Ascend RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。最大上下文长度为 512，每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
+默认使用 BF16 混合精度和 eager 执行，并启用 Ascend RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。最大上下文长度为 512，每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
 
-两份配方共用上游 loss、优化器和训练入口。DeepSeek V4.1 的 Hyper 配方当前验证 TP=EP=1。CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。
+两份配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 DSv4 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
+
+DeepSeek V4.1 的 Hyper 配方当前验证 TP=EP=1。CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。
 
 ## 数据准备
 
@@ -41,10 +43,8 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 debug 配方只接受 `tp` 和 `ep` 参数，数据源固定为 C4 测试数据。自定义数据和其他训练参数需在单独的配方模块中配置。
 
-默认 TP=1、EP=1，使用 FSDP2。TP 大于 1 时启用序列并行；TP 需满足 MoE 约束 `EP >= TP`。
+默认 TP=1、EP=1，使用 FSDP2。DistMuon 配方要求 TP=1；`tp>1` 会在配置构造时直接拒绝，因为 Muon 需要完整梯度矩阵。EP 仍可设置。
 
 ## 支持范围
 
 配方支持 packed 文本训练，不提供 Engram、图像或视频输入，不支持上下文并行（CP）和流水线并行（PP）。完整训练需自行配置数据、训练步数、学习率计划和检查点。
-
-当前 v0.4.0 适配已通过 12 个测试（CPU 参考、NPU RoPE、候选池偏移和缺省 positions 对照），并成功应用 301 个 override 和构造 40 层 debug 模型。在 2 张 910B2 上完成 FSDP2（TP=1、EP=1、DP shard=2）10 步训练，loss 从 12.36851 降至 4.88288；另完成 TP=2、EP=2 的 10 步训练，loss 从 12.40856 降至 5.15806。两次训练的 grad_norm 均有限，进程正常退出。修改前后的确定性对照中 loss 不变，输出和梯度仅有浮点舍入级差异。旧 `edde21fb` 基线的训练记录不作为当前版本的验证结论。

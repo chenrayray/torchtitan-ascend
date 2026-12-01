@@ -7,7 +7,7 @@
 # Modification points:
 # 1. Add the V4.1 NPU debug training recipes;
 # 2. Enable RoPE, RMSNorm and SwiGLU overrides;
-# 3. Configure packed C4 data, AdamW and FSDP/TP/EP training.
+# 3. Configure packed C4 data, DistMuon plus AdamW for the rest, and FSDP/TP/EP training.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -24,19 +24,30 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE-BSD-3-Clause file in the root directory of this source tree.
 
-"""DeepSeek V4.1 training recipes with Ascend operator overrides."""
+"""DeepSeek V4.1 training recipes with Ascend operator overrides and DistMuon."""
 
+
+import torch
+from torch.distributed.tensor import Shard
 from torchtitan.components.data import ConcatThenSplitPackingConfig, GrainDataLoader
 from torchtitan.components.data.text_datasets import DATASETS
 from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
 from torchtitan.components.optim import (
     AdamW,
+    DistMuon,
     LRSchedulersContainer,
     Optim,
     OptimizersContainer,
 )
 from torchtitan.config import DebugConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
+from torchtitan.distributed.flex_shard import (
+    BlockShard,
+    BucketConfig,
+    ComputeLayout,
+    Owned,
+)
+from torchtitan.distributed.parallelism_context import MeshAxisName
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
@@ -48,8 +59,13 @@ from torchtitan_ascend.extensions.hyper_parallel.fsdp.parallelism import (
 from torchtitan_ascend.models.deepseek_v4_1 import build_model_config
 
 
+_NS_STAGE_A = (3.4445, -4.7750, 2.0315)
+_NS_STAGE_B = (2.0, -1.5, 0.5)
+_NS_SCHEDULE = (_NS_STAGE_A,) * 8 + (_NS_STAGE_B,) * 2
+
+
 def npu_changes(config: Trainer.Config) -> None:
-    """Activate Ascend kernels without claiming optional routed-expert subtrees."""
+    """Activate Ascend kernels and the DistMuon override."""
     from torchtitan_ascend.overrides.common.activation.swiglu import (
         npu_shared_expert_swiglu,
     )
@@ -57,6 +73,7 @@ def npu_changes(config: Trainer.Config) -> None:
     from torchtitan_ascend.overrides.common.rope import npu_real_cache_rope
     from torchtitan_ascend.overrides.deepseek_v4_1.mhc_post import ascendc_mhc_post
     from torchtitan_ascend.overrides.deepseek_v4_1.mhc_pre import ascendc_mhc_pre
+    from torchtitan_ascend.overrides.dist_muon import npu_dist_muon
 
     for override_fn in (
         npu_real_cache_rope,
@@ -64,12 +81,247 @@ def npu_changes(config: Trainer.Config) -> None:
         npu_shared_expert_swiglu,
         ascendc_mhc_post,
         ascendc_mhc_pre,
+        npu_dist_muon,
     ):
         add_override(config, override_fn)
 
 
+def _owned_layout() -> ComputeLayout:
+    """Whole-matrix Muon compute on the worker's current FSDP shard."""
+    return ComputeLayout(
+        shardings_by_mesh_axis={
+            MeshAxisName.DP_SHARD.value: Owned(),
+            f"{MeshAxisName.DP_SHARD.value}_{MeshAxisName.CP.value}": Owned(),
+        },
+        compute_dtype=torch.bfloat16,
+    )
+
+
+def _per_expert_layout(
+    parallelism: ParallelismConfig | None = None,
+) -> ComputeLayout:
+    """Routed-expert Muon compute sharded along the expert (dim-0) axis.
+
+    With EP enabled the routed-expert parameters live on the sparse mesh
+    (``edp_shard`` x ``ep``); the layout must use those axes and preserve the
+    EP-first storage order.
+    """
+    ep = 0 if parallelism is None else parallelism.expert_parallel_degree
+    if ep > 1:
+        return ComputeLayout(
+            shardings_by_mesh_axis={
+                MeshAxisName.EDP_SHARD.value: Shard(0),
+                MeshAxisName.EP.value: Shard(0),
+            },
+            shard_order_by_tensor_dim={
+                0: (MeshAxisName.EP.value, MeshAxisName.EDP_SHARD.value),
+            },
+            compute_dtype=torch.bfloat16,
+        )
+    return ComputeLayout(
+        shardings_by_mesh_axis={
+            MeshAxisName.DP_SHARD.value: Shard(0),
+            f"{MeshAxisName.DP_SHARD.value}_{MeshAxisName.CP.value}": Shard(0),
+        },
+        compute_dtype=torch.bfloat16,
+    )
+
+
+def _block_layout(*block_rows: int) -> ComputeLayout:
+    """Head-wise Muon compute: one Newton-Schulz matrix per block.
+
+    ``block_rows`` is the repeating BlockShard block-size sequence on dim 0;
+    DistMuon runs one independent Newton-Schulz per block. With
+    ``(nope, rope)`` the blocks alternate per head, so each block is exactly
+    one logical projection of one head -- the per-logical-projection
+    granularity of torchtitan#4692 -- without any compute-time splitting.
+    """
+    return ComputeLayout(
+        shardings_by_mesh_axis={
+            MeshAxisName.DP_SHARD.value: BlockShard(dim=0, block_sizes=block_rows),
+            f"{MeshAxisName.DP_SHARD.value}_{MeshAxisName.CP.value}": BlockShard(
+                dim=0, block_sizes=block_rows
+            ),
+        },
+        compute_dtype=torch.bfloat16,
+    )
+
+
+def _build_muon_configs(
+    model_config,
+    *,
+    parallelism: ParallelismConfig | None = None,
+) -> tuple[str, dict[str, ComputeLayout], tuple[BucketConfig, ...]]:
+    """Derive (pattern, compute_sharding_by_fqn, bucket_configs) for DSv4.1.
+
+    Muon takes the 2D hidden-layer projections, the MoE router gate, the
+    shared experts, and the routed experts. Everything else (embeddings, the
+    LM head, norms, attn_sink, expert_bias, the HC coefficients) stays on
+    AdamW. Routed experts use the per-expert (``Shard(0)``) layout.
+    """
+    owned = _owned_layout()
+    per_expert = _per_expert_layout(parallelism)
+
+    attention_projections = ("wq_a", "wq_b", "wkv", "wo_a", "wo_b")
+    shared_projections = ("w13", "w2")
+
+    kv_sources = set(model_config.kv_source_layers)
+    index_sources = set(model_config.index_source_layers)
+
+    compute_sharding_by_fqn: dict[str, ComputeLayout] = {}
+    for layer_id in range(model_config.n_layers):
+        prefix = f"layers.{layer_id}"
+        attention = model_config.layers[layer_id].attention
+        head_dim = attention.head_dim
+        rope_head_dim = attention.rope_head_dim
+        o_lora_rank = attention.o_lora_rank
+        index_head_dim = attention.index_head_dim
+
+        for projection in attention_projections:
+            fqn = f"{prefix}.attention.{projection}.weight"
+            if projection in ("wq_b", "wkv"):
+                # per head: [nope; rope] rows, one NS matrix per projection
+                compute_sharding_by_fqn[fqn] = _block_layout(
+                    head_dim - rope_head_dim, rope_head_dim
+                )
+            elif projection == "wo_a":
+                # per group: one full o_lora_rank matrix, no fused parts
+                compute_sharding_by_fqn[fqn] = _block_layout(o_lora_rank)
+            else:
+                compute_sharding_by_fqn[fqn] = owned
+
+        if layer_id in kv_sources:
+            compressor_rope_head_dim = attention.compressor.rope_head_dim
+            fqn = f"{prefix}.attention.compressor.wkv.weight"
+            # one block: [nope; rope] rows, one NS matrix per projection
+            compute_sharding_by_fqn[fqn] = _block_layout(
+                head_dim - compressor_rope_head_dim, compressor_rope_head_dim
+            )
+            if attention.compressor.wgate is not None:
+                fqn = f"{prefix}.attention.compressor.wgate.weight"
+                compute_sharding_by_fqn[fqn] = owned
+
+        if layer_id in index_sources:
+            index_rope_head_dim = attention.indexer.rope_head_dim
+            fqn = f"{prefix}.attention.indexer.wq_b.weight"
+            # per index head: [nope; rope] rows, one NS matrix per projection
+            compute_sharding_by_fqn[fqn] = _block_layout(
+                index_head_dim - index_rope_head_dim, index_rope_head_dim
+            )
+            fqn = f"{prefix}.attention.indexer.weights_proj.weight"
+            compute_sharding_by_fqn[fqn] = owned
+            if attention.indexer.wk is not None:
+                fqn = f"{prefix}.attention.indexer.wk.weight"
+                compute_sharding_by_fqn[fqn] = _block_layout(
+                    index_head_dim - index_rope_head_dim, index_rope_head_dim
+                )
+
+        fqn = f"{prefix}.feed_forward.router.gate.weight"
+        compute_sharding_by_fqn[fqn] = owned
+
+        for projection in shared_projections:
+            fqn = f"{prefix}.feed_forward.shared_experts.{projection}.weight"
+            compute_sharding_by_fqn[fqn] = owned
+
+        for projection in ("w13", "w2"):
+            fqn = f"{prefix}.feed_forward.routed_experts.{projection}.weight"
+            compute_sharding_by_fqn[fqn] = per_expert
+
+    # The suffixes are unique per parameter name, so plain alternation
+    # anchors them at the end of the FQN without layer prefixes.
+    pattern_names = tuple(
+        dict.fromkeys(fqn.split(".", 2)[2] for fqn in compute_sharding_by_fqn)
+    )
+    muon_pattern = (
+        "(?:" + "|".join(name.replace(".", r"\.") for name in pattern_names) + ")$"
+    )
+
+    expert_fqns = tuple(
+        fqn for fqn in compute_sharding_by_fqn if ".feed_forward.routed_experts." in fqn
+    )
+    dense_fqns = tuple(
+        fqn
+        for fqn in compute_sharding_by_fqn
+        if ".feed_forward.routed_experts." not in fqn
+    )
+    assert len(dense_fqns) + len(expert_fqns) == len(compute_sharding_by_fqn)
+
+    bucket_configs = (
+        BucketConfig(name="dsv41-muon-dense", patterns=dense_fqns),
+        BucketConfig(name="dsv41-muon-expert", patterns=expert_fqns),
+    )
+    return muon_pattern, compute_sharding_by_fqn, bucket_configs
+
+
+def _muon_optimizer_block(
+    model_config,
+    *,
+    parallelism: ParallelismConfig | None = None,
+) -> OptimizersContainer.Config:
+    """DistMuon for the selected 2D weights; AdamW handles the rest.
+
+    The scalar settings follow the DSv4/DSv4.1 optimizer sections where the
+    existing API allows a parameter-only change: update RMS 0.18, Muon
+    momentum/weight decay 0.95/0.1, AdamW beta1/beta2 0.9/0.95 and eps 1e-20,
+    and no weight decay on biases and scaling factors. ``_NS_SCHEDULE`` is
+    consumed by the AscendDistMuon override; update RMS 0.18 comes from the
+    dsv4-only ``match_rms_adamw_dsv4`` mode in
+    ``patches/dist_muon_learning_rate.py``.
+    """
+    muon_pattern, compute_sharding_by_fqn, bucket_configs = _build_muon_configs(
+        model_config,
+        parallelism=parallelism,
+    )
+    return OptimizersContainer.Config(
+        optimizers=[
+            DistMuon.Config(
+                pattern=muon_pattern,
+                bucket_configs=bucket_configs,
+                compute_sharding_by_fqn=compute_sharding_by_fqn,
+                lr=8e-4,
+                weight_decay=0.1,
+                momentum=0.95,
+                nesterov=True,
+                adjust_lr_fn="match_rms_adamw_dsv4",
+                ns_steps=len(_NS_SCHEDULE),
+                ns_coefficients=_NS_SCHEDULE,
+            ),
+            # Biases and scaling factors do not use weight decay.
+            AdamW.Config(
+                pattern=r".*(?:\.bias|expert_bias|attn_sink\.weight|hc_(?:base|scale))$",
+                lr=8e-4,
+                betas=(0.9, 0.95),
+                eps=1e-20,
+                weight_decay=0.0,
+            ),
+            AdamW.Config(
+                pattern=r".*",
+                lr=8e-4,
+                betas=(0.9, 0.95),
+                eps=1e-20,
+                weight_decay=0.1,
+            ),
+        ],
+    )
+
+
+def _adamw_optimizer_block() -> OptimizersContainer.Config:
+    """Upstream-shaped single AdamW block for the HyperParallel entrypoint.
+
+    DistMuon is not validated under HyperParallel FSDP; that recipe stays on
+    pure AdamW until the combination is exercised.
+    """
+    return OptimizersContainer.Config(
+        optimizers=[AdamW.Config(pattern=r".*", lr=8e-4)],
+    )
+
+
 def _deepseek_v4_1_debugmodel_npu(
-    *, parallelism_cls: type[ParallelismConfig], tp: int, ep: int
+    *,
+    parallelism_cls: type[ParallelismConfig],
+    tp: int,
+    ep: int,
+    muon: bool = True,
 ) -> Trainer.Config:
     """Build the shared debug recipe with the selected parallelism."""
     parallelism = parallelism_cls(
@@ -91,8 +343,10 @@ def _deepseek_v4_1_debugmodel_npu(
             shuffle=False,
         ),
         optim=Optim.Config(
-            optimizer=OptimizersContainer.Config(
-                optimizers=[AdamW.Config(pattern=r".*", lr=8e-4)],
+            optimizer=(
+                _muon_optimizer_block(model, parallelism=parallelism)
+                if muon
+                else _adamw_optimizer_block()
             ),
             lr_scheduler=LRSchedulersContainer.Config(
                 warmup_steps=2,
@@ -114,6 +368,14 @@ def _deepseek_v4_1_debugmodel_npu(
         debug=DebugConfig(seed=42, deterministic=True),
     )
     npu_changes(config)
+    if tp != 1 and any(
+        isinstance(optimizer, DistMuon.Config)
+        for optimizer in config.optim.optimizer.optimizers
+    ):
+        raise ValueError(
+            "DistMuon requires tensor_parallel_degree=1: the Newton-Schulz "
+            "update needs the full gradient matrix"
+        )
     return config
 
 
@@ -122,9 +384,9 @@ def deepseek_v4_1_debugmodel_npu(
     tp: int = 1,
     ep: int = 1,
 ) -> Trainer.Config:
-    """Validate the DeepSeek V4.1 debug model with native FSDP."""
+    """Validate the DeepSeek V4.1 debug model with DistMuon and native FSDP."""
     return _deepseek_v4_1_debugmodel_npu(
-        parallelism_cls=ParallelismConfig, tp=tp, ep=ep
+        parallelism_cls=ParallelismConfig, tp=tp, ep=ep, muon=True
     )
 
 
@@ -133,7 +395,7 @@ def deepseek_v4_1_debugmodel_hyper_npu(
     tp: int = 1,
     ep: int = 1,
 ) -> Trainer.Config:
-    """Validate the DeepSeek V4.1 debug model with HyperParallel FSDP."""
+    """Validate the DeepSeek V4.1 debug model with AdamW and HyperParallel FSDP."""
     return _deepseek_v4_1_debugmodel_npu(
-        parallelism_cls=HyperParallelismConfig, tp=tp, ep=ep
+        parallelism_cls=HyperParallelismConfig, tp=tp, ep=ep, muon=False
     )

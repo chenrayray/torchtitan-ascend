@@ -4,13 +4,19 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Adapted from TorchTitan #5677 for v0.4.0. See LICENSE-BSD-3-Clause.
 
-"""Backport the DistMuon scratch and Newton-Schulz lifetimes to v0.4.0."""
+"""Backport the DistMuon scratch and Newton-Schulz lifetimes to v0.4.0.
+
+The Newton-Schulz body also expands per-step coefficient schedules
+(shared triples and schedules share one implementation, numerically
+equivalent to the upstream loop).
+"""
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
 from typing import ClassVar, TYPE_CHECKING
 
+from torchtitan_ascend.overrides.dist_muon import _ns_coefficients_by_step
 from torchtitan_ascend.patches import patch
 
 
@@ -195,12 +201,13 @@ def _patch_newton_schulz(original):
     def _zeropower_via_newtonschulz(
         update: torch.Tensor,
         *,
-        ns_coefficients: tuple[float, float, float],
+        ns_coefficients: tuple[float, float, float]
+        | tuple[tuple[float, float, float], ...],
         ns_steps: int,
         eps: float,
     ) -> torch.Tensor:
         """Compute Muon's approximate polar factor without optimizer state."""
-        a, b, c = ns_coefficients
+        coefficients_by_step = _ns_coefficients_by_step(ns_coefficients, ns_steps)
         result = update.to(dtype=torch.bfloat16, copy=True)
         transposed = result.shape[-2] > result.shape[-1]
         if transposed:
@@ -208,7 +215,7 @@ def _patch_newton_schulz(original):
         result.div_(result.norm(dim=(-2, -1), keepdim=True).clamp_min(eps))
 
         if result.ndim == 2:
-            for _ in range(ns_steps):
+            for a, b, c in coefficients_by_step:
                 gram = result @ result.T
                 gram_update = torch.addmm(gram, gram, gram, beta=b, alpha=c)
                 del gram
@@ -221,7 +228,7 @@ def _patch_newton_schulz(original):
             del result
             # Batched kernels and independent matrix calls can use different BF16
             # reduction orders.
-            for _ in range(ns_steps):
+            for a, b, c in coefficients_by_step:
                 gram = matrices @ matrices.transpose(-2, -1)
                 gram_update = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
                 del gram
