@@ -878,6 +878,13 @@ def build_model_tests_list() -> list[IntegrationTestDefinition]:
             ),
         ),
         IntegrationTestDefinition(
+            configs=[muse_glimmer_debugmodel_fsdp2_tp2_cp2],
+            test_descr="Muse Glimmer text FSDP TP CP",
+            test_name="muse_glimmer_text_fsdp_tp_cp",
+            ngpu=8,
+            disabled=_FLEX_DISABLED,  # NPU: FlexAttention is unavailable on 910B
+        ),
+        IntegrationTestDefinition(
             configs=[muse_glimmer_debugmodel_mm_fsdp2_tp2],
             test_descr="Muse Glimmer multimodal FSDP+TP+SP",
             test_name="muse_glimmer_mm_fsdp+tp+sp",
@@ -889,6 +896,7 @@ def build_model_tests_list() -> list[IntegrationTestDefinition]:
             test_descr="Muse Glimmer multimodal TP+CP+PP+SP",
             test_name="muse_glimmer_mm_tp+cp+pp+sp",
             ngpu=8,
+            disabled=_FLEX_DISABLED,  # NPU: FlexAttention is unavailable on 910B
             use_real_pg=True,
         ),
         IntegrationTestDefinition(

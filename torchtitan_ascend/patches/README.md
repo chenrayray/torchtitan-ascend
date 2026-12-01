@@ -61,6 +61,7 @@
 | `distributed/` | [pipeline_parallel.py](distributed/pipeline_parallel.py) | 在 NPU 上复用上游分布式初始化，并在构造 PipelineStage 前关闭独立的 PP per-edge 通信组（`pipeline_per_edge_p2p`），使用共享 HCCL 通信组；其他设备和进程组已初始化路径沿用上游实现。1F1B、Interleaved1F1B 和 PP/FSDP 组合已在 NPU 上完成短程拉起验证。 |
 | `distributed/` | [deepep.py](distributed/deepep.py) | 在 TrainingEngine 关闭阶段释放 DeepEP EPBuffer pool，先于进程组销毁；未启用 DeepEP 后端时为空操作，不导入 `deep_ep`。 |
 | `distributed/` | [dist_muon_learning_rate.py](distributed/dist_muon_learning_rate.py) | 为 dsv4 专用的 `match_rms_adamw_dsv4` 模式提供 update RMS 0.18；`match_rms_adamw` 等其他模式不受影响。 |
+| `distributed/` | [real_pp_fake_spmd.py](distributed/real_pp_fake_spmd.py) | real_pp_fake_spmd 后端：真实 PP 组按设备改用 HCCL 并去掉 NCCL 专属 eager device_id；fake 默认组跳过 PG 超时同步 barrier，并跳过 DTensor RNG tracker 的状态同步广播。 |
 | `observability/` | [batch_flops.py](observability/batch_flops.py) | 在微批搬到设备前估算 FLOPs，按日志窗口累计。TorchTitan 提供逐批指标后，可移除 Kimi 估算和累计补丁。 |
 | `observability/` | [kimi_flops.py](observability/kimi_flops.py) | 通过 `get_nparams_and_flops()` 在切分前构建 K3/K3.1 的微批估算器。 |
 | `observability/` | [metrics.py](observability/metrics.py) | 910B 按子型号选 BF16 Cube 峰值，950 按 Cube 核数选档。为 [TorchTitan v0.4.0 的量化检测](https://github.com/pytorch/torchtitan/blob/45e33cd413b64cb37a7840cfd3c9765d3c639ae1/torchtitan/quantization/utils.py#L84)补充 Ascend MXFP8 和 W4A8 配置识别，同步更新 TrainingEngine 对检测函数的引用。子型号或核数未知、或启用量化时，终端显示 `mfu: N/A`，指标记录省略 `mfu(%)`，仍记录 TPS 和 TFLOPS。待所用 TorchTitan 基线支持外部量化配置检测后，移除这两处量化检测补丁。 |
