@@ -1,26 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
-"""HyperParallel MegaMoE execution with TorchTitan-owned expert parameters."""
+"""HyperMulticore MegaMoE execution with TorchTitan-owned expert parameters."""
 
 from __future__ import annotations
 
 import logging
+import math
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, TYPE_CHECKING
 
 import spmd_types as spmd
 import torch
+import torch_remat as remat
 from torchtitan.config import derive, override
 from torchtitan.distributed import ParallelismContext
 from torchtitan.models.base.module import Module
-from torchtitan.models.common.activation import SwiGLU
+from torchtitan.models.common.activation import SiTUGLU, SwiGLU
 from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
 
 from torchtitan_ascend.device import require_device
+from torchtitan_ascend.overrides.common.activation.situglu import AscendSiTUGLU
+from torchtitan_ascend.overrides.common.activation.swiglu import AscendSwiGLU
+from torchtitan_ascend.overrides.common.linear.grouped_linear import AscendGroupedLinear
 
 if TYPE_CHECKING:
-    from hyper_parallel.core.multicore import MegaMoeExperts
+    from hyper_multicore import MegaMoeExperts
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +38,11 @@ class _ExecutionGroup:
 
     def __init__(self, context: ParallelismContext) -> None:
         self.context = context
-        self.members: weakref.WeakSet = weakref.WeakSet()
+        # Preserve model traversal order across EP ranks when selecting the
+        # executor that owns the shared resources.
+        self.members: weakref.WeakValueDictionary[
+            int, MegaMoeRoutedExperts
+        ] = weakref.WeakValueDictionary()
         self.prepared = False
 
     @classmethod
@@ -46,6 +56,8 @@ class _ExecutionGroup:
             module.w2.in_features,
             module.top_k,
             module.dispatch_mode,
+            module.situ_beta,
+            module.situ_linear_beta,
         )
         group = cls._groups.get(key)
         if group is None:
@@ -53,16 +65,16 @@ class _ExecutionGroup:
             cls._groups[key] = group
         if group.prepared:
             raise RuntimeError("Parallelize all MegaMoE layers before first forward")
-        group.members.add(module)
+        group.members[id(module)] = module
         return group
 
     def prepare(self) -> None:
         if self.prepared:
             return
-        executors = [module._executor for module in self.members]
+        executors = [module._executor for module in self.members.values()]
         if any(executor is None for executor in executors):
             raise RuntimeError("Configure all MegaMoE layers before sharing resources")
-        from hyper_parallel.core.multicore import MegaMoeExperts
+        from hyper_multicore import MegaMoeExperts
 
         MegaMoeExperts.share_execution_resources(executors)
         self.prepared = True
@@ -72,12 +84,15 @@ class _ExecutionGroup:
 
 
 class MegaMoeRoutedExperts(Module):
-    """Fuse dispatch, SwiGLU experts and combine without changing state ownership.
+    """Fuse dispatch, supported gated experts and combine with native state ownership.
 
     W13 retains ``[E, 2, F, D]`` and W2 retains ``[E, D, F]``. MegaMoE's
-    external-parameter EOI interface consumes zero-copy views of these weights.
+    external-parameter EOI interface consumes views of contiguous BF16 weights.
     Router scores already include the model's normalization and scaling.
     """
+
+    remat_region_name: Callable[[str], str]
+    remat_should_recompute: Callable[[str], bool]
 
     @dataclass(kw_only=True, slots=True)
     class Config(Module.Config):
@@ -85,6 +100,8 @@ class MegaMoeRoutedExperts(Module):
         w2: GroupedLinear.Config
         top_k: int
         dispatch_mode: Literal["push", "pull"] = "push"
+        situ_beta: float | None = None
+        situ_linear_beta: float | None = None
 
         def __post_init__(self) -> None:
             if self.w13.group_size != self.w2.group_size:
@@ -102,14 +119,33 @@ class MegaMoeRoutedExperts(Module):
                 raise ValueError("MegaMoE top_k must be within the expert count")
             if self.dispatch_mode not in ("push", "pull"):
                 raise ValueError("MegaMoE dispatch_mode must be push or pull")
+            if self.situ_beta is not None:
+                if not math.isfinite(self.situ_beta) or self.situ_beta <= 0:
+                    raise ValueError("MegaMoE SiTUGLU beta must be finite and positive")
+                if self.w2.in_features % 16:
+                    raise ValueError(
+                        "MegaMoE SiTUGLU requires an intermediate size divisible by 16"
+                    )
+            if self.situ_linear_beta is not None and (
+                self.situ_beta is None
+                or not math.isfinite(self.situ_linear_beta)
+                or self.situ_linear_beta <= 0
+            ):
+                raise ValueError(
+                    "MegaMoE SiTUGLU linear_beta requires positive beta and linear_beta"
+                )
 
     def __init__(self, config: Config) -> None:
         super().__init__()
-        require_device("Ascend910B", feature="Hyper MegaMoE TorchTitan adapter")
+        require_device(
+            "Ascend910B", "Ascend950", feature="Hyper MegaMoE TorchTitan adapter"
+        )
         self.w13 = config.w13.build()
         self.w2 = config.w2.build()
         self.top_k = config.top_k
         self.dispatch_mode = config.dispatch_mode
+        self.situ_beta = config.situ_beta
+        self.situ_linear_beta = config.situ_linear_beta
         self._executor: MegaMoeExperts | None = None
         self._execution_group: _ExecutionGroup | None = None
 
@@ -123,21 +159,29 @@ class MegaMoeRoutedExperts(Module):
         ):
             raise ValueError("MegaMoE adapter requires TP=CP=PP=1 and EP>1")
         super()._parallelize(parallelism_context)
-        # HyperParallel/native libraries remain optional for ordinary recipes.
-        from hyper_parallel.core.multicore import MegaMoeExperts
+        # HyperMulticore/native libraries remain optional for ordinary recipes.
+        from hyper_multicore import MegaMoeExperts, SiTUGLUParameters
+        from hyper_multicore.experimental import MegaMoeTuningOptions
 
         group = parallelism_context.get_mesh("ep").get_group()
-        self._executor = MegaMoeExperts(
+        executor = MegaMoeExperts(
             hidden_size=self.w13.in_features,
             intermediate_size=self.w2.in_features,
             num_experts=self.w13.group_size,
             top_k=self.top_k,
             ep_group=group,
-            create_parameters=False,
-            expert_weight_layout="EOI",
-            dispatch_mode=self.dispatch_mode,
+            activation=(
+                SiTUGLUParameters(
+                    beta=self.situ_beta, linear_beta=self.situ_linear_beta or 0.0
+                )
+                if self.situ_beta is not None
+                else None
+            ),
+            tuning_options=MegaMoeTuningOptions(dispatch_mode=self.dispatch_mode),
         )
-        self._execution_group = _ExecutionGroup.register(self, parallelism_context)
+        execution_group = _ExecutionGroup.register(self, parallelism_context)
+        self._executor = executor
+        self._execution_group = execution_group
         logger.info(
             "Hyper MegaMoE bound: EP=%s, experts=%s, top_k=%s, layout=EOI, mode=%s",
             group.size(),
@@ -153,7 +197,7 @@ class MegaMoeRoutedExperts(Module):
             executor.close()
             self._executor = None
         if self._execution_group is not None:
-            self._execution_group.members.discard(self)
+            self._execution_group.members.pop(id(self), None)
             self._execution_group = None
 
     def forward(
@@ -177,21 +221,44 @@ class MegaMoeRoutedExperts(Module):
             raise RuntimeError("Parallelize the MegaMoE adapter before forward")
         if self._execution_group is not None:
             self._execution_group.prepare()
-        # Native kernels are an opaque local compute region to spmd_types. The
-        # enclosing routed-expert boundary still checks input/output placements.
+        # EP ranks replay the fused call in the same block order as forward.
+        output = remat.region(
+            self._execute,
+            self.remat_region_name("megamoe"),
+            recompute=self.remat_should_recompute("megamoe"),
+        )(
+            executor,
+            x_TD,
+            topk_scores_TK,
+            topk_expert_ids_TK,
+            self.w13.weight,
+            self.w2.weight,
+        )
+        remat.recompute_needs_tensor(output)
+        if spmd.is_type_checking():
+            spmd.assert_type_like(output, x_TD)
+        return output
+
+    @staticmethod
+    def _execute(
+        executor: MegaMoeExperts,
+        x_TD: torch.Tensor,
+        topk_scores_TK: torch.Tensor,
+        topk_expert_ids_TK: torch.Tensor,
+        weight_gate_up_E2FD: torch.Tensor,
+        weight_down_EDF: torch.Tensor,
+    ) -> torch.Tensor:
+        # The enclosing routed-expert boundary checks SPMD placements.
         with spmd.no_typecheck():
-            output = executor(
+            return executor(
                 x_TD.bfloat16().contiguous(),
                 topk_ids=topk_expert_ids_TK.contiguous(),
                 topk_weights=topk_scores_TK.float().contiguous(),
                 expert_weights=(
-                    self.w13.weight.bfloat16().flatten(1, 2).contiguous(),
-                    self.w2.weight.bfloat16().contiguous(),
+                    weight_gate_up_E2FD.bfloat16().flatten(1, 2).contiguous(),
+                    weight_down_EDF.bfloat16().contiguous(),
                 ),
             ).to(x_TD.dtype)
-        if spmd.is_type_checking():
-            spmd.assert_type_like(output, x_TD)
-        return output
 
 
 @override(
@@ -203,20 +270,24 @@ def npu_megamoe(
     cfg: RoutedExperts.Config, *, dispatch_mode: Literal["push", "pull"] = "push"
 ) -> MegaMoeRoutedExperts.Config:
     """Keep weight configs/sharding; reject unsupported expert math explicitly."""
-    if type(cfg.activation_fn) is not SwiGLU.Config:
-        raise ValueError("Hyper MegaMoE override supports plain SwiGLU experts only")
+    activation = cfg.activation_fn
+    is_situ = type(activation) in (SiTUGLU.Config, AscendSiTUGLU.Config)
+    if not is_situ and type(activation) not in (SwiGLU.Config, AscendSwiGLU.Config):
+        raise ValueError("Hyper MegaMoE supports SwiGLU and SiTUGLU experts only")
     if cfg.output_postprocess is not None:
         raise ValueError(
             "Hyper MegaMoE override does not support expert postprocessing"
         )
-    if (
-        type(cfg.w13) is not GroupedLinear.Config
-        or type(cfg.w2) is not GroupedLinear.Config
-    ):
-        raise ValueError("Hyper MegaMoE requires unmodified GroupedLinear projections")
+    linear_configs = (GroupedLinear.Config, AscendGroupedLinear.Config)
+    if type(cfg.w13) not in linear_configs or type(cfg.w2) not in linear_configs:
+        raise ValueError(
+            "Hyper MegaMoE requires unmodified GroupedLinear or AscendGroupedLinear projections"
+        )
     return derive(
         cfg,
         MegaMoeRoutedExperts.Config,
         top_k=cfg.token_dispatcher.top_k,
         dispatch_mode=dispatch_mode,
+        situ_beta=activation.beta if is_situ else None,
+        situ_linear_beta=activation.linear_beta if is_situ else None,
     )

@@ -11,9 +11,10 @@ from unittest.mock import Mock, patch
 
 import torch
 import torch.nn.functional as F
+import torch_remat as remat
 from torchtitan.config import derive
 from torchtitan.config.override import apply_overrides
-from torchtitan.models.common.activation import Sigmoid
+from torchtitan.models.common.activation import Sigmoid, SiTUGLU, SwiGLU
 from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.models.common.moe.token_dispatcher import LocalTokenDispatcher
@@ -54,14 +55,69 @@ class TransformedLinear(GroupedLinear):
 def source_config():
     return RoutedExperts.Config(
         w13=GroupedLinear.Config(
-            group_size=4, in_features=8, out_features=8, num_linears=2
+            group_size=4, in_features=8, out_features=16, num_linears=2
         ),
-        w2=GroupedLinear.Config(group_size=4, in_features=8, out_features=8),
+        w2=GroupedLinear.Config(group_size=4, in_features=16, out_features=8),
         token_dispatcher=LocalTokenDispatcher.Config(num_experts=4, top_k=2),
     )
 
 
 class TestMegaMoeOverride(unittest.TestCase):
+    def test_situglu_parameters_are_preserved_without_model_specific_code(self):
+        config = replace(
+            source_config(), activation_fn=SiTUGLU.Config(beta=4.0, linear_beta=25.0)
+        )
+        result = npu_megamoe(config)
+        self.assertEqual(result.situ_beta, 4.0)
+        self.assertEqual(result.situ_linear_beta, 25.0)
+        self.assertIs(result.w13, config.w13)
+        self.assertIs(result.w2, config.w2)
+        plain = npu_megamoe(source_config())
+        self.assertIsNone(plain.situ_beta)
+        self.assertIsNone(plain.situ_linear_beta)
+
+    def test_known_equivalent_ascend_children_compose_without_model_adapters(self):
+        from torchtitan_ascend.overrides.common.activation.situglu import npu_situ_glu
+
+        from torchtitan_ascend.overrides.common.activation.swiglu import (
+            npu_fused_swiglu,
+        )
+        from torchtitan_ascend.overrides.common.linear.grouped_linear import (
+            npu_grouped_linear,
+        )
+
+        config = source_config()
+        for activation, beta, linear_beta in (
+            (npu_fused_swiglu(SwiGLU.Config()), None, None),
+            (npu_situ_glu(SiTUGLU.Config(beta=4.0, linear_beta=25.0)), 4.0, 25.0),
+        ):
+            with self.subTest(activation=type(activation).__name__):
+                fused = replace(
+                    config,
+                    activation_fn=activation,
+                    w13=npu_grouped_linear(config.w13),
+                    w2=npu_grouped_linear(config.w2),
+                )
+                result = npu_megamoe(fused)
+                self.assertEqual(result.situ_beta, beta)
+                self.assertEqual(result.situ_linear_beta, linear_beta)
+                self.assertIs(result.w13, fused.w13)
+                self.assertIs(result.w2, fused.w2)
+
+    def test_supported_devices_keep_910b_and_add_a5(self):
+        for name in ("Ascend910B2", "Ascend950DT_9582"):
+            with self.subTest(device=name):
+                with patch(
+                    "torchtitan_ascend.device.get_device_name", return_value=name
+                ):
+                    module = npu_megamoe(source_config()).build()
+                self.assertIsNone(module._executor)
+        with patch(
+            "torchtitan_ascend.device.get_device_name", return_value="Ascend310P"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Ascend910B or Ascend950"):
+                npu_megamoe(source_config()).build()
+
     def test_workspace_sharing_rejects_unconfigured_layers(self):
         with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
             module = npu_megamoe(source_config()).build()
@@ -94,34 +150,100 @@ class TestMegaMoeOverride(unittest.TestCase):
             )
         )
 
-    def test_execution_group_collects_layers_without_model_hooks(self):
-        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
-            modules = [npu_megamoe(source_config()).build() for _ in range(2)]
-        context = SimpleNamespace()
-        for module in modules:
-            module._execution_group = _ExecutionGroup.register(module, context)
-        group = modules[0]._execution_group
-        self.assertIs(group, modules[1]._execution_group)
-        self.assertEqual(set(group.members), set(modules))
-        for module in modules:
-            module._executor = ReferenceExecutor()
-        native = Mock()
-        with patch.dict(
-            sys.modules,
-            {"hyper_parallel.core.multicore": SimpleNamespace(MegaMoeExperts=native)},
-        ):
-            group.prepare()
-            group.prepare()
-        native.share_execution_resources.assert_called_once()
-        self.assertEqual(
-            set(native.share_execution_resources.call_args.args[0]),
-            {module._executor for module in modules},
+    def test_parallelize_uses_public_multicore_options(self):
+        from torchtitan.models.base.module import Module
+
+        source = replace(
+            source_config(), activation_fn=SiTUGLU.Config(beta=4.0, linear_beta=25.0)
         )
+        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
+            module = npu_megamoe(source).build()
+        group = Mock()
+        group.size.return_value = 2
+        mesh = Mock()
+        mesh.get_group.return_value = group
+        context = SimpleNamespace(
+            tp=1, cp=1, pp=1, ep=2, get_mesh=Mock(return_value=mesh)
+        )
+        native, activation_parameters, tuning_options = Mock(), Mock(), Mock()
+        bindings = {
+            "hyper_multicore": SimpleNamespace(
+                MegaMoeExperts=native, SiTUGLUParameters=activation_parameters
+            ),
+            "hyper_multicore.experimental": SimpleNamespace(
+                MegaMoeTuningOptions=tuning_options
+            ),
+        }
+        with patch.object(Module, "_parallelize"), patch.dict(sys.modules, bindings):
+            module._parallelize(context)
+        activation_parameters.assert_called_once_with(beta=4.0, linear_beta=25.0)
+        tuning_options.assert_called_once_with(dispatch_mode="push")
+        kwargs = native.call_args.kwargs
+        self.assertIs(kwargs["activation"], activation_parameters.return_value)
+        self.assertIs(kwargs["tuning_options"], tuning_options.return_value)
+        self.assertIs(kwargs["ep_group"], group)
+        self.assertNotIn("create_parameters", kwargs)
+        self.assertNotIn("expert_weight_layout", kwargs)
+        module.close()
+
+    def test_execution_group_collects_layers_without_model_hooks(self):
+        from torchtitan.models.base.module import Module
+
+        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
+            first, second, late = [
+                npu_megamoe(source_config()).build() for _ in range(3)
+            ]
+        modules = (first, second)
+        ep_group = Mock()
+        mesh = Mock()
+        mesh.get_group.return_value = ep_group
+        context = SimpleNamespace(
+            tp=1, cp=1, pp=1, ep=2, get_mesh=Mock(return_value=mesh)
+        )
+        native = Mock(side_effect=lambda **kwargs: ReferenceExecutor())
+        inputs = (
+            torch.ones(2, 8, dtype=torch.bfloat16),
+            torch.full((2, 2), 0.5),
+            torch.tensor([[0, 1], [2, 3]]),
+            torch.ones(4, dtype=torch.int32),
+        )
+
+        def check_shared_before_execution(*args):
+            native.share_execution_resources.assert_called_once_with(
+                [module._executor for module in modules]
+            )
+            return inputs[0]
+
+        bindings = {
+            "hyper_multicore": SimpleNamespace(
+                MegaMoeExperts=native, SiTUGLUParameters=Mock()
+            ),
+            "hyper_multicore.experimental": SimpleNamespace(
+                MegaMoeTuningOptions=Mock()
+            ),
+        }
+        with (
+            patch.object(Module, "_parallelize"),
+            patch.dict(sys.modules, bindings),
+            patch.object(
+                MegaMoeRoutedExperts,
+                "_execute",
+                side_effect=check_shared_before_execution,
+            ) as execute,
+        ):
+            for module in modules:
+                module._parallelize(context)
+            group = first._execution_group
+            self.assertIs(group, second._execution_group)
+            native.share_execution_resources.assert_not_called()
+            for module in modules:
+                module(*inputs)
+            with self.assertRaisesRegex(RuntimeError, "before first forward"):
+                late._parallelize(context)
+        self.assertEqual(execute.call_count, 2)
         self.assertTrue(group.prepared)
-        with self.assertRaisesRegex(RuntimeError, "before first forward"):
-            _ExecutionGroup.register(modules[0], context)
-        other = _ExecutionGroup.register(modules[0], SimpleNamespace())
-        self.assertIsNot(other, group)
+        self.assertIsNone(late._executor)
+        self.assertIsNone(late._execution_group)
         for module in modules:
             module.close()
         self.assertEqual(len(group.members), 0)
@@ -130,7 +252,9 @@ class TestMegaMoeOverride(unittest.TestCase):
         original_import = builtins.__import__
 
         def without_hyper(name, *args, **kwargs):
-            if name == "hyper_parallel" or name.startswith("hyper_parallel."):
+            if name in ("hyper_parallel", "hyper_multicore") or name.startswith(
+                ("hyper_parallel.", "hyper_multicore.")
+            ):
                 raise ModuleNotFoundError(name)
             return original_import(name, *args, **kwargs)
 
@@ -207,9 +331,45 @@ class TestMegaMoeOverride(unittest.TestCase):
                 atol=0.001,
             )
 
+    def test_activation_remat_replays_only_when_policy_requests_it(self):
+        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
+            module = npu_megamoe(source_config()).build()
+        module._executor = ReferenceExecutor()
+        for parameter in module.parameters():
+            torch.nn.init.normal_(parameter, std=0.1)
+        x = torch.ones(2, 8, dtype=torch.bfloat16, requires_grad=True)
+        scores = torch.full((2, 2), 0.5, requires_grad=True)
+        ids = torch.tensor([[0, 1], [2, 3]])
+        counts = torch.ones(4, dtype=torch.int32)
+
+        def block(x, scores):
+            return module(x, scores, ids, counts).square().sum()
+
+        def run(save_patterns, expected_calls):
+            module.configure_remat_regions(save_patterns)
+            module.zero_grad(set_to_none=True)
+            x.grad = scores.grad = None
+            with patch.object(
+                module._executor, "forward", wraps=module._executor.forward
+            ) as forward:
+                loss = remat.checkpoint(region_name="block")(block)(x, scores)
+                loss.backward()
+            self.assertEqual(forward.call_count, expected_calls)
+            return (
+                loss.detach(),
+                x.grad,
+                scores.grad,
+                *(p.grad for p in module.parameters()),
+            )
+
+        saved = run(("*megamoe",), 1)
+        recomputed = run((), 2)
+        for actual, expected in zip(recomputed, saved, strict=True):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
     def test_unsupported_math_and_parallelism_fail_explicitly(self):
         config = source_config()
-        with self.assertRaisesRegex(ValueError, "plain SwiGLU"):
+        with self.assertRaisesRegex(ValueError, "SwiGLU and SiTUGLU"):
             npu_megamoe(replace(config, activation_fn=Sigmoid.Config()))
         with self.assertRaisesRegex(ValueError, "postprocessing"):
             npu_megamoe(replace(config, output_postprocess=config.w2))
