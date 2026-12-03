@@ -30,6 +30,9 @@ from torchtitan.trainer import Trainer
 from torchtitan_ascend.config import override_target
 from torchtitan_ascend.overrides.common.attention.gdn import npu_gated_delta_net
 
+# Compiling these regions on NPU produces non-finite loss or gradient norms.
+_NPU_EAGER_REGIONS = ("gated_rmsnorm", "offset_rmsnorm")
+
 
 def _text_config(
     flavor: str,
@@ -45,7 +48,11 @@ def _text_config(
     )
     # Upstream executes dummy vision inputs even for text batches if this is present.
     model.vision_encoder = None
-    model.local_compile_regions = []
+    model.local_compile_regions = [
+        region
+        for region in model.local_compile_regions
+        if region not in _NPU_EAGER_REGIONS
+    ]
     return Trainer.Config(
         model=model,
         parallelism=parallelism,
@@ -92,6 +99,15 @@ def qwen35_debugmodel_npu(
         hf_assets_path="./tests/assets/tokenizer",
         dataset=DATASETS["c4_test"],
         parallelism=parallelism,
+    )
+
+
+def qwen35_debugmodel_moe_npu() -> Trainer.Config:
+    """Ten-step text training with the upstream debug MoE decoder and test assets."""
+    return _text_config(
+        "debugmodel_moe",
+        hf_assets_path="./tests/assets/tokenizer",
+        dataset=DATASETS["c4_test"],
     )
 
 
