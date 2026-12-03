@@ -55,6 +55,7 @@
 | `inductor/` | [flex_attention_determinism.py](inductor/flex_attention_determinism.py) | 启用严格确定性时，Flex 从首次调用尝试动态形状编译，并使用固定的缓存版本标记隔离修复前的图。 |
 | 根目录 | [storage.py](storage.py) | 使用 NPUStorageImpl 构造外部 storage，包括 remat 的空数据占位对象；依赖安装阶段的 storage 补丁。 |
 | `distributed/` | [dist_muon_scratch.py](distributed/dist_muon_scratch.py) | TorchTitan v0.4.0 的 DistMuon 在 Newton–Schulz 迭代中及时释放中间张量，在 `step()` 成功后释放设备端暂存，保留 CPU 缓冲区。依赖基线包含 [TorchTitan #5677](https://github.com/pytorch/torchtitan/pull/5677) 后移除。 |
+| `distributed/` | [fsdp_unit_gradient_sum.py](distributed/fsdp_unit_gradient_sum.py) | `torch==2.15.0+cpu` 基线随 `setup()` 加载。FSDP2 显式单位梯度除数的 FP32/BF16 路径直接选择 SUM，其他路径沿用上游。临时绕过 HCCL 在 `PREMUL_SUM(1)` 下对输入执行的乘一操作。HCCL 修复进入依赖基线并通过回归后移除。 |
 | `distributed/` | [causal_conv1d_spmd.py](distributed/causal_conv1d_spmd.py) | 延迟注册本地因果卷积的 SPMD 类型规则。 |
 | `distributed/` | [_hyper_parallel_fsdp.py](distributed/_hyper_parallel_fsdp.py) | 选择 HyperParallel FSDP2 后安装参数构造器分派。带有 Ascend 布局元数据的参数使用 Torch DTensor 存储，其他参数走 Hyper 原构造器。 |
 | `distributed/` | [dist_muon_placement.py](distributed/dist_muon_placement.py) | TorchTitan v0.4.0 的 DistMuon 按各 rank 已承担的矩阵计算量分配 Owned、Shard 和 BlockShard 区域，保留 Newton–Schulz 矩阵边界。基线包含 [#5468](https://github.com/pytorch/torchtitan/pull/5468) 或等价实现后可删除。 |
