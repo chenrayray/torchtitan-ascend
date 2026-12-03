@@ -1087,6 +1087,9 @@ tests/unit_tests/cpu/models/kimi_k3/test_kimi_k3_pp_layout.py::TestSplit::test_p
 tests/unit_tests/cpu/models/kimi_k3/test_kimi_k3_pp_layout.py::TestLoopStyleGuard::test_a_loop_style_assignment_passes
 tests/unit_tests/cpu/models/kimi_k3/test_kimi_k3_pp_layout.py::TestLoopStyleGuard::test_any_other_assignment_is_refused
 
+# Packed Kimi vision RoPE and patch merger.
+tests/unit_tests/cpu/models/kimi_k3/test_packed_vision_rope.py
+
 # --- tests/unit_tests/cpu/models/kimi_k3/test_kimi_k3_pp_stage.py (5 cases) ---
 tests/unit_tests/cpu/models/kimi_k3/test_kimi_k3_pp_stage.py::TestCarrier::test_assembly_orders_blocks_and_hands_back_a_leaf
 tests/unit_tests/cpu/models/kimi_k3/test_kimi_k3_pp_stage.py::TestCarrier::test_payload_is_the_routed_columns_of_the_model_stack

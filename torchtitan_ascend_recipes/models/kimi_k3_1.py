@@ -76,7 +76,6 @@ def kimi_k3_1_npu_fusion(config: Trainer.Config) -> None:
     from torchtitan_ascend.overrides.kimi_k3.packed_vision_attention import (
         npu_packed_vision_attention,
     )
-    from torchtitan_ascend.overrides.rotary_mul import enable_vision_rotary_mul
 
     # Apply child overrides before a routed-expert override claims their parent.
     apply_overrides(
@@ -95,9 +94,9 @@ def kimi_k3_1_npu_fusion(config: Trainer.Config) -> None:
         override_target(npu_attn_res),
     ]
     config.model.vision_encoder = npu_packed_vision_attention(
-        config.model.vision_encoder
+        config.model.vision_encoder,
+        use_ascend_rotary=True,
     )
-    enable_vision_rotary_mul()
 
 
 def kimi_k3_1_mc2_save_activations(config: Trainer.Config) -> None:

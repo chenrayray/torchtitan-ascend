@@ -1,16 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Dense packed TND flash attention for the Kimi K3.1 vision encoder."""
+"""Packed vision FA and optional Ascend RoPE for Kimi K3.1."""
 
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import accumulate
 
 import spmd_types as spmd
 import torch
 from torchtitan.config import derive
 from torchtitan.models.common.attention import FlexInnerAttention
+from torchtitan.models.common.rope import ComplexRoPE
 from torchtitan.models.kimi_k2_7 import vision_encoder
-from torchtitan.models.kimi_k2_7.vision_encoder import _tpool_patch_merger
 from torchtitan.models.kimi_k3.vision_encoder import KimiK3VisionEncoder
+
+from torchtitan_ascend.device import get_device_name
+from torchtitan_ascend.overrides.kimi_k3._tpool_patch_merger import merge_packed_vision
+from torchtitan_ascend.overrides.rotary_mul import (
+    apply_prepared_vision_rope,
+    prepare_vision_rope,
+    rotary_mul,
+)
 
 
 class AscendPackedVisionAttention(FlexInnerAttention):
@@ -42,8 +51,53 @@ class AscendPackedVisionAttention(FlexInnerAttention):
             )[0]
 
 
+# P = axis positions, F = per-axis frequencies, H/W = spatial grid height/width,
+# S = spatial patches, T = packed patches, D = encoder width, R = complex rotary pairs.
+
+
+def _compute_packed_rope_cache(
+    freq_table_PF: torch.Tensor, grids: list[list[int]], head_dim: int
+) -> torch.Tensor:
+    """Build the 2D RoPE cache using one spatial angle grid per resolution."""
+    spatial_angles: dict[tuple[int, int], torch.Tensor] = {}
+    angles = []
+    for t, h, w in grids:
+        hw = (h, w)
+        ang_SR = spatial_angles.get(hw)
+        if ang_SR is None:
+            x_ang_HWF = freq_table_PF[:w].unsqueeze(0).expand(h, -1, -1)
+            y_ang_HWF = freq_table_PF[:h].unsqueeze(1).expand(-1, w, -1)
+            ang_SR = torch.stack((x_ang_HWF, y_ang_HWF), dim=-1).reshape(
+                h * w, head_dim // 2
+            )
+            spatial_angles[hw] = ang_SR
+        angles.append(ang_SR if t == 1 else ang_SR.repeat(t, 1))
+
+    packed_angles_TR = torch.cat(angles, dim=0)
+    if spmd.is_type_checking():
+        packed_angles_TR = spmd.mutate_type(
+            packed_angles_TR, "dp", src=spmd.R, dst=spmd.V
+        )
+    return torch.polar(torch.ones_like(packed_angles_TR), packed_angles_TR).unsqueeze(1)
+
+
+def _can_use_fused_vision_rope(x: torch.Tensor) -> bool:
+    # Use the prepared registered operator under tracing or SPMD type checking.
+    return (
+        not torch.compiler.is_compiling()
+        and not spmd.is_type_checking()
+        and type(x) in (torch.Tensor, torch.nn.Parameter)
+        and x.device.type == "npu"
+        and x.dtype == torch.bfloat16
+    )
+
+
 class AscendPackedKimiVisionEncoder(KimiK3VisionEncoder):
     merge_kernel_size: tuple[int, int]
+    interpolation_mode: str
+    pos_embed: torch.nn.Parameter
+    rotary_pos_emb: vision_encoder.VisionRotaryEmbedding2D
+    _cached_freq_table: torch.Tensor | None
     patch_embed: torch.nn.Module
     layers: torch.nn.ModuleDict
     final_norm: torch.nn.Module
@@ -51,7 +105,41 @@ class AscendPackedKimiVisionEncoder(KimiK3VisionEncoder):
 
     @dataclass(kw_only=True, slots=True)
     class Config(KimiK3VisionEncoder.Config):
-        pass
+        use_ascend_rotary: bool = False
+
+    def __init__(self, config: Config) -> None:
+        super().__init__(config)
+        self.use_ascend_rotary = config.use_ascend_rotary
+        self._rope_apply = (
+            apply_prepared_vision_rope
+            if self.use_ascend_rotary
+            else ComplexRoPE.apply_rotary_emb
+        )
+        npu = getattr(torch, "npu", None)
+        self._fused_rope_apply = (
+            partial(rotary_mul, allow_fused=True)
+            if self.use_ascend_rotary
+            and npu is not None
+            and npu.is_available()
+            and get_device_name().startswith("Ascend950")
+            else None
+        )
+
+    def compute_position_embeddings(
+        self, grids: list[list[int]]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        max_hw = max(max(h, w) for _, h, w in grids)
+        freq_table_PF = self._cached_freq_table
+        if freq_table_PF is None or freq_table_PF.shape[0] < max_hw:
+            freq_table_PF = self.rotary_pos_emb(max_hw)
+            self._cached_freq_table = freq_table_PF
+
+        learned_pos_TD = vision_encoder._compute_learned_pos_embeds(
+            self.pos_embed, grids, self.interpolation_mode
+        )
+        return learned_pos_TD, _compute_packed_rope_cache(
+            freq_table_PF, grids, self.rotary_pos_emb.head_dim
+        )
 
     def forward(
         self, pixel_values: torch.Tensor, *, grid_thw: torch.Tensor
@@ -69,26 +157,38 @@ class AscendPackedKimiVisionEncoder(KimiK3VisionEncoder):
         if not ends or pixel_values.size(0) != ends[-1]:
             raise ValueError("The packed visual grids must describe every input patch.")
 
-        learned_pos, rope_cache = super().compute_position_embeddings(grids)
+        learned_pos, rope_cache = self.compute_position_embeddings(grids)
         x = self.patch_embed(pixel_values) + learned_pos
+        rope_apply = self._rope_apply
+        if self._fused_rope_apply is not None and _can_use_fused_vision_rope(x):
+            # Keep the compact complex cache for the fused kernel.
+            rope_apply = self._fused_rope_apply
+        elif self.use_ascend_rotary:
+            # Keep the cache as a tensor input for sharding and block remat.
+            # Each encoder invocation owns its cache, including overlapping batches.
+            rope_cache = prepare_vision_rope(rope_cache)
         for block in self.layers.values():
             x = block(
                 x,
                 rope_cache=rope_cache,
-                rope_apply=vision_encoder.ComplexRoPE.apply_rotary_emb,
+                rope_apply=rope_apply,
                 attention_mask=ends,
             )
         x = self.final_norm(x)
-        return self.projector(_tpool_patch_merger(x, grids, self.merge_kernel_size))
+        return self.projector(merge_packed_vision(x, grids, self.merge_kernel_size))
 
 
 def npu_packed_vision_attention(
     config: KimiK3VisionEncoder.Config,
+    *,
+    use_ascend_rotary: bool = False,
 ) -> AscendPackedKimiVisionEncoder.Config:
+    """Select packed FA and optionally enable Ascend vision RoPE."""
     attention = config.block.attn
     return derive(
         config,
         AscendPackedKimiVisionEncoder.Config,
+        use_ascend_rotary=use_ascend_rotary,
         block=replace(
             config.block,
             attn=replace(
