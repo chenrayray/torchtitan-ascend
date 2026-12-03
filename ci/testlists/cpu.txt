@@ -1580,3 +1580,19 @@ tests/unit_tests/cpu/models/test_kimi_k3_1_cp.py
 
 # Kimi K3.1 fused indexer KL configuration and activation retention.
 tests/unit_tests/cpu/models/test_kimi_k3_1_lig_kl.py
+# --- tests/unit_tests/cpu/models/test_indexer_override.py (15 cases) ---
+tests/unit_tests/cpu/models/test_indexer_override.py::TestPackedKeys::test_make_paged_key_pads_pages_and_builds_block_table
+tests/unit_tests/cpu/models/test_indexer_override.py::TestPackedKeys::test_make_paged_key_validates_page_size[0]
+tests/unit_tests/cpu/models/test_indexer_override.py::TestPackedKeys::test_make_paged_key_validates_page_size[8]
+tests/unit_tests/cpu/models/test_indexer_override.py::TestPackedKeys::test_make_paged_key_validates_page_size[2048]
+tests/unit_tests/cpu/models/test_indexer_override.py::TestCandidateBlocks::test_candidate_ids_round_trip
+tests/unit_tests/cpu/models/test_indexer_override.py::TestCandidateBlocks::test_candidate_ids_reject_large_pools
+tests/unit_tests/cpu/models/test_indexer_override.py::TestQuantSelect::test_rejects_geometry_and_topk_before_packing
+tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_derivation_sets_page_size_and_preserves_fields
+tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_init_validation[overrides0-32x128]
+tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_init_validation[overrides1-index_topk=512]
+tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_init_validation[overrides2-candidate_block_size=8]
+tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_forward_requires_metadata_and_attaches_features
+tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_quant_forward_slices_documents_and_restores_topk[full-0]
+tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_quant_forward_slices_documents_and_restores_topk[full-16]
+tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_quant_forward_slices_documents_and_restores_topk[reindex-16]
