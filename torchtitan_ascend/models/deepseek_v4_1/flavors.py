@@ -511,6 +511,23 @@ def _debug_spec(num_experts: int = 16) -> V41Spec:
     )
 
 
+def _debug_head512_spec(
+    num_experts: int = 16, max_context_length: int = 512
+) -> V41Spec:
+    # The DS41 native operator profile (QLI/QSLI, fused CSA) requires the
+    # 32x128 indexer with Top-K 512 and the 2048-block candidate pool.
+    return dataclasses.replace(
+        _debug_spec(num_experts=num_experts),
+        head_dim=512,
+        rope_head_dim=64,
+        index_n_heads=32,
+        index_head_dim=128,
+        index_topk=512,
+        candidate_topk_blocks=2048,
+        max_context_length=max_context_length,
+    )
+
+
 def _stripped_spec(num_experts: int = 4, max_context_length: int = 4096) -> V41Spec:
     return dataclasses.replace(
         _flash_spec(num_experts=num_experts, max_context_length=max_context_length),
@@ -527,6 +544,7 @@ MODEL_FLAVORS = {
     "debugmodel": (_debug_spec, 512),
     "deepseek_v4_1_flash": (_flash_spec, 4096),
     "deepseek_v4_1_stripped": (_stripped_spec, 4096),
+    "debugmodel_head512": (_debug_head512_spec, 512),
 }
 
 

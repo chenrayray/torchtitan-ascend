@@ -2,7 +2,7 @@
 
 ## 安装
 
-完成[基础安装](../../INSTALL.md)。当前适配基于 TorchTitan `v0.4.0`（`45e33cd413b64cb37a7840cfd3c9765d3c639ae1`），无需额外安装模型专用算子包。
+完成[基础安装](../../INSTALL.md)。当前适配基于 TorchTitan `v0.4.0`（`45e33cd413b64cb37a7840cfd3c9765d3c639ae1`），无需额外安装模型专用算子包；`deepseek_v4_1_debugmodel_head512_npu` 与可选融合路径的依赖见下文。
 
 选择 Hyper 配方时，按 [HyperParallel FSDP2 安装步骤](../../fixes/README.md#hyperparallel-fsdp2) 准备固定版本和补丁。
 
@@ -12,14 +12,38 @@
 
 | CONFIG | 模型 | 数据 |
 |---|---|---|
-| `deepseek_v4_1_debugmodel_npu` | 40 层 debug | 上游自带 tokenizer 和 C4 测试数据 |
+| `deepseek_v4_1_debugmodel_npu` | 40 层 debug，`head_dim=64` | 上游自带 tokenizer 和 C4 测试数据 |
+| `deepseek_v4_1_debugmodel_head512_npu` | 40 层 debug，`head_dim=512`，32x128 indexer，`index_topk=512` | 同上 |
 | `deepseek_v4_1_debugmodel_hyper_npu` | 40 层 debug，HyperParallel FSDP2 | 同上 |
 
-默认使用 BF16 混合精度和 eager 执行，并启用 Ascend RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。最大上下文长度为 512，每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
+三个配方默认使用 BF16 混合精度和 eager 执行，并启用 Ascend RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。最大上下文长度为 512，每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
 
-两份配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 DSv4 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
+三个配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 与 `deepseek_v4_1_debugmodel_head512_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 DSv4 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
 
-DeepSeek V4.1 的 Hyper 配方当前验证 TP=EP=1。CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。
+DeepSeek V4.1 的 Hyper 配方当前支持 TP=EP=1。`deepseek_v4_1_debugmodel_npu` 应用 `npu_changes`，CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。`deepseek_v4_1_debugmodel_head512_npu` 应用 `npu_fused_changes`，在 `npu_changes` 之上叠加 `npu_csa_with_indexer_kl` 与 `npu_quant_lightning_indexer`，依赖 Ascend 侧的 CSA2 与量化 indexer 融合算子（见下文）。
+
+## 可选 CSA2 融合 override
+
+`deepseek_v4_1_debugmodel_head512_npu` 已通过 `npu_fused_changes` 启用该路径。`deepseek_v4_1_flash` 等 512 维模型可在自己的配方中调用 `npu_fused_changes`，或单独叠加：
+
+```python
+from torchtitan_ascend.config.override_utils import add_override
+from torchtitan_ascend.overrides.deepseek_v4_1.csa import npu_csa_with_indexer_kl
+from torchtitan_ascend.overrides.deepseek_v4_1.indexer import npu_quant_lightning_indexer
+
+for override_fn in (npu_csa_with_indexer_kl, npu_quant_lightning_indexer):
+    add_override(config, override_fn)
+```
+
+`npu_csa_with_indexer_kl` 是 CSA2 唯一的 override 入口：派生 fused CSA 的同时，经 `derive_indexer_loss` 把 `aux_loss` 派生为 `AscendSparseIndexerLoss`（`aux_loss=None` 时行为与原独立 CSA override 相同）。student Q/K/weights 梯度走 `sparse_lightning_indexer_kl_loss_grad`，teacher target 由 `sparse_flash_mla_softmax_l1_norm` 从主 attention 的完整 LSE 一次算出，替代上游按 `chunk_size` 分块的 key gather + fp32 einsum；TP 缩放与 `AuxLoss.inject()` 归一化不变。`derive_indexer_loss` 供 CSA2 父级 override 调用而非独立入口（`aux_loss` 在 CSA2 子树内，单独声明会与父节点冲突），仅支持 unweighted loss。
+
+该路径需要 `cann_ops_transformer` 提供 `sparse_flash_mla`、`sparse_flash_mla_softmax_l1_norm` 及对应 metadata/grad 接口，并要求 `head_dim=512`、每个 TP rank 1 到 128 个 query head、Top-K 不超过 1024、BF16 或 FP16 的 Q/KV，以及带非空压缩池的 packed varlen 输入；不满足条件时直接报错，不回退到参考实现。`deepseek_v4_1_debugmodel_npu` 的 `head_dim=64` 不满足，只应用 `npu_changes`；override 只替换 CSA2 内部计算，参数布局与 checkpoint 契约不变。
+
+## 可选融合 indexer override
+
+`npu_quant_lightning_indexer` 在 FULL/普通选择中调用 QLI，在候选源层生成候选块，并在 REINDEX 消费候选时调用 QSLI。该路径要求 32x128 indexer、`index_topk=512`、PA page size 64 或 128，以及 `cannbot-dsl-ops` 打包的 `ops` 包提供的 QLI/QSLI 与 metadata 接口。MXFP4 只用于离散选择，student logits 仍由原精度 `_student_logits` 计算；packed 多文档按文档调用，候选块与现有布尔候选池之间显式转换。
+
+除 `deepseek_v4_1_debugmodel_head512_npu` 已启用外，这些实现均为显式 opt-in，缺失依赖或不满足几何条件时直接报错，不静默回退到 eager。
 
 ## 数据准备
 
@@ -37,11 +61,11 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     ./run_train.sh
 ```
 
-使用 HyperParallel FSDP2 时设置 `CONFIG=deepseek_v4_1_debugmodel_hyper_npu`。
+使用 HyperParallel FSDP2 时设置 `CONFIG=deepseek_v4_1_debugmodel_hyper_npu`，运行 512 维融合配方时设置为 `deepseek_v4_1_debugmodel_head512_npu`。
 
 ## 自定义数据
 
-debug 配方只接受 `tp` 和 `ep` 参数，数据源固定为 C4 测试数据。自定义数据和其他训练参数需在单独的配方模块中配置。
+debug 配方函数只接受 `tp` 和 `ep` 参数，数据源固定为 C4 测试数据。自定义数据和其他训练参数需在单独的配方模块中配置。
 
 默认 TP=1、EP=1，使用 FSDP2。DistMuon 配方要求 TP=1；`tp>1` 会在配置构造时直接拒绝，因为 Muon 需要完整梯度矩阵。EP 仍可设置。
 

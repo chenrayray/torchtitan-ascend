@@ -1596,3 +1596,24 @@ tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_f
 tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_quant_forward_slices_documents_and_restores_topk[full-0]
 tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_quant_forward_slices_documents_and_restores_topk[full-16]
 tests/unit_tests/cpu/models/test_indexer_override.py::TestAscendSelector::test_quant_forward_slices_documents_and_restores_topk[reindex-16]
+
+# --- tests/unit_tests/cpu/models/test_csa_override.py (12 cases) ---
+tests/unit_tests/cpu/models/test_csa_override.py::TestSparseFlashMla::test_wrapper_pads_topk_and_shapes_kernel_inputs
+tests/unit_tests/cpu/models/test_csa_override.py::TestSparseFlashMla::test_wrapper_rejects_invalid_topk[0-3-non-empty compressed pool]
+tests/unit_tests/cpu/models/test_csa_override.py::TestSparseFlashMla::test_wrapper_rejects_invalid_topk[64-0-non-empty compressed pool]
+tests/unit_tests/cpu/models/test_csa_override.py::TestSparseFlashMla::test_wrapper_rejects_invalid_topk[1025-3-at most 1024]
+tests/unit_tests/cpu/models/test_csa_override.py::TestSparseFlashMla::test_backward_maps_gradients_and_residual[4-False-forward_residual0-backward_residual0]
+tests/unit_tests/cpu/models/test_csa_override.py::TestSparseFlashMla::test_backward_maps_gradients_and_residual[1-False-None-None]
+tests/unit_tests/cpu/models/test_csa_override.py::TestSparseFlashMla::test_backward_maps_gradients_and_residual[1-True-None-backward_residual2]
+tests/unit_tests/cpu/models/test_csa_override.py::TestAscendCSA2::test_backward_residual_flag_follows_device_and_ratio[Ascend-910B2-1-True]
+tests/unit_tests/cpu/models/test_csa_override.py::TestAscendCSA2::test_backward_residual_flag_follows_device_and_ratio[Ascend-950DT-1-False]
+tests/unit_tests/cpu/models/test_csa_override.py::TestAscendCSA2::test_backward_residual_flag_follows_device_and_ratio[Ascend-910B2-2-False]
+tests/unit_tests/cpu/models/test_csa_override.py::TestAscendCSA2::test_gather_attn_rejects_unpacked_and_cpu_inputs
+tests/unit_tests/cpu/models/test_csa_override.py::TestCSAOverride::test_derives_csa_and_aux_loss_together
+
+# --- tests/unit_tests/cpu/models/test_indexer_loss_override.py (5 cases) ---
+tests/unit_tests/cpu/models/test_indexer_loss_override.py::TestIndexerGradient::test_native_gradient_carries_scaled_kernel_gradients
+tests/unit_tests/cpu/models/test_indexer_loss_override.py::TestAscendSparseIndexerLoss::test_config_defaults_and_rejects_mass_weighting
+tests/unit_tests/cpu/models/test_indexer_loss_override.py::TestAscendSparseIndexerLoss::test_forward_validation
+tests/unit_tests/cpu/models/test_indexer_loss_override.py::TestAscendSparseIndexerLoss::test_forward_combines_kl_metric_with_per_document_gradients[cu0-2]
+tests/unit_tests/cpu/models/test_indexer_loss_override.py::TestAscendSparseIndexerLoss::test_forward_combines_kl_metric_with_per_document_gradients[cu1-1]

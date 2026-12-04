@@ -26,6 +26,7 @@
 
 """DeepSeek V4.1 training recipes with Ascend operator overrides and DistMuon."""
 
+from collections.abc import Callable
 
 import torch
 from torch.distributed.tensor import Shard
@@ -82,6 +83,21 @@ def npu_changes(config: Trainer.Config) -> None:
         ascendc_mhc_post,
         ascendc_mhc_pre,
         npu_dist_muon,
+    ):
+        add_override(config, override_fn)
+
+
+def npu_fused_changes(config: Trainer.Config) -> None:
+    """Add the fused CSA2 attention and lightning indexer on top of ``npu_changes``."""
+    npu_changes(config)
+    from torchtitan_ascend.overrides.deepseek_v4_1.csa import npu_csa_with_indexer_kl
+    from torchtitan_ascend.overrides.deepseek_v4_1.indexer import (
+        npu_quant_lightning_indexer,
+    )
+
+    for override_fn in (
+        npu_quant_lightning_indexer,
+        npu_csa_with_indexer_kl,
     ):
         add_override(config, override_fn)
 
@@ -318,18 +334,20 @@ def _adamw_optimizer_block() -> OptimizersContainer.Config:
 
 def _deepseek_v4_1_debugmodel_npu(
     *,
+    flavor: str,
     parallelism_cls: type[ParallelismConfig],
     tp: int,
     ep: int,
+    changes: Callable[[Trainer.Config], None],
     muon: bool = True,
 ) -> Trainer.Config:
-    """Build the shared debug recipe with the selected parallelism."""
+    """Build the shared debug recipe with the selected flavor and parallelism."""
     parallelism = parallelism_cls(
         tensor_parallel_degree=tp,
         expert_parallel_degree=ep,
         enable_sequence_parallel=(tp > 1),
     )
-    model = build_model_config("debugmodel", parallelism=parallelism)
+    model = build_model_config(flavor, parallelism=parallelism)
     config = Trainer.Config(
         model=model,
         hf_assets_path="./tests/assets/tokenizer",
@@ -367,7 +385,7 @@ def _deepseek_v4_1_debugmodel_npu(
         metrics=MetricsProcessor.Config(log_freq=1),
         debug=DebugConfig(seed=42, deterministic=True),
     )
-    npu_changes(config)
+    changes(config)
     if tp != 1 and any(
         isinstance(optimizer, DistMuon.Config)
         for optimizer in config.optim.optimizer.optimizers
@@ -386,7 +404,28 @@ def deepseek_v4_1_debugmodel_npu(
 ) -> Trainer.Config:
     """Validate the DeepSeek V4.1 debug model with DistMuon and native FSDP."""
     return _deepseek_v4_1_debugmodel_npu(
-        parallelism_cls=ParallelismConfig, tp=tp, ep=ep, muon=True
+        flavor="debugmodel",
+        parallelism_cls=ParallelismConfig,
+        tp=tp,
+        ep=ep,
+        changes=npu_changes,
+        muon=True,
+    )
+
+
+def deepseek_v4_1_debugmodel_head512_npu(
+    *,
+    tp: int = 1,
+    ep: int = 1,
+) -> Trainer.Config:
+    """Validate the 512-wide debug model with the fused CSA2 and indexer."""
+    return _deepseek_v4_1_debugmodel_npu(
+        flavor="debugmodel_head512",
+        parallelism_cls=ParallelismConfig,
+        tp=tp,
+        ep=ep,
+        changes=npu_fused_changes,
+        muon=True,
     )
 
 
@@ -397,5 +436,10 @@ def deepseek_v4_1_debugmodel_hyper_npu(
 ) -> Trainer.Config:
     """Validate the DeepSeek V4.1 debug model with AdamW and HyperParallel FSDP."""
     return _deepseek_v4_1_debugmodel_npu(
-        parallelism_cls=HyperParallelismConfig, tp=tp, ep=ep, muon=False
+        flavor="debugmodel",
+        parallelism_cls=HyperParallelismConfig,
+        tp=tp,
+        ep=ep,
+        changes=npu_changes,
+        muon=False,
     )

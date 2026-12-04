@@ -211,9 +211,13 @@ class Selector(Module):
         cu_seqlens_k: torch.Tensor,
     ) -> torch.Tensor:
         candidates = torch.zeros_like(scores_TN, dtype=torch.bool)
-        for doc in range(cu_seqlens.numel() - 1):
-            q_begin, q_end = int(cu_seqlens[doc]), int(cu_seqlens[doc + 1])
-            k_begin, k_end = int(cu_seqlens_k[doc]), int(cu_seqlens_k[doc + 1])
+        # One host sync for the document bounds instead of four per document;
+        # the loop only needs python ints to slice the packed axes.
+        q_bounds = cu_seqlens.tolist()
+        k_bounds = cu_seqlens_k.tolist()
+        for doc in range(len(q_bounds) - 1):
+            q_begin, q_end = q_bounds[doc], q_bounds[doc + 1]
+            k_begin, k_end = k_bounds[doc], k_bounds[doc + 1]
             if q_begin == q_end or k_begin == k_end:
                 continue
             candidates[q_begin:q_end, k_begin:k_end] = self.select_candidate_blocks(
