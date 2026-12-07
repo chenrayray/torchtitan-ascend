@@ -34,7 +34,7 @@ from torchtitan_ascend.patches.observability.kimi_flops import (
     build_vision_flops_estimator,
     parameter_flops,
 )
-from torchtitan_ascend_recipes.models.kimi_k3 import kimi_k3_npu_adapter
+from torchtitan_ascend_recipes.models.kimi_k3 import apply_npu_adapter
 
 
 @pytest.fixture(scope="module", params=["k3", "k31"])
@@ -67,7 +67,7 @@ def test_kimi_recipe_selects_batch_metrics_and_preserves_log_options():
     config = kimi_k3_debugmodel()
     config.metrics.log_freq = 3
     config.metrics.enable_tensorboard = True
-    kimi_k3_npu_adapter(config)
+    apply_npu_adapter(config)
     assert isinstance(config.metrics, BatchFlopsMetricsProcessor.Config)
     assert config.metrics.log_freq == 3
     assert config.metrics.enable_tensorboard

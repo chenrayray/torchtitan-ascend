@@ -8,8 +8,6 @@
 
 from typing import Literal
 
-from torch import finfo, float32
-
 from torchtitan.components.data.multimodal.mm_datasets import (
     MM_DATASETS,
     MMSamplePackingConfig,
@@ -22,14 +20,12 @@ from torchtitan.components.optim import (
     OptimizersContainer,
 )
 from torchtitan.components.tokenizer import MultiModalTokenizer
-from torchtitan.config import apply_overrides, derive, OverrideConfig, TrainingConfig
+from torchtitan.config import apply_overrides, OverrideConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.config.transform import apply_transforms
 from torchtitan.distributed.activation_remat import DefaultActivationRematConfig
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.kimi_k3 import KIMI_K3_SPECIAL_TOKENS
-from torchtitan.models.kimi_k3.attention import KimiMLAAttention
-from torchtitan.models.kimi_k3.flavors import _kimi_k3
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 from torchtitan_recipes.tests.models.kimi_k3 import (
@@ -39,26 +35,20 @@ from torchtitan_recipes.tests.models.kimi_k3 import (
 )
 
 from torchtitan_ascend.config import override_target
-from torchtitan_ascend.config.override_utils import add_override
 from torchtitan_ascend.models.kimi_k3_1 import build_model_config
-from torchtitan_ascend.models.kimi_k3_1.flavors import _make_dsa_config
-from torchtitan_ascend.models.kimi_k3_1.model import (
-    KimiK31Model,
-    KimiK31TransformerBlock,
-)
 
-from torchtitan_ascend_recipes.models.kimi_k3 import kimi_k3_npu_adapter
+from torchtitan_ascend_recipes.models import kimi_k3
 
 
-_REDUCED_SEQ_LEN = 16384
+_KIMI_K31_23B_SEQ_LEN = 16384
 
 
-def kimi_k3_1_npu_adapter(config: Trainer.Config) -> None:
+def apply_npu_adapter(config: Trainer.Config) -> None:
     """Apply Ascend KDA, Lightning Indexer, sparse attention, and fused indexer KL."""
     from torchtitan_ascend.overrides.kimi_k3_1.dsa import npu_lightning_indexer
     from torchtitan_ascend.overrides.kimi_k3_1.lig_kl import npu_lig_kl
 
-    kimi_k3_npu_adapter(config)
+    kimi_k3.apply_npu_adapter(config)
     config.override.imports = [
         *config.override.imports,
         override_target(npu_lightning_indexer),
@@ -66,7 +56,7 @@ def kimi_k3_1_npu_adapter(config: Trainer.Config) -> None:
     ]
 
 
-def kimi_k3_1_npu_fusion(config: Trainer.Config) -> None:
+def apply_npu_fusion(config: Trainer.Config) -> None:
     """Apply the optional normalization, MLP, attention residual, and vision fusions."""
     from torchtitan_ascend.overrides.common.activation.situglu import npu_situ_glu
     from torchtitan_ascend.overrides.common.linear.grouped_linear import (
@@ -100,8 +90,9 @@ def kimi_k3_1_npu_fusion(config: Trainer.Config) -> None:
     )
 
 
-def kimi_k3_1_hyper_parallel_optimizers(config: Trainer.Config) -> None:
+def apply_hyper_parallel_optimizers(config: Trainer.Config) -> None:
     """Replace DistMuon and AdamW with swapped HyperParallel optimizers."""
+    from torchtitan_ascend.config.override_utils import add_override
     from torchtitan_ascend.overrides.hyper_parallel.optim import (
         hyper_parallel_optimizers_container,
         HyperParallelSwapOptimizerConfig,
@@ -120,7 +111,7 @@ def kimi_k3_1_hyper_parallel_optimizers(config: Trainer.Config) -> None:
     )
 
 
-def kimi_k3_1_mc2_save_activations(config: Trainer.Config) -> None:
+def apply_mc2_save_activations(config: Trainer.Config) -> None:
     """Retain MC2 combine, KDA projections, shared w13 and pure DSA indexer KL."""
     from torchtitan.distributed.activation_remat import ActivationRematConfig
 
@@ -139,7 +130,7 @@ def kimi_k3_1_mc2_save_activations(config: Trainer.Config) -> None:
     )
 
 
-def kimi_k3_1_cp_transform(
+def apply_cp_transform(
     config: Trainer.Config, *, kda_cp_backend: Literal["ulysses", "kcp"] = "ulysses"
 ) -> Trainer.Config:
     """Apply contiguous DSA CP and the selected KDA CP backend in place."""
@@ -222,7 +213,7 @@ def kimi_k3_1_pro_npu(
     if parallelism is None:
         parallelism = ParallelismConfig(enable_sequence_parallel=False)
     model = build_model_config(
-        "Kimi-K3.1-Pro", parallelism=parallelism, seq_len=seq_len, multimodal=True
+        "kimi-k3.1-pro", parallelism=parallelism, seq_len=seq_len, multimodal=True
     )
     dataloader = _kimi_k3_multimodal_dataloader(MM_DATASETS["cc12m"])
     dataloader.dataset = MMSamplePackingConfig(
@@ -252,45 +243,26 @@ def kimi_k3_1_pro_npu(
         parallelism=parallelism,
         activation_remat=None,
     )
-    kimi_k3_1_npu_adapter(config)
+    apply_npu_adapter(config)
     return config
 
 
-def kimi_k3_1_reduced_npu(
+def kimi_k3_1_23B_npu(  # noqa: N802
     *,
-    seq_len: int = _REDUCED_SEQ_LEN,
+    seq_len: int = _KIMI_K31_23B_SEQ_LEN,
     parallelism: ParallelismConfig | None = None,
     attn_backend: str = "varlen",
 ) -> Trainer.Config:
     """Build an eight-layer, full-width multimodal recipe with 64 experts."""
     if parallelism is None:
         parallelism = ParallelismConfig()
-    base = _kimi_k3(attn_backend, seq_len=seq_len, parallelism=parallelism)
-    vision = base.vision_encoder
-    for norm in (vision.block.norm1, vision.block.norm2, vision.final_norm):
-        norm.eps = finfo(float32).eps
-    base.layers = base.layers[:8]
-    num_experts = 64
-    for layer in base.layers[1:]:
-        moe = layer.feed_forward
-        moe.num_experts = num_experts
-        moe.router.num_experts = num_experts
-        moe.router.gate.out_features = num_experts
-        moe.routed_experts.w13.group_size = num_experts
-        moe.routed_experts.w2.group_size = num_experts
-        moe.routed_experts.token_dispatcher.num_experts = num_experts
-    layers = []
-    for layer in base.layers:
-        if isinstance(layer.attention, KimiMLAAttention.Config):
-            attention = _make_dsa_config(
-                layer.attention,
-                num_index_heads=32,
-                index_head_dim=128,
-                index_topk=2048,
-            )
-            layer = derive(layer, KimiK31TransformerBlock.Config, attention=attention)
-        layers.append(layer)
-    model = derive(base, KimiK31Model.Config, layers=layers)
+    model = build_model_config(
+        "kimi-k3.1-23B",
+        parallelism=parallelism,
+        seq_len=seq_len,
+        attn_backend=attn_backend,
+        multimodal=True,
+    )
     dataloader = _kimi_k3_multimodal_dataloader(MM_DATASETS["cc12m-test"])
     dataloader.dataset = MMSamplePackingConfig(
         dataset=dataloader.dataset,
@@ -333,21 +305,21 @@ def kimi_k3_1_reduced_npu(
         activation_remat=DefaultActivationRematConfig(),
         metrics=MetricsProcessor.Config(log_freq=1),
     )
-    kimi_k3_1_npu_adapter(config)
+    apply_npu_adapter(config)
     return config
 
 
-def kimi_k3_1_reduced_w4a8_npu(
+def kimi_k3_1_23B_w4a8_npu(  # noqa: N802
     *,
-    seq_len: int = _REDUCED_SEQ_LEN,
+    seq_len: int = _KIMI_K31_23B_SEQ_LEN,
     parallelism: ParallelismConfig | None = None,
     attn_backend: str = "varlen",
 ) -> Trainer.Config:
-    """Enable W4A8 only for routed expert projections in the reduced recipe."""
+    """Enable W4A8 only for routed expert projections in the 23B recipe."""
     from torchtitan_ascend.overrides.quantization import W4A8QATTransform
 
     return apply_transforms(
-        kimi_k3_1_reduced_npu(
+        kimi_k3_1_23B_npu(
             seq_len=seq_len, parallelism=parallelism, attn_backend=attn_backend
         ),
         [
@@ -361,55 +333,36 @@ def kimi_k3_1_reduced_w4a8_npu(
     )
 
 
-def _kimi_k3_1_reduced_mxfp8(
-    *,
-    seq_len: int,
-    parallelism: ParallelismConfig | None,
-    attn_backend: str,
-    dense: bool,
-    moe: bool,
-) -> Trainer.Config:
+def apply_mxfp8(config: Trainer.Config, *, dense: bool, moe: bool) -> Trainer.Config:
+    """Return a copy with the selected decoder projections converted to MXFP8."""
+    from torchtitan.models.common.feed_forward import DenseFeedForward
+    from torchtitan.models.common.moe import MoE
+
     from torchtitan_ascend.models.kimi_k3_1.dsa import KimiDSAAttention
     from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8Transform
 
-    if parallelism is None:
-        parallelism = ParallelismConfig(
-            data_parallel_shard_degree=8,
-            expert_parallel_degree=8,
-            enable_sequence_parallel=False,
-        )
-    config = kimi_k3_1_reduced_npu(
-        seq_len=seq_len, parallelism=parallelism, attn_backend=attn_backend
-    )
     dense_projections = set()
-    if dense:
-        dense_projections.update(
-            f"layers.0.feed_forward.{projection}" for projection in ("w13", "w2")
-        )
-        dense_projections.update(
-            f"layers.{index}.attention.wo"
-            for index, layer in enumerate(config.model.layers)
-            if isinstance(layer.attention, KimiDSAAttention.Config)
-        )
-        dense_projections.update(
-            f"layers.{index}.feed_forward.shared_experts.{projection}"
-            for index in range(1, 8)
-            for projection in ("w13", "w2")
-        )
-    grouped_projections = (
-        frozenset(
-            f"layers.{index}.feed_forward.routed_experts.{projection}"
-            for index in range(1, 8)
-            for projection in ("w13", "w2")
-        )
-        if moe
-        else frozenset()
-    )
+    grouped_projections = set()
+    for index, layer in enumerate(config.model.layers):
+        if dense:
+            if isinstance(layer.attention, KimiDSAAttention.Config):
+                dense_projections.add(f"layers.{index}.attention.wo")
+            # Both dense FFNs and shared experts use DenseFeedForward.
+            for fqn, *_ in layer.traverse(DenseFeedForward.Config):
+                dense_projections.update(
+                    f"layers.{index}.{fqn}.{projection}" for projection in ("w13", "w2")
+                )
+        if moe and isinstance(layer.feed_forward, MoE.Config):
+            grouped_projections.update(
+                f"layers.{index}.feed_forward.routed_experts.{projection}"
+                for projection in ("w13", "w2")
+            )
     config = apply_transforms(
         config,
         [
             MXFP8Transform(
-                dense=frozenset(dense_projections), grouped=grouped_projections
+                dense=frozenset(dense_projections),
+                grouped=frozenset(grouped_projections),
             )
         ],
     )
@@ -424,49 +377,58 @@ def _kimi_k3_1_reduced_mxfp8(
     return config
 
 
-def kimi_k3_1_reduced_mxfp8_dense_npu(
+def kimi_k3_1_23B_mxfp8_dense_npu(  # noqa: N802
     *,
     seq_len: int = 2304,
     parallelism: ParallelismConfig | None = None,
     attn_backend: str = "varlen",
 ) -> Trainer.Config:
     """Use MXFP8 for the dense FFN, shared FFNs, and DSA output projections."""
-    return _kimi_k3_1_reduced_mxfp8(
-        seq_len=seq_len,
-        parallelism=parallelism,
-        attn_backend=attn_backend,
-        dense=True,
-        moe=False,
+    if parallelism is None:
+        parallelism = ParallelismConfig(
+            data_parallel_shard_degree=8,
+            expert_parallel_degree=8,
+            enable_sequence_parallel=False,
+        )
+    config = kimi_k3_1_23B_npu(
+        seq_len=seq_len, parallelism=parallelism, attn_backend=attn_backend
     )
+    return apply_mxfp8(config, dense=True, moe=False)
 
 
-def kimi_k3_1_reduced_mxfp8_moe_npu(
+def kimi_k3_1_23B_mxfp8_moe_npu(  # noqa: N802
     *,
     seq_len: int = 2304,
     parallelism: ParallelismConfig | None = None,
     attn_backend: str = "varlen",
 ) -> Trainer.Config:
     """Use MXFP8 for the seven routed expert layers."""
-    return _kimi_k3_1_reduced_mxfp8(
-        seq_len=seq_len,
-        parallelism=parallelism,
-        attn_backend=attn_backend,
-        dense=False,
-        moe=True,
+    if parallelism is None:
+        parallelism = ParallelismConfig(
+            data_parallel_shard_degree=8,
+            expert_parallel_degree=8,
+            enable_sequence_parallel=False,
+        )
+    config = kimi_k3_1_23B_npu(
+        seq_len=seq_len, parallelism=parallelism, attn_backend=attn_backend
     )
+    return apply_mxfp8(config, dense=False, moe=True)
 
 
-def kimi_k3_1_reduced_mxfp8_npu(
+def kimi_k3_1_23B_mxfp8_npu(  # noqa: N802
     *,
     seq_len: int = 2304,
     parallelism: ParallelismConfig | None = None,
     attn_backend: str = "varlen",
 ) -> Trainer.Config:
-    """Enable MXFP8 dense and routed expert projections in the Debug recipe."""
-    return _kimi_k3_1_reduced_mxfp8(
-        seq_len=seq_len,
-        parallelism=parallelism,
-        attn_backend=attn_backend,
-        dense=True,
-        moe=True,
+    """Enable MXFP8 dense and routed expert projections in the 23B recipe."""
+    if parallelism is None:
+        parallelism = ParallelismConfig(
+            data_parallel_shard_degree=8,
+            expert_parallel_degree=8,
+            enable_sequence_parallel=False,
+        )
+    config = kimi_k3_1_23B_npu(
+        seq_len=seq_len, parallelism=parallelism, attn_backend=attn_backend
     )
+    return apply_mxfp8(config, dense=True, moe=True)

@@ -19,7 +19,6 @@ from torchtitan.models.common.attention.cp_mla import (
 )
 from torchtitan.models.common.attention.kda import InnerKDA, KDA
 from torchtitan.models.common.attention.mla import MLAAttention
-from torchtitan.models.kimi_k3.flavors import _kimi_k3_config, _vision_encoder_config
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 from torchtitan_recipes.tests.models.kimi_k3 import (
@@ -28,6 +27,7 @@ from torchtitan_recipes.tests.models.kimi_k3 import (
 )
 
 from torchtitan_ascend.config import override_target
+from torchtitan_ascend.models.kimi_k3.flavors import build_model_config
 from torchtitan_ascend.overrides.common.metrics import BatchFlopsMetricsProcessor
 from torchtitan_ascend.overrides.moonep.experts import npu_moonep
 from torchtitan_ascend.overrides.moonep.training import MoonEPTrainer
@@ -35,7 +35,7 @@ from torchtitan_ascend.overrides.moonep.training import MoonEPTrainer
 _GATED_RMSNORM_REGION = "gated_rmsnorm"
 
 
-def kimi_k3_npu_adapter(config: Trainer.Config) -> None:
+def apply_npu_adapter(config: Trainer.Config) -> None:
     """Apply Ascend KDA kernels, batch FLOPs metrics, and runtime settings."""
     from torchtitan_ascend.overrides.common.attention.kda import npu_kda
 
@@ -56,7 +56,7 @@ def kimi_k3_npu_adapter(config: Trainer.Config) -> None:
     ]
 
 
-def kimi_k3_npu_fusion(config: Trainer.Config) -> None:
+def apply_npu_fusion(config: Trainer.Config) -> None:
     """Apply Ascend fused operators."""
     from torchtitan_ascend.overrides.common.activation.situglu import npu_situ_glu
     from torchtitan_ascend.overrides.common.attention.fusion_attention import (
@@ -78,7 +78,7 @@ def kimi_k3_npu_fusion(config: Trainer.Config) -> None:
     enable_vision_rotary_mul()
 
 
-def kimi_k3_cp_transform(
+def apply_cp_transform(
     config: Trainer.Config,
     *,
     kda_cp_backend: Literal["ulysses", "kcp"] = "ulysses",
@@ -142,7 +142,13 @@ def kimi_k3_debugmodel_npu(
         dataset=config.dataloader.dataset,
         num_packing_bins=1,
     )
-    kimi_k3_npu_adapter(config)
+    config.optim.optimizer = _dist_muon_optimizer(
+        config.model,
+        muon_lr=1e-5,
+        adamw_lr=1e-5,
+        parallelism=config.parallelism,
+    )
+    apply_npu_adapter(config)
     return config
 
 
@@ -158,40 +164,11 @@ def kimi_k3_7b_npu(
     )
     if parallelism is not None:
         config.parallelism = parallelism
-    dim = 4608
-    config.model = _kimi_k3_config(
-        max_context_length=config.training.max_context_length,
-        dim=dim,
-        vocab_size=2048,
-        num_layers=13,
-        full_attention_layers={3, 7, 11, 12},
-        attn_res_block_size=4,
-        num_heads=64,
-        q_lora_rank=896,
-        kv_lora_rank=288,
-        qk_nope_head_dim=128,
-        qk_rope_head_dim=64,
-        v_head_dim=128,
-        kda_head_dim=128,
-        conv_kernel_size=4,
-        dense_hidden_dim=19456,
-        latent_dim=2048,
-        expert_hidden_dim=1792,
-        num_experts=32,
-        top_k=2,
-        num_shared_experts=2,
-        vision_encoder=_vision_encoder_config(
-            text_dim=dim,
-            dim=512,
-            qkv_dim=768,
-            hidden_dim=2048,
-            num_layers=2,
-            num_heads=6,
-            init_pos_emb_height=32,
-            init_pos_emb_width=32,
-        ),
-        attn_backend=attn_backend,
+    config.model = build_model_config(
+        "kimi-k3-7B",
         parallelism=config.parallelism,
+        seq_len=config.training.max_context_length,
+        attn_backend=attn_backend,
     )
     config.optim.optimizer = _dist_muon_optimizer(
         config.model,
@@ -200,7 +177,7 @@ def kimi_k3_7b_npu(
         parallelism=config.parallelism,
     )
     config.__post_init__()
-    kimi_k3_npu_adapter(config)
+    apply_npu_adapter(config)
     return config
 
 

@@ -84,7 +84,7 @@ def _make_dsa_config(
 
 
 def _debug_backbone(
-    seq_len: int, *, parallelism: ParallelismConfig, multimodal: bool
+    seq_len: int, *, parallelism: ParallelismConfig, multimodal: bool, attn_backend: str
 ) -> KimiK3Model.Config:
     dim = 7168
     vision_encoder = None
@@ -121,7 +121,50 @@ def _debug_backbone(
         top_k=16,
         num_shared_experts=2,
         vision_encoder=vision_encoder,
-        attn_backend="varlen",
+        attn_backend=attn_backend,
+        parallelism=parallelism,
+    )
+
+
+def _23b_backbone(
+    attn_backend: str,
+    *,
+    seq_len: int,
+    parallelism: ParallelismConfig,
+) -> KimiK3Model.Config:
+    dim = 7168
+    return _kimi_k3_config(
+        max_context_length=seq_len,
+        dim=dim,
+        vocab_size=163840,
+        num_layers=8,
+        full_attention_layers={3, 7},
+        attn_res_block_size=12,
+        num_heads=96,
+        q_lora_rank=1536,
+        kv_lora_rank=512,
+        qk_nope_head_dim=128,
+        qk_rope_head_dim=64,
+        v_head_dim=128,
+        kda_head_dim=128,
+        conv_kernel_size=4,
+        dense_hidden_dim=33792,
+        latent_dim=3584,
+        expert_hidden_dim=3072,
+        num_experts=64,
+        top_k=16,
+        num_shared_experts=2,
+        vision_encoder=_vision_encoder_config(
+            text_dim=dim,
+            dim=1024,
+            qkv_dim=1536,
+            hidden_dim=4096,
+            num_layers=27,
+            num_heads=12,
+            init_pos_emb_height=64,
+            init_pos_emb_width=64,
+        ),
+        attn_backend=attn_backend,
         parallelism=parallelism,
     )
 
@@ -131,6 +174,7 @@ def build_model_config(
     *,
     parallelism: ParallelismConfig,
     seq_len: int,
+    attn_backend: str = "varlen",
     num_index_heads: int = 32,
     index_head_dim: int = 128,
     index_topk: int = 2048,
@@ -139,13 +183,22 @@ def build_model_config(
     if seq_len <= 0:
         raise ValueError("seq_len must be positive.")
     if flavor == "debugmodel":
-        base = _debug_backbone(seq_len, parallelism=parallelism, multimodal=multimodal)
-    elif flavor == "Kimi-K3.1-Pro":
+        base = _debug_backbone(
+            seq_len,
+            parallelism=parallelism,
+            multimodal=multimodal,
+            attn_backend=attn_backend,
+        )
+    elif flavor == "kimi-k3.1-23B":
+        if not multimodal:
+            raise ValueError("Kimi K3.1 23B requires its vision encoder.")
+        base = _23b_backbone(attn_backend, seq_len=seq_len, parallelism=parallelism)
+    elif flavor == "kimi-k3.1-pro":
         if not multimodal:
             raise ValueError("Kimi K3.1 Pro requires its vision encoder.")
         if seq_len > 1_048_576:
             raise ValueError("Kimi K3.1 Pro context cannot exceed 1048576 tokens.")
-        base = _kimi_k3("varlen", seq_len=seq_len, parallelism=parallelism)
+        base = _kimi_k3(attn_backend, seq_len=seq_len, parallelism=parallelism)
     else:
         raise ValueError(f"Unknown Kimi K3.1 flavor: {flavor}")
     vision = base.vision_encoder

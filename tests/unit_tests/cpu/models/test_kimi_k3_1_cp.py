@@ -188,13 +188,13 @@ def test_dsa_cp_transform_wires_fused_attention_and_indexer():
         AscendCPLIGAttention,
     )
     from torchtitan_ascend_recipes.models.kimi_k3_1 import (
-        kimi_k3_1_cp_transform,
-        kimi_k3_1_reduced_npu,
+        apply_cp_transform,
+        kimi_k3_1_23B_npu,
     )
 
-    config = kimi_k3_1_reduced_npu(seq_len=128)
+    config = kimi_k3_1_23B_npu(seq_len=128)
     config.parallelism.context_parallel_degree = 2
-    kimi_k3_1_cp_transform(config)
+    apply_cp_transform(config)
     apply_overrides(config.override, config)
     sparse = [
         layer.attention

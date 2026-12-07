@@ -19,11 +19,13 @@ from torchtitan_ascend.overrides.quantization.mxfp8_grouped import (
 )
 from torchtitan_ascend.overrides.quantization.mxfp8_linear import AscendMXFP8Linear
 from torchtitan_ascend_recipes.models.kimi_k3_1 import (
-    kimi_k3_1_reduced_mxfp8_dense_npu,
-    kimi_k3_1_reduced_mxfp8_moe_npu,
-    kimi_k3_1_reduced_mxfp8_npu,
-    kimi_k3_1_reduced_npu,
-    kimi_k3_1_reduced_w4a8_npu,
+    apply_mxfp8,
+    kimi_k3_1_23B_mxfp8_dense_npu,
+    kimi_k3_1_23B_mxfp8_moe_npu,
+    kimi_k3_1_23B_mxfp8_npu,
+    kimi_k3_1_23B_npu,
+    kimi_k3_1_23B_w4a8_npu,
+    kimi_k3_1_pro_npu,
 )
 
 
@@ -47,9 +49,9 @@ GROUPED = {
 @pytest.mark.parametrize(
     "factory, dense, grouped",
     [
-        (kimi_k3_1_reduced_mxfp8_dense_npu, DENSE, set()),
-        (kimi_k3_1_reduced_mxfp8_moe_npu, set(), GROUPED),
-        (kimi_k3_1_reduced_mxfp8_npu, DENSE, GROUPED),
+        (kimi_k3_1_23B_mxfp8_dense_npu, DENSE, set()),
+        (kimi_k3_1_23B_mxfp8_moe_npu, set(), GROUPED),
+        (kimi_k3_1_23B_mxfp8_npu, DENSE, GROUPED),
     ],
 )
 def test_recipe_scope_without_plugin(factory, dense, grouped, monkeypatch):
@@ -60,7 +62,7 @@ def test_recipe_scope_without_plugin(factory, dense, grouped, monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "torchao_ascend", None)
     config = factory()
-    baseline = kimi_k3_1_reduced_npu(seq_len=2304, parallelism=parallelism)
+    baseline = kimi_k3_1_23B_npu(seq_len=2304, parallelism=parallelism)
     assert config.parallelism == parallelism
     assert config.training.dtype == baseline.training.dtype == "bfloat16"
     assert config.training.num_tokens_per_microbatch_per_dp_rank == 2304
@@ -94,14 +96,33 @@ def test_recipe_scope_without_plugin(factory, dense, grouped, monkeypatch):
         assert dispatcher.num_experts == 64
 
 
+def test_apply_mxfp8_uses_the_full_pro_decoder():
+    baseline = kimi_k3_1_pro_npu(seq_len=4096)
+    config = apply_mxfp8(baseline, dense=True, moe=True)
+    assert config.parallelism == baseline.parallelism
+    assert config.training.max_context_length == 4096
+    dense = {name for name, *_ in config.model.traverse(AscendMXFP8Linear.Config)}
+    grouped = {
+        name for name, *_ in config.model.traverse(AscendMXFP8GroupedLinear.Config)
+    }
+    # Pro has 92 MoE blocks after its dense block and ends with a DSA block.
+    assert len(dense) == 2 + 92 * 2 + 24
+    assert len(grouped) == 92 * 2
+    assert "layers.92.attention.wo" in dense
+    assert "layers.92.feed_forward.shared_experts.w13" in dense
+    assert "layers.92.feed_forward.routed_experts.w2" in grouped
+    assert not list(baseline.model.traverse(AscendMXFP8Linear.Config))
+    assert not list(baseline.model.traverse(AscendMXFP8GroupedLinear.Config))
+
+
 @pytest.mark.parametrize(
     ("factory", "quantized"),
     [
-        (kimi_k3_1_reduced_npu, False),
-        (kimi_k3_1_reduced_mxfp8_dense_npu, True),
-        (kimi_k3_1_reduced_mxfp8_moe_npu, True),
-        (kimi_k3_1_reduced_mxfp8_npu, True),
-        (kimi_k3_1_reduced_w4a8_npu, True),
+        (kimi_k3_1_23B_npu, False),
+        (kimi_k3_1_23B_mxfp8_dense_npu, True),
+        (kimi_k3_1_23B_mxfp8_moe_npu, True),
+        (kimi_k3_1_23B_mxfp8_npu, True),
+        (kimi_k3_1_23B_w4a8_npu, True),
     ],
 )
 def test_recipe_quantization_omits_numeric_mfu(factory, quantized, monkeypatch):
@@ -128,7 +149,7 @@ def test_recipe_quantization_omits_numeric_mfu(factory, quantized, monkeypatch):
 
 
 def test_transform_rejects_wrong_projection_kind_without_partial_mutation():
-    model = kimi_k3_1_reduced_npu(seq_len=2304).model
+    model = kimi_k3_1_23B_npu(seq_len=2304).model
     transform = MXFP8Transform(
         dense=frozenset({"layers.0.feed_forward.w2"}),
         grouped=frozenset({"layers.3.attention.wo"}),

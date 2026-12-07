@@ -33,9 +33,9 @@ from torchtitan_ascend_recipes.models.kimi_k3 import (
     kimi_k3_debugmodel_w4a8_npu,
 )
 from torchtitan_ascend_recipes.models.kimi_k3_1 import (
-    kimi_k3_1_npu_fusion,
-    kimi_k3_1_reduced_npu,
-    kimi_k3_1_reduced_w4a8_npu,
+    apply_npu_fusion,
+    kimi_k3_1_23B_npu,
+    kimi_k3_1_23B_w4a8_npu,
 )
 
 PATTERNS = [
@@ -128,7 +128,7 @@ def test_same_transform_accepts_qwen_moe_without_model_specific_wrapper():
     assert all(type(c) is GroupedLinear.Config for _, c, _, _ in native)
 
 
-def test_kimi_k3_1_reduced_qat_preserves_expert_selection_and_dispatcher():
+def test_kimi_k3_1_23b_qat_preserves_expert_selection_and_dispatcher():
     parallelism = ParallelismConfig(expert_parallel_degree=8)
     expected = {
         f"layers.{layer}.feed_forward.routed_experts.{projection}"
@@ -139,8 +139,8 @@ def test_kimi_k3_1_reduced_qat_preserves_expert_selection_and_dispatcher():
         patch.object(w4a8, "load_w4a8_backend", side_effect=AssertionError("backend")),
         patch.object(w4a8, "require_device", side_effect=AssertionError("device")),
     ):
-        baseline = kimi_k3_1_reduced_npu(seq_len=2304, parallelism=parallelism)
-        qat = kimi_k3_1_reduced_w4a8_npu(seq_len=2304, parallelism=parallelism)
+        baseline = kimi_k3_1_23B_npu(seq_len=2304, parallelism=parallelism)
+        qat = kimi_k3_1_23B_w4a8_npu(seq_len=2304, parallelism=parallelism)
         baseline_projections = list(baseline.model.traverse(GroupedLinear.Config))
         assert {fqn for fqn, *_ in baseline_projections} == expected
         assert all(
@@ -149,17 +149,15 @@ def test_kimi_k3_1_reduced_qat_preserves_expert_selection_and_dispatcher():
         assert qat.parallelism.expert_parallel_degree == 8
         assert qat.training.num_tokens_per_microbatch_per_dp_rank == 2304
         assert qat.training.max_context_length == 2304
-        for recipe in (kimi_k3_1_reduced_npu, kimi_k3_1_reduced_w4a8_npu):
+        for recipe in (kimi_k3_1_23B_npu, kimi_k3_1_23B_w4a8_npu):
             training = recipe().training
             assert training.num_tokens_per_microbatch_per_dp_rank == 16384
             assert training.max_context_length == 16384
-        assert (
-            kimi_k3_1_reduced_w4a8_npu(seq_len=4096).training.max_context_length == 4096
-        )
+        assert kimi_k3_1_23B_w4a8_npu(seq_len=4096).training.max_context_length == 4096
         # The vision fusion changes a process-global lookup. Restore it after this test.
         with patch.object(vision_encoder, "ComplexRoPE", vision_encoder.ComplexRoPE):
-            kimi_k3_1_npu_fusion(qat)
-            kimi_k3_1_npu_fusion(baseline)
+            apply_npu_fusion(qat)
+            apply_npu_fusion(baseline)
 
         qat_projections = list(qat.model.traverse(GroupedLinear.Config))
         assert {fqn for fqn, *_ in qat_projections} == expected
