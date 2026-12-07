@@ -36,6 +36,17 @@ PY
 
 add_if_needed torchao "$torchao_version" "torchao @ $torchao_url#sha256=$torchao_sha256"
 if [[ "$target" == cpu ]]; then
+    # Install the optional optimizer dependency even when the checkout uses --no-deps.
+    hyper_parallel_deps=$(python - "$(dirname "${BASH_SOURCE[0]}")/../pyproject.toml" <<'PY'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as stream:
+    print("\n".join(tomllib.load(stream)["project"]["optional-dependencies"]["hyper-parallel"]))
+PY
+    )
+    mapfile -t hyper_parallel_requirements <<< "$hyper_parallel_deps"
+    requirements+=("${hyper_parallel_requirements[@]}")
     add_if_needed dist-moe "$dist_moe_version" \
         "dist-moe @ git+https://github.com/meta-pytorch/dist_moe.git@$dist_moe_revision"
 fi

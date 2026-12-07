@@ -3,6 +3,7 @@
 
 import inspect
 from collections.abc import Callable
+from typing import Any
 
 from torchtitan.config.override import OverrideImport
 from torchtitan.trainer import Trainer
@@ -31,11 +32,18 @@ def has_override(config: Trainer.Config, override_fn: Callable) -> bool:
     return any(_entry_target(entry) == target for entry in config.override.imports)
 
 
-def add_override(config: Trainer.Config, override_fn: Callable) -> bool:
+def add_override(
+    config: Trainer.Config,
+    override_fn: Callable,
+    *,
+    kwargs: dict[str, Any] | None = None,
+) -> bool:
     """Activate an override once, preserving any existing per-entry kwargs."""
     if has_override(config, override_fn):
         return False
-    config.override.imports = [*config.override.imports, override_target(override_fn)]
+    target = override_target(override_fn)
+    entry: OverrideImport = target if kwargs is None else (target, dict(kwargs))
+    config.override.imports = [*config.override.imports, entry]
     return True
 
 

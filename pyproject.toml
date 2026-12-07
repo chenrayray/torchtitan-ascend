@@ -18,6 +18,9 @@ mxfp8 = [
     "torchao==0.18.0",
     "torchao-ascend @ git+https://gitcode.com/Ascend/torchao-ascend.git@ad422a61aebea356fde984c979878ddf57fde6ee",
 ]
+hyper-parallel = [
+    "hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/ec4a291d8590c581dd0fbc55b2eab2db883bb7e1.tar.gz"
+]
 # Match TorchTitan v0.4.0 requirements-dev.txt; runtime dependencies stay above.
 dev = [
     "expecttest>=0.2.0",

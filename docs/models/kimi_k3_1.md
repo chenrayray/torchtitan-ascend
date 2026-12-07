@@ -20,6 +20,7 @@ Kimi K3.1 使用 Kimi Delta Attention（KDA）和 DeepSeek Sparse Attention（DS
 | BF16 图文训练 | 两个配方均使用图文输入和 BF16 训练，从随机初始化开始 |
 | KDA | Ascend 配方启用 FLA NPU 的 KDA 和短卷积 |
 | DSA | Ascend 配方启用 稀疏 Flash Attention（SFA）和 Indexer 梯度与 KL loss 融合算子 <br> 默认 Indexer 为 32 头、每头 128 维，Top-K 为 2048 |
+| HyperParallel 优化器 Swap |默认关闭；可通过 override 将原优化器替换为 HyperParallel 优化器并启用优化器 Swap 功能 |
 | `torch.compile` | Ascend 配方的局部编译配置排除 `gated_rmsnorm` |
 
 ## 2. 环境安装

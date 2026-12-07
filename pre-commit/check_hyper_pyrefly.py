@@ -48,7 +48,6 @@ def main():
         for name in (
             "hsdp_param_adapt.patch",
             "hsdp_utils_adapt.patch",
-            "hsdp_scheduler_adapt.patch",
         ):
             subprocess.run(
                 ["git", "apply", str(patch_dir / name)], cwd=temporary_root, check=True

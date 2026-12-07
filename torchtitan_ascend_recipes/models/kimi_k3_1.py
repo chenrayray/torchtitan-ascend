@@ -39,6 +39,7 @@ from torchtitan_recipes.tests.models.kimi_k3 import (
 )
 
 from torchtitan_ascend.config import override_target
+from torchtitan_ascend.config.override_utils import add_override
 from torchtitan_ascend.models.kimi_k3_1 import build_model_config
 from torchtitan_ascend.models.kimi_k3_1.flavors import _make_dsa_config
 from torchtitan_ascend.models.kimi_k3_1.model import (
@@ -96,6 +97,26 @@ def kimi_k3_1_npu_fusion(config: Trainer.Config) -> None:
     config.model.vision_encoder = npu_packed_vision_attention(
         config.model.vision_encoder,
         use_ascend_rotary=True,
+    )
+
+
+def kimi_k3_1_hyper_parallel_optimizers(config: Trainer.Config) -> None:
+    """Replace DistMuon and AdamW with swapped HyperParallel optimizers."""
+    from torchtitan_ascend.overrides.hyper_parallel.optim import (
+        hyper_parallel_optimizers_container,
+        HyperParallelSwapOptimizerConfig,
+    )
+
+    add_override(
+        config,
+        hyper_parallel_optimizers_container,
+        kwargs={
+            "swap": HyperParallelSwapOptimizerConfig(
+                swap_times=16,
+                min_numel=1024,
+                packed_swap=True,
+            ),
+        },
     )
 
 
