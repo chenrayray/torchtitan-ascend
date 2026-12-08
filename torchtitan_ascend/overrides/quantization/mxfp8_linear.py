@@ -20,7 +20,10 @@ from torchtitan.models.common.linear.inplace_wgrad_accum import (
 from torchtitan.quantization.utils import get_quantized_linear
 
 from torchtitan_ascend.device import require_device
-from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8_BLOCK_SIZE, MXFP8_DTYPE
+from torchtitan_ascend.overrides.quantization.mxfp8 import (
+    MXFP8_BLOCK_SIZE,
+    MXFP8_FORMAT,
+)
 
 
 @cache
@@ -29,8 +32,14 @@ def _load_mxfp8_mm() -> Callable[..., torch.Tensor]:
     from torchao.prototype.moe_training.mxfp8_linear import mx_mm
     from torchao.prototype.mx_formats.config import ScaleCalculationMode
     from torchao.quantization.quantize_.common import KernelPreference
+    from torchao_ascend.features.training.mxfp8 import MXFP8LinearConfig
 
     spmd.register_local_autograd_function(mx_mm)
+    config = MXFP8LinearConfig(
+        quant_format=MXFP8_FORMAT,
+        block_size=MXFP8_BLOCK_SIZE,
+        enable_fsdp_low_precision_all_gather=False,
+    )
 
     def linear(input: torch.Tensor, *, weight: torch.Tensor) -> torch.Tensor:
         # Match the TorchAO-Ascend MXFP8LinearConfig jit_quant handler. The
@@ -38,17 +47,17 @@ def _load_mxfp8_mm() -> Callable[..., torch.Tensor]:
         return mx_mm.apply(
             input,
             weight,
-            MXFP8_DTYPE,
-            MXFP8_DTYPE,
-            MXFP8_DTYPE,
-            MXFP8_BLOCK_SIZE,
+            config.get_key_dtype("inputs"),
+            config.get_key_dtype("weight"),
+            config.get_key_dtype("grads"),
+            config.block_size,
             KernelPreference.AUTO,
             None,
             None,
             ScaleCalculationMode.FLOOR,
             False,
             None,
-            "jit_quant",
+            config.quant_mode,
         )
 
     return linear

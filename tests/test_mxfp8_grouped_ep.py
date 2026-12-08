@@ -22,6 +22,7 @@ from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8_BLOCK_SIZE, MXF
 from torchtitan_ascend.overrides.quantization.mxfp8_grouped import (
     AscendMXFP8GroupedLinear,
 )
+from torchtitan_ascend.overrides.quantization.mxfp8_linear import AscendMXFP8Linear
 
 pytestmark = pytest.mark.npu
 logger = logging.getLogger(__name__)
@@ -131,11 +132,91 @@ def _run_bf16(x_RI, weight_EOI, dy_RO, offsets):
 
 
 @pytest.mark.parametrize(
-    "in_features,out_features,num_linears",
-    [(3584, 3072, 2), (3072, 3584, 1)],
-    ids=["kimi-w13", "kimi-w2"],
+    "in_features,out_features",
+    [
+        (512, 128),
+        (128, 512),
+        (512, 64),
+        (512, 512),
+        (5120, 1280),
+        (1280, 32768),
+        (5120, 512),
+        (8192, 5120),
+    ],
+    ids=[
+        "debug-wq-a",
+        "debug-wq-b",
+        "debug-wkv",
+        "debug-wo-b",
+        "stripped-wq-a",
+        "stripped-wq-b",
+        "stripped-wkv",
+        "stripped-wo-b",
+    ],
 )
-def test_mxfp8_kimi_projection(
+def test_mxfp8_dense_projection(npu_device, in_features, out_features):
+    projection = (
+        AscendMXFP8Linear.Config(in_features=in_features, out_features=out_features)
+        .build()
+        .to(device=npu_device, dtype=torch.bfloat16)
+    )
+    generator = torch.Generator().manual_seed(42)
+    weight_OI = (
+        torch.randn(out_features, in_features, generator=generator) * 0.025
+    ).bfloat16()
+    with torch.no_grad():
+        projection.weight.copy_(weight_OI)
+    input_RI = (
+        torch.randn(64, in_features, generator=generator)
+        .bfloat16()
+        .to(npu_device)
+        .requires_grad_()
+    )
+    dy_RO = (
+        (torch.randn(64, out_features, generator=generator) * 0.02)
+        .bfloat16()
+        .to(npu_device)
+    )
+    output_RO = projection(input_RI)
+    output_RO.backward(dy_RO)
+    reference_input_RI = input_RI.detach().clone().requires_grad_()
+    reference_weight_OI = projection.weight.detach().clone().requires_grad_()
+    reference_output_RO = torch.nn.functional.linear(
+        reference_input_RI, reference_weight_OI
+    )
+    reference_output_RO.backward(dy_RO)
+    torch.npu.synchronize()
+    assert output_RO.dtype == torch.bfloat16
+    for name, actual, expected in (
+        ("output", output_RO, reference_output_RO),
+        ("dgrad", input_RI.grad, reference_input_RI.grad),
+        ("wgrad", projection.weight.grad, reference_weight_OI.grad),
+    ):
+        _assert_relative_l2(
+            actual, expected, label=f"dense {name} BF16 reference", limit=0.08
+        )
+
+
+@pytest.mark.parametrize(
+    "in_features,out_features,num_linears",
+    [
+        (3584, 3072, 2),
+        (3072, 3584, 1),
+        (512, 256, 2),
+        (256, 512, 1),
+        (5120, 2304, 2),
+        (2304, 5120, 1),
+    ],
+    ids=[
+        "kimi-w13",
+        "kimi-w2",
+        "dsv41-debug-w13",
+        "dsv41-debug-w2",
+        "dsv41-stripped-w13",
+        "dsv41-stripped-w2",
+    ],
+)
+def test_mxfp8_projection(
     npu_device, monkeypatch, in_features, out_features, num_linears
 ):
     from torchao_ascend.features.training.mxfp8 import grouped_matmul

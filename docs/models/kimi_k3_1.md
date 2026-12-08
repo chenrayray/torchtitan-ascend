@@ -234,14 +234,14 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 
 #### 5.3.5 MXFP8 量化训练
 
-为应用 MXFP8 量化训练，需要从 TorchTitan-Ascend 源码根目录安装 MXFP8 实验依赖。
+完成[第 2 节环境安装](#2-环境安装)后，在同一 Python 环境中从 TorchTitan-Ascend 源码根目录安装 MXFP8 实验依赖。
 
 ```bash
 cd "$ASCEND_REPO"
-python -m pip install -e '.[mxfp8]'
+uv pip install -e '.[mxfp8]'
 ```
 
-依赖固定到 TorchAO `0.18.0` 和 TorchAO-Ascend !181 的正式合入版本。启用 MoE MXFP8 的配方将原生 `[E,O,I]` 布局的专家权重直接交给 TorchAO-Ascend。 [TorchAO-Ascend !181](https://gitcode.com/Ascend/torchao-ascend/merge_requests/181)
+依赖、接入接口与验证入口见 [MXFP8 训练](../features/mxfp8.md)。启用 MoE MXFP8 的配方保留专家权重的原生 `[E,O,I]` 布局。
 
 使用[第 5.3.4 节的八卡启动命令](#534-w4a8-量化训练)，将 `MODULE` 设为 `torchtitan_ascend_recipes.models.kimi_k3_1`，将 `CONFIG` 设为下表中的配方。三个配方默认使用 FSDP8、普通 EP8、BF16 通信和每 rank 2304 个 token 槽位。
 

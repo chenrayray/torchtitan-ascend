@@ -9,6 +9,7 @@ tests/unit_tests/cpu/test_w4a8_qat.py
 # Kimi K3.1 MXFP8 recipe selection and BF16 communication configuration.
 tests/unit_tests/cpu/test_kimi_k3_1_mxfp8.py
 tests/unit_tests/cpu/test_mxfp8_linear_config.py
+tests/unit_tests/cpu/test_deepseek_v4_1_mxfp8.py
 tests/unit_tests/cpu/test_hyper_parallel_optim.py
 
 # --- tests/unit_tests/cpu/components/checkpointer/test_checkpoint.py (72 cases) ---

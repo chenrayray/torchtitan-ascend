@@ -59,7 +59,6 @@ from torchtitan_ascend.extensions.hyper_parallel.fsdp.parallelism import (
 )
 from torchtitan_ascend.models.deepseek_v4_1 import build_model_config
 
-
 _NS_STAGE_A = (3.4445, -4.7750, 2.0315)
 _NS_STAGE_B = (2.0, -1.5, 0.5)
 _NS_SCHEDULE = (_NS_STAGE_A,) * 8 + (_NS_STAGE_B,) * 2
@@ -339,15 +338,16 @@ def _deepseek_v4_1_debugmodel_npu(
     tp: int,
     ep: int,
     changes: Callable[[Trainer.Config], None],
+    seq_len: int | None = None,
     muon: bool = True,
 ) -> Trainer.Config:
-    """Build the shared debug recipe with the selected flavor and parallelism."""
+    """Build the selected model recipe with TorchTitan's C4 test dataset."""
     parallelism = parallelism_cls(
         tensor_parallel_degree=tp,
         expert_parallel_degree=ep,
         enable_sequence_parallel=(tp > 1),
     )
-    model = build_model_config(flavor, parallelism=parallelism)
+    model = build_model_config(flavor, parallelism=parallelism, seq_len=seq_len)
     config = Trainer.Config(
         model=model,
         hf_assets_path="./tests/assets/tokenizer",
@@ -398,9 +398,7 @@ def _deepseek_v4_1_debugmodel_npu(
 
 
 def deepseek_v4_1_debugmodel_npu(
-    *,
-    tp: int = 1,
-    ep: int = 1,
+    *, tp: int = 1, ep: int = 1, muon: bool = True
 ) -> Trainer.Config:
     """Validate the DeepSeek V4.1 debug model with DistMuon and native FSDP."""
     return _deepseek_v4_1_debugmodel_npu(
@@ -409,7 +407,7 @@ def deepseek_v4_1_debugmodel_npu(
         tp=tp,
         ep=ep,
         changes=npu_changes,
-        muon=True,
+        muon=muon,
     )
 
 
@@ -442,4 +440,77 @@ def deepseek_v4_1_debugmodel_hyper_npu(
         ep=ep,
         changes=npu_changes,
         muon=False,
+    )
+
+
+def deepseek_v4_1_stripped_npu(
+    *, tp: int = 1, ep: int = 1, seq_len: int = 4096, muon: bool = True
+) -> Trainer.Config:
+    """Use the three-layer full-width flavor with four routed experts."""
+    return _deepseek_v4_1_debugmodel_npu(
+        parallelism_cls=ParallelismConfig,
+        tp=tp,
+        ep=ep,
+        flavor="deepseek_v4_1_stripped",
+        changes=npu_changes,
+        seq_len=seq_len,
+        muon=muon,
+    )
+
+
+def _deepseek_v4_1_mxfp8(
+    config: Trainer.Config, *, experts_in_mxfp8: bool
+) -> Trainer.Config:
+    from torchtitan.config.transform import apply_transforms
+
+    from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8Transform
+
+    # wo_a reads its weight directly in an einsum; replacing its Linear
+    # compute would not quantize that projection. Keep selection paths BF16.
+    dense = frozenset(
+        f"layers.{index}.attention.{projection}"
+        for index in range(len(config.model.layers))
+        for projection in ("wq_a", "wq_b", "wkv", "wo_b")
+    )
+    grouped = (
+        frozenset(
+            f"layers.{index}.feed_forward.routed_experts.{projection}"
+            for index in range(len(config.model.layers))
+            for projection in ("w13", "w2")
+        )
+        if experts_in_mxfp8
+        else frozenset()
+    )
+    config = apply_transforms(config, [MXFP8Transform(dense=dense, grouped=grouped)])
+    if not experts_in_mxfp8:
+        from torchtitan_ascend.overrides.common.linear.grouped_linear import (
+            npu_grouped_linear,
+        )
+
+        add_override(config, npu_grouped_linear)
+    return config
+
+
+def deepseek_v4_1_debugmodel_npu_mxfp8(
+    *, tp: int = 1, ep: int = 1, experts_in_mxfp8: bool = True
+) -> Trainer.Config:
+    """Use MXFP8 attention projections and optionally routed experts."""
+    # MXFP8 recipes keep AdamW: the DistMuon combination is not validated.
+    return _deepseek_v4_1_mxfp8(
+        deepseek_v4_1_debugmodel_npu(tp=tp, ep=ep, muon=False),
+        experts_in_mxfp8=experts_in_mxfp8,
+    )
+
+
+def deepseek_v4_1_stripped_npu_mxfp8(
+    *,
+    tp: int = 1,
+    ep: int = 1,
+    seq_len: int = 4096,
+    experts_in_mxfp8: bool = True,
+) -> Trainer.Config:
+    """Use MXFP8 on the three-layer full-width recipe with TorchTitan's C4 test data."""
+    return _deepseek_v4_1_mxfp8(
+        deepseek_v4_1_stripped_npu(tp=tp, ep=ep, seq_len=seq_len, muon=False),
+        experts_in_mxfp8=experts_in_mxfp8,
     )

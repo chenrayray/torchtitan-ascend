@@ -10,15 +10,20 @@
 
 配置模块：`torchtitan_ascend_recipes.models.deepseek_v4_1`。
 
-| CONFIG | 模型 | 数据 |
-|---|---|---|
-| `deepseek_v4_1_debugmodel_npu` | 40 层 debug，`head_dim=64` | 上游自带 tokenizer 和 C4 测试数据 |
-| `deepseek_v4_1_debugmodel_head512_npu` | 40 层 debug，`head_dim=512`，32x128 indexer，`index_topk=512` | 同上 |
-| `deepseek_v4_1_debugmodel_hyper_npu` | 40 层 debug，HyperParallel FSDP2 | 同上 |
+| CONFIG | 模型 | 默认上下文长度 | 默认优化器 | 数据 |
+|---|---|---|---|---|
+| `deepseek_v4_1_debugmodel_npu` | 40 层 debug，`head_dim=64` | 512 | DistMuon + AdamW | 上游自带 tokenizer 和 C4 测试数据 |
+| `deepseek_v4_1_debugmodel_head512_npu` | 40 层 debug，`head_dim=512`，32x128 indexer，`index_topk=512` | 512 | DistMuon + AdamW | 同上 |
+| `deepseek_v4_1_debugmodel_hyper_npu` | 40 层 debug，HyperParallel FSDP2 | 512 | AdamW | 同上 |
+| `deepseek_v4_1_debugmodel_npu_mxfp8` | 40 层 debug，MXFP8 | 512 | AdamW | 同上 |
+| `deepseek_v4_1_stripped_npu` | 3 层完整宽度，4 个路由专家，BF16 | 4096 | DistMuon + AdamW | 同上 |
+| `deepseek_v4_1_stripped_npu_mxfp8` | 同上，MXFP8 | 4096 | AdamW | 同上 |
 
-三个配方默认使用 BF16 混合精度和 eager 执行，并启用 Ascend RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。最大上下文长度为 512，每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
+MXFP8 配方使用纯 AdamW（`muon=False`）；stripped 配方通过 `seq_len` 调整上下文长度。
 
-三个配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 与 `deepseek_v4_1_debugmodel_head512_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 DSv4 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
+默认使用 BF16 混合精度和 eager 执行，并启用 Ascend RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
+
+上述配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 与 `deepseek_v4_1_debugmodel_head512_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 DSv4 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
 
 DeepSeek V4.1 的 Hyper 配方当前支持 TP=EP=1。`deepseek_v4_1_debugmodel_npu` 应用 `npu_changes`，CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。`deepseek_v4_1_debugmodel_head512_npu` 应用 `npu_fused_changes`，在 `npu_changes` 之上叠加 `npu_csa_with_indexer_kl` 与 `npu_quant_lightning_indexer`，依赖 Ascend 侧的 CSA2 与量化 indexer 融合算子（见下文）。
 
@@ -47,7 +52,7 @@ for override_fn in (npu_csa_with_indexer_kl, npu_quant_lightning_indexer):
 
 ## 数据准备
 
-Debug 配方使用上游自带 tokenizer 和 C4 测试数据，无需下载。
+上述配方使用上游自带 tokenizer 和 C4 测试数据，无需下载。
 
 ## 启动
 
@@ -63,9 +68,15 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 使用 HyperParallel FSDP2 时设置 `CONFIG=deepseek_v4_1_debugmodel_hyper_npu`，运行 512 维融合配方时设置为 `deepseek_v4_1_debugmodel_head512_npu`。
 
+## MXFP8
+
+MXFP8 配方要求 Ascend 950 和 [TorchAO-Ascend 接入说明](../features/mxfp8.md)中的依赖。启动时设置 `CONFIG=deepseek_v4_1_debugmodel_npu_mxfp8` 或 `CONFIG=deepseek_v4_1_stripped_npu_mxfp8`，其余步骤沿用上述入口。
+
+每层 `attention.wq_a`、`wq_b`、`wkv`、`wo_b` 和路由专家的 `w13`、`w2` 使用 MXFP8。`experts_in_mxfp8=False` 显式保留 BF16 Ascend grouped GEMM，只量化注意力投影。路由器、共享专家、压缩器、indexer、mHC、LM head 和 embedding 保留原精度。`wo_a` 的计算直接读取权重执行分组 `einsum`，并不调用 Linear.forward，因此保留 BF16；替换它的 Linear 配置不能使该计算量化。
+
 ## 自定义数据
 
-debug 配方函数只接受 `tp` 和 `ep` 参数，数据源固定为 C4 测试数据。自定义数据和其他训练参数需在单独的配方模块中配置。
+配方通过 `tp` 和 `ep` 设置并行度。`deepseek_v4_1_debugmodel_npu` 和 stripped BF16 配方可用 `muon=False` 选择纯 AdamW，stripped 配方还接受 `seq_len`。数据源固定为 C4 测试数据；自定义数据和其他训练参数需在单独的配方模块中配置。
 
 默认 TP=1、EP=1，使用 FSDP2。DistMuon 配方要求 TP=1；`tp>1` 会在配置构造时直接拒绝，因为 Muon 需要完整梯度矩阵。EP 仍可设置。
 
