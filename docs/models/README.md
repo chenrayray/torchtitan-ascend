@@ -15,5 +15,6 @@
 | [DeepSeek V4.1](deepseek_v4_1.md) | 本地 DeepSeek V4.1 实现，复用上游组件 | [deepseek_v4_1.py](../../torchtitan_ascend_recipes/models/deepseek_v4_1.py) | debug/stripped packed 文本配方及 MXFP8 接入 |
 | [Muse_Glimmer](Muse_Glimmer.md)   | 复用 TorchTitan Muse_Glimmer | [muse_glimmer.py](../../torchtitan_ascend_recipes/models/muse_glimmer.py)   | 验证完整训练配置，包括 FSDP2、AllGather CP8、BF16 optimizer states、多模态 mm、Ulysses CP2、Ulysses varlen CP2 |
 | [GPT-OSS](gpt-oss.md) | 本地 GPT-OSS 实现，复用上游组件 | [gpt_oss.py](../../torchtitan_ascend_recipes/models/gpt_oss.py) | debug packed 文本短程运行及 TP/EP 配置 |
+| [FLUX](flux.md) | 复用 TorchTitan FLUX | [flux.py](../../torchtitan_ascend_recipes/models/flux.py) | debug 最小运行与配置派生 |
 
 先完成[基础安装](../../INSTALL.md)，再按模型文档准备专用依赖和数据。配方组织、启动接口及旧模块路径迁移见[配方说明](../../torchtitan_ascend_recipes/README.md)。
