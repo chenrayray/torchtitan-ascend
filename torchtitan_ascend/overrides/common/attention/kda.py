@@ -440,12 +440,13 @@ class AscendInnerKDA(InnerKDA):
 
     @dataclass(kw_only=True, slots=True)
     class Config(InnerKDA.Config):
-        pass
+        fused_conv_silu_grad: bool = False
 
     def __init__(self, config: Config):
         require_device("Ascend950", feature="fla-npu KDA convolution")
         Module.__init__(self)
         self.head_dim = config.head_dim
+        self.fused_conv_silu_grad = config.fused_conv_silu_grad
         self.kernel = config.kernel.build()
 
     def forward(
@@ -492,9 +493,12 @@ class AscendInnerKDA(InnerKDA):
                 "fla-npu KDA convolution does not support cached state "
                 "or context parallelism"
             )
-        return causal_conv1d(qkv_1TC.squeeze(0), conv_weight_C1W, cu_seqlens).unsqueeze(
-            0
-        )
+        return causal_conv1d(
+            qkv_1TC.squeeze(0),
+            conv_weight_C1W,
+            cu_seqlens,
+            fused_silu_grad=self.fused_conv_silu_grad,
+        ).unsqueeze(0)
 
 
 @override(
@@ -502,7 +506,9 @@ class AscendInnerKDA(InnerKDA):
     exact=True,
     description="KDA on Ascend: fla-npu causal convolution + AscendC chunk KDA",
 )
-def npu_kda(cfg: InnerKDA.Config) -> AscendInnerKDA.Config:
+def npu_kda(
+    cfg: InnerKDA.Config, *, fused_conv_silu_grad: bool = False
+) -> AscendInnerKDA.Config:
     """Swap the whole KDA subtree in one override.
 
     ``InnerKDA.Config`` owns ``kernel: KDAKernel.Config``, and torchtitan rejects
@@ -510,6 +516,6 @@ def npu_kda(cfg: InnerKDA.Config) -> AscendInnerKDA.Config:
     (nested overrides are order-dependent). So the nested kernel config is derived
     here rather than by a second ``@override``.
     """
-    new = derive(cfg, AscendInnerKDA.Config)
+    new = derive(cfg, AscendInnerKDA.Config, fused_conv_silu_grad=fused_conv_silu_grad)
     new.kernel = derive(cfg.kernel, AscendKDAKernel.Config)
     return new

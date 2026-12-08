@@ -103,21 +103,22 @@ def _packed_key_offsets(
 def _local_sparse_indices(
     indices_TK: torch.Tensor,
     valid_TK: torch.Tensor,
-    metadata: VarlenAttentionMetadata,
+    cu_q: torch.Tensor,
+    cu_k: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Return document-local key indices, empty rows, and query positions."""
     empty_T = ~valid_TK.any(dim=-1)
     positions_T = torch.arange(
         indices_TK.size(0), device=indices_TK.device, dtype=torch.int32
     )
-    docs_T = _document_ids(metadata.cu_seq_q, positions_T)
-    offsets_T = metadata.cu_seq_k.index_select(0, docs_T)
+    docs_T = _document_ids(cu_q, positions_T)
+    offsets_T = cu_k.index_select(0, docs_T)
     local_TK = (indices_TK - offsets_T[:, None]).masked_fill(~valid_TK, -1)
     # The key segment can be longer than the query segment (a remote prefix is
     # prepended to keys), so queries are right-aligned with the key segment to
     # map each one onto its correct key.
-    query_ends = metadata.cu_seq_q.index_select(0, docs_T + 1)
-    key_ends = metadata.cu_seq_k.index_select(0, docs_T + 1)
+    query_ends = cu_q.index_select(0, docs_T + 1)
+    key_ends = cu_k.index_select(0, docs_T + 1)
     return local_TK, empty_T, key_ends - offsets_T - (query_ends - positions_T)
 
 
@@ -155,7 +156,10 @@ class AscendDSALatentAttention(KimiDSALatentAttention):
 
         valid_TK = torch.ge(topk_indices_TK, 0)
         local_TK, empty_T, query_positions_T = _local_sparse_indices(
-            topk_indices_TK, valid_TK, attention_metadata
+            topk_indices_TK,
+            valid_TK,
+            attention_metadata.cu_seq_q,
+            attention_metadata.cu_seq_k,
         )
         slots_K = torch.arange(
             top_k, device=query_positions_T.device, dtype=torch.int32

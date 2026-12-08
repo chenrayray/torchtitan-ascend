@@ -45,6 +45,16 @@ class AscendMC2RoutedExperts(RoutedExperts):
     w2: GroupedLinear
     activation_fn: torch.nn.Module
 
+    @staticmethod
+    def dispatch_matmul(*, inputs, weights, group, metadata, replay_routed_input):
+        return all2all_grouped_matmul(
+            inputs, weights, group, metadata, replay_routed_input=replay_routed_input
+        )
+
+    @staticmethod
+    def matmul_combine(*, inputs, weights, group, metadata):
+        return grouped_matmul_all2all(inputs, weights, group, metadata)
+
     @dataclass(kw_only=True, slots=True)
     class Config(RoutedExperts.Config):
         # Apply only on layers whose dispatch region is retained by torch_remat.
@@ -153,7 +163,7 @@ class AscendMC2RoutedExperts(RoutedExperts):
             weight_eD2F = weight_e2FD.flatten(1, 2).transpose(-2, -1)
             gate_up_R2F = cast(
                 torch.Tensor,
-                all2all_grouped_matmul(
+                self.dispatch_matmul(
                     inputs=routed_input_ND.bfloat16(),
                     weights=weight_eD2F.bfloat16().contiguous(),
                     group=ep_group,
@@ -176,7 +186,7 @@ class AscendMC2RoutedExperts(RoutedExperts):
         ep_group = spmd_sparse_mesh()["ep"].get_group()
         with maybe_set_sparse_mesh():
             weight_eFD = weight_eDF.transpose(-2, -1)
-            routed_output_ND = grouped_matmul_all2all(
+            routed_output_ND = self.matmul_combine(
                 inputs=hidden_RF,
                 weights=weight_eFD.bfloat16().contiguous(),
                 group=ep_group,

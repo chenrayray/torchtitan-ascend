@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify fused Kimi indexer KL on one Ascend NPU and with two TP ranks."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
@@ -227,3 +228,122 @@ class TestTensorParallelLIGKL(DTensorTestBase):
             assert grad.isfinite().all()
             assert (grad - expected).norm() <= 0.01 * expected.norm()
             assert (grad - expected).abs().max() <= 0.01 * expected.abs().max() + 1e-10
+
+    @with_comms(backend="hccl")
+    def test_tp2_masked_kl_uses_all_teacher_heads(self):
+        from torch.distributed.device_mesh import init_device_mesh
+
+        from torchtitan_ascend import setup
+
+        setup()
+        mesh = init_device_mesh("npu", (self.world_size,), mesh_dim_names=("tp",))
+        _check_replayed_teacher_and_kl(mesh=mesh)
+
+
+def test_replayed_teacher_and_kl_match_fused_kl():
+    _check_replayed_teacher_and_kl()
+
+
+def _check_replayed_teacher_and_kl(*, mesh=None):
+    from torchtitan.distributed.spmd_types import set_current_spmd_mesh
+
+    from torchtitan_ascend.models.kimi_k3_1.dsa import IndexerFeatures
+    from torchtitan_ascend.overrides.kimi_k3_1.indexer_kl_replay import auxiliary_loss
+    from torchtitan_ascend.overrides.kimi_k3_1.lig_kl import npu_lig_kl
+
+    torch.manual_seed(17)
+    tokens, heads, index_heads = 128, 96 if mesh is not None else 4, 8
+    config = _debug_lig_config(heads)
+    module = npu_lig_kl(config).build().to("npu")
+    module.wkv_b.to(torch.bfloat16)
+    with torch.no_grad():
+        module.wkv_b.weight.normal_(std=0.015)
+
+    def leaf(*shape, dtype=torch.bfloat16):
+        return (torch.randn(shape, device="npu") * 0.1).to(dtype).requires_grad_()
+
+    query = leaf(tokens, heads, 192)
+    latent = leaf(tokens, 512)
+    rope = leaf(tokens, 64)
+    features = IndexerFeatures(
+        leaf(tokens, index_heads, 128),
+        leaf(tokens, 128),
+        leaf(tokens, index_heads, dtype=torch.float32),
+    )
+    offsets = torch.tensor([0, 64, tokens], dtype=torch.int32, device="npu")
+    metadata = VarlenAttentionMetadata(offsets, offsets, 64, 64)
+    positions = torch.arange(tokens, device="npu")
+    padding = positions >= 120
+    valid = (
+        (positions[:, None] >= positions)
+        & ((positions[:, None] // 64) == (positions // 64))
+        & ~padding[:, None]
+    )
+    # Lightning Indexer packs selected keys before the -1 padding slots.
+    keys = (positions // 64 * 64)[:, None] + positions[:64]
+    selected = keys.masked_fill((keys > positions[:, None]) | padding[:, None], -1)
+    indices = F.pad(selected, (0, 1024 - 64), value=-1).int()
+    weight = module.wkv_b.weight.view(heads, -1, 512)[:, :128]
+    compact = torch.cat(
+        (torch.einsum("thd,hdl->thl", query[..., :128], weight), query[..., 128:]),
+        dim=-1,
+    )
+    key = torch.cat((latent, rope), dim=-1)
+    logits = (
+        torch.einsum("qhc,kc->qhk", compact.float(), key.float()) * module.softmax_scale
+    )
+    lse = logits.masked_fill(~valid[:, None], -torch.inf).logsumexp(-1)
+    maximum = lse.detach().T[None, :, :, None].expand(1, heads, tokens, 8).contiguous()
+    denominator = torch.tensor(120.0, device="npu")
+    carrier = leaf(tokens, heads)
+    reference = module._apply_aux_loss(
+        compact,
+        key,
+        indices,
+        None,
+        lse,
+        carrier=carrier,
+        denominator=denominator,
+        padding_mask_T=padding,
+        attention_metadata=metadata,
+        indexer_features=features,
+    )
+    reference_loss = module.aux_loss.instance_acc.detach().float().clone()
+    ref_grads = torch.autograd.grad(reference.sum(), features)
+    module.aux_loss.instance_acc.zero_()
+    if mesh is not None:
+        rank = mesh.get_local_rank()
+        # Match the per-rank Q, FA statistics and column-sharded KV projection.
+        query = _npu_leaf(query.chunk(mesh.size(), dim=1)[rank])
+        maximum = maximum.chunk(mesh.size(), dim=1)[rank].contiguous()
+        module.wkv_b.weight = torch.nn.Parameter(
+            module.wkv_b.weight.chunk(mesh.size(), dim=0)[rank].detach().clone()
+        )
+    with set_current_spmd_mesh(mesh) if mesh is not None else nullcontext():
+        out = auxiliary_loss(
+            module,
+            query,
+            latent,
+            rope,
+            indices,
+            maximum,
+            torch.ones_like(maximum),
+            features,
+            metadata,
+            padding,
+            carrier,
+            denominator,
+        )
+    grads = torch.autograd.grad(
+        out.sum(),
+        (*features, query, latent, rope, module.wkv_b.weight),
+        allow_unused=True,
+    )
+    torch.testing.assert_close(
+        module.aux_loss.instance_acc.float(), reference_loss, atol=1e-6, rtol=1e-4
+    )
+    for result, expected in zip(grads[:3], ref_grads, strict=True):
+        if mesh is not None:
+            torch.distributed.all_reduce(result, group=mesh.get_group())
+        torch.testing.assert_close(result, expected, rtol=0.01, atol=1e-6)
+    assert all(g is None for g in grads[3:])

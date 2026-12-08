@@ -119,7 +119,7 @@ def test_mc2_combine_region(
     ).build()
     experts.w13.weight, experts.w2.weight = w13, w2
     monkeypatch.setattr(experts, "_dispatch_w13", dispatch)
-    monkeypatch.setattr(mc2, "grouped_matmul_all2all", return_routed_tokens)
+    monkeypatch.setattr(experts, "matmul_combine", return_routed_tokens)
     monkeypatch.setattr(experts, "activation_fn", lambda x, *, offsets: x.square())
     saved_regions = []
     if not recompute_dispatch:

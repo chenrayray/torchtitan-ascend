@@ -11,6 +11,7 @@ import torch_npu
 class MC2DispatchMetadata(NamedTuple):
     """Counts for the fused kernels, offsets for activation and rows for w13 replay."""
 
+    send_counts: torch.Tensor
     send_counts_cpu: torch.Tensor
     recv_counts_cpu: torch.Tensor
     recv_counts_by_rank: torch.Tensor
@@ -34,6 +35,7 @@ def prepare_mc2_metadata(
     # Both directions of the collective use the same host readback.
     counts_cpu_PE = counts_PE.cpu()
     return MC2DispatchMetadata(
+        num_local_tokens_per_expert_E,
         counts_cpu_PE[ep_rank],
         counts_cpu_PE[:, local_experts].reshape(-1),
         recv_counts_Pe,

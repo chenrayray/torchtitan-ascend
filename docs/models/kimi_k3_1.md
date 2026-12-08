@@ -41,16 +41,24 @@ export ASCEND_REPO=/absolute/path/to/torchtitan-ascend
 export TORCHTITAN_SRC=/absolute/path/to/torchtitan
 ```
 
-### 构建 SFAG 算子
+### 安装 DSA 训练算子
 
-通过执行以下命令以构建 Sparse Flash Attention Grad（SFAG）融合算子以支持 Kimi K3.1 模型所需的尺寸配置。
+执行以下命令构建 Sparse Flash Attention Grad（SFAG）、SparseLightningIndexerGradKLLoss 融合算子，以支持 Kimi K3.1 模型所需的尺寸配置。
 
 ```bash
 git clone --branch v9.2.0 https://gitcode.com/cann/ops-transformer.git
 git -C ops-transformer apply "$ASCEND_REPO/fixes/ops-transformer/sfag-query-heads.patch"
 cd ops-transformer
-bash build.sh --pkg --soc=ascend950 --ops=sparse_flash_attention_grad --vendor_name=kimik31_sfag -j64
-bash build_out/cann-ops-transformer-kimik31_sfag_linux-aarch64.run
+git fetch --depth=1 origin 3394700121e069f9974d82a0f9285507c3076770
+git restore --source=FETCH_HEAD --worktree -- attention/sparse_lightning_indexer_grad_kl_loss/op_kernel/arch35
+bash build.sh --pkg --soc=ascend950 --vendor_name=kimik31_dsa \
+    --ops=sparse_flash_attention_grad,sparse_lightning_indexer_grad_kl_loss -j64
+```
+
+将生成的 `.run` 包安装到每个训练节点的 CANN 环境中：
+
+```bash
+bash build_out/cann-ops-transformer-kimik31_dsa_linux-aarch64.run
 ```
 
 ## 3. 数据集准备
@@ -63,7 +71,7 @@ bash build_out/cann-ops-transformer-kimik31_sfag_linux-aarch64.run
 
 ## 5. 启动训练
 
-在运行训练的 shell 中加载 FLA 和第 2 节安装的 SFAG 算子，并完成其他训练环境变量的配置。
+在运行训练的 shell 中加载 FLA 和第 2 节安装的 DSA 训练算子，并完成其他训练环境变量的配置。
 
 ```bash
 FLA_NPU_OPP=$(python - <<'PY'
@@ -74,9 +82,9 @@ print(Path(find_spec("fla_npu").origin).parent / "opp/vendors/fla_npu_transforme
 PY
 )
 export ASCEND_CUSTOM_OPP_PATH="$FLA_NPU_OPP${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
-SFAG_OPP="$ASCEND_HOME_PATH/opp/vendors/kimik31_sfag_transformer"
-export ASCEND_CUSTOM_OPP_PATH="$SFAG_OPP:$ASCEND_CUSTOM_OPP_PATH"
-export LD_LIBRARY_PATH="$SFAG_OPP/op_api/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+KIMI_DSA_OPP="$ASCEND_HOME_PATH/opp/vendors/kimik31_dsa_transformer"
+export ASCEND_CUSTOM_OPP_PATH="$KIMI_DSA_OPP:$ASCEND_CUSTOM_OPP_PATH"
+export LD_LIBRARY_PATH="$KIMI_DSA_OPP/op_api/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export TORCHINDUCTOR_NPU_BACKEND=triton_experimental
 export TORCHINDUCTOR_COMPILE_THREADS=1
 export TORCHNPU_PRECOMPILE_THREADS=1

@@ -215,7 +215,9 @@ def test_sparse_indices_align_queries_to_the_end_of_each_key_segment():
         torch.tensor([0, 2, 5]), torch.tensor([0, 6, 9]), 3, 6
     )
     indices = torch.tensor([[-1], [5], [6], [7], [8]], dtype=torch.int32)
-    local, empty, positions = _local_sparse_indices(indices, indices >= 0, metadata)
+    local, empty, positions = _local_sparse_indices(
+        indices, indices >= 0, metadata.cu_seq_q, metadata.cu_seq_k
+    )
     assert local.flatten().tolist() == [-1, 5, 0, 1, 2]
     assert empty.tolist() == [True, False, False, False, False]
     assert positions.tolist() == [4, 5, 0, 1, 2]
