@@ -21,14 +21,6 @@ env:
   pr_id: ${{ atomgit.event.pull_request.number || atomgit.event.issue.number }}
   org_name: "Ascend"
 
-permissions:
-  project: read
-  repository: read
-  id-token: write
-  pr: write
-  note: write
-  action: read
-
 stages:
   stage1:
     name: only_doc
@@ -50,7 +42,6 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               fetch-depth: 0
-              allow-unsafe-pr-checkout: true
           - name: Only_doc_commit
             id: filter
             uses: paths-changes-filter
@@ -59,7 +50,7 @@ stages:
               base: ${{ atomgit.event.pull_request.base.ref }}
               repo: ${{ atomgit.repository }}
               number: ${{ env.pr_id }}
-              token: ${{ atomgit.ATOMGIT_TOKEN }}
+              token: ${{ secrets.GIT_TOKEN }}
               list-files: json
               predicate-quantifier: every
               filters: |
@@ -121,7 +112,6 @@ stages:
             uses: checkout
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
-              allow-unsafe-pr-checkout: true
           - name: setup-python311
             run: |
               PYTHON_BIN=$(which python3.11 || which python3)
@@ -185,7 +175,6 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               path: pr-merge
-              allow-unsafe-pr-checkout: true
           - name: Run unit tests
             run: bash "$ATOMGIT_WORKSPACE/pr-merge/ci/run-testlist.sh" cpu
 
@@ -200,7 +189,6 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               path: pr-merge
-              allow-unsafe-pr-checkout: true
           - name: Run unit tests
             run: bash "$ATOMGIT_WORKSPACE/pr-merge/ci/run-testlist.sh" a2-1card
 
@@ -215,7 +203,6 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               path: pr-merge
-              allow-unsafe-pr-checkout: true
           - name: Run unit tests
             run: bash "$ATOMGIT_WORKSPACE/pr-merge/ci/run-testlist.sh" a2-2card
 
@@ -230,7 +217,6 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               path: pr-merge
-              allow-unsafe-pr-checkout: true
           - name: Run unit tests
             run: bash "$ATOMGIT_WORKSPACE/pr-merge/ci/run-testlist.sh" a2-8card
 
