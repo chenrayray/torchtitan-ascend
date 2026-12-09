@@ -157,7 +157,16 @@ def debug_cp2():
     return apply_cp_transform(config, kda_cp_backend="ulysses", mla_cp_backend="ulysses")
 ```
 
-可通过修改 `apply_cp_transform` 的输入参数以选择不同的 KDA 和 MLA 实现。
+KDA 可选 `ulysses`（默认）、`kcp`（AllGather 状态摘要）和 `kcp_p2p`（P2P 状态扫描）。P2P 使用 FSDPTurbo 的 `KdaCPContext`，在 Titan 已建立的 CP 通信组上交换前向状态和反向梯度摘要。两种 KCP 共用连续序列分片、打包文档边界、短卷积和本地 AscendC 算子。MLA 通过 `mla_cp_backend` 独立选择。
+
+选择 `kcp_p2p` 时，在已配置好 K3 训练依赖的 Python 环境中安装 FSDPTurbo。以下命令固定到本配方验证过的提交；`--no-deps` 保留训练环境中配套的 PyTorch 和 Ascend 依赖。
+
+```bash
+python -m pip install --no-deps "fsdp-turbo @ git+https://gitcode.com/Ascend/FSDPTurbo.git@4a0350c4dcb7d6436d488ba1911e618fecc6c2e0"
+python -c "from fsdp_turbo.distributed.context_parallel.kda_hybrid.p2p import KdaCPContext"
+```
+
+将上述配方的 `kda_cp_backend` 设为 `"kcp_p2p"`，即可沿用 Titan 的训练入口运行 P2P KCP。
 
 #### 5.3.3 NPU 融合算子
 

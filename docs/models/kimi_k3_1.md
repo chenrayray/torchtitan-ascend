@@ -183,6 +183,8 @@ def k31_23b_cp2():
     return apply_cp_transform(config, kda_cp_backend="ulysses")
 ```
 
+KDA 的 `kda_cp_backend` 可选 `ulysses`、`kcp`（状态 AllGather）或 `kcp_p2p`（FSDPTurbo P2P 状态扫描）。要运行 P2P，先按 [K3 上下文并行环境说明](kimi_k3.md#532-上下文并行context-parallel) 使用 pip 安装固定提交的 FSDPTurbo，再在上述配方中设置 `kda_cp_backend="kcp_p2p"`。DSA 继续使用本节的 CP 实现。
+
 #### 5.3.2 NPU 融合算子
 
 构建带有 `apply_npu_fusion` 的配方，修改命令配置 `MODULE` 和 `CONFIG` 以指向该配方。

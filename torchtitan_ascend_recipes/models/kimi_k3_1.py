@@ -131,7 +131,9 @@ def apply_mc2_save_activations(config: Trainer.Config) -> None:
 
 
 def apply_cp_transform(
-    config: Trainer.Config, *, kda_cp_backend: Literal["ulysses", "kcp"] = "ulysses"
+    config: Trainer.Config,
+    *,
+    kda_cp_backend: Literal["ulysses", "kcp", "kcp_p2p"] = "ulysses",
 ) -> Trainer.Config:
     """Apply contiguous DSA CP and the selected KDA CP backend in place."""
     from torchtitan.config.transform import (
@@ -141,7 +143,7 @@ def apply_cp_transform(
     from torchtitan.models.common.attention.cp_kda import ContextParallelInnerKDA
     from torchtitan.models.common.attention.kda import InnerKDA, KDA
 
-    from torchtitan_ascend.config.override_utils import add_override, swap_override
+    from torchtitan_ascend.config.override_utils import swap_override
 
     from torchtitan_ascend.models.kimi_k3_1.dsa import (
         KimiDSAAttention,
@@ -156,15 +158,6 @@ def apply_cp_transform(
         npu_cp_sfa,
     )
     from torchtitan_ascend.overrides.kimi_k3_1.lig_kl import npu_lig_kl
-
-    if kda_cp_backend == "ulysses":
-        from torchtitan_ascend.overrides.common.attention.ulysses_cp_kda import (
-            npu_cp_kda,
-        )
-    elif kda_cp_backend == "kcp":
-        from torchtitan_ascend.overrides.common.attention.kcp_cp_kda import npu_cp_kda
-    else:
-        raise ValueError(f"Unknown Ascend KDA CP backend: {kda_cp_backend}")
 
     parallel = config.parallelism
     cp = parallel.context_parallel_degree
@@ -181,6 +174,7 @@ def apply_cp_transform(
                     f"KDA heads ({attention.n_heads}) must be divisible by TP * CP ({partitions})"
                 )
 
+    kimi_k3._add_kda_cp_override(config, kda_cp_backend)
     ContextParallelTransform(
         inner_attention_map={
             KimiDSALatentAttention: AllToAllVDSALatentAttention,
@@ -194,7 +188,6 @@ def apply_cp_transform(
                 layer.attention.indexer, AllGatherDSAIndexer
             )
 
-    add_override(config, npu_cp_kda)
     swap_override(config, remove=npu_lightning_indexer, add=npu_cp_lightning_indexer)
     swap_override(config, remove=npu_sfa, add=npu_cp_sfa)
     swap_override(config, remove=npu_lig_kl, add=npu_cp_lig_kl)

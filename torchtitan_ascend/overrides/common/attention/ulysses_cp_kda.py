@@ -35,7 +35,7 @@ class AscendUlyssesInnerKDA(ContextParallelInnerKDA):
         pass
 
     def __init__(self, config: Config):
-        AscendInnerKDA.__init__(self, config)
+        AscendInnerKDA.__init__(self, derive(config, AscendInnerKDA.Config))
 
     @staticmethod
     def prepare_cp_metadata(attention_metadata, *, permutation):

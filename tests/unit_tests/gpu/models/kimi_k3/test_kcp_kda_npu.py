@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""CP2 KCP versus full-sequence Ascend KDA."""
+"""Multi-rank KCP versus full-sequence Ascend KDA."""
 
 import os
 from datetime import timedelta
@@ -25,8 +25,8 @@ pytestmark = pytest.mark.npu
 
 @pytest.fixture(scope="module")
 def cp_group():
-    if int(os.environ.get("WORLD_SIZE", "1")) != 2:
-        pytest.skip("Launch with torchrun --nproc-per-node=2.")
+    if int(os.environ.get("WORLD_SIZE", "1")) not in {2, 4}:
+        pytest.skip("Launch with torchrun --nproc-per-node=2 or 4.")
     torch.npu.set_device(int(os.environ["LOCAL_RANK"]))
     dist.init_process_group("hccl", timeout=timedelta(seconds=180))
     yield dist.group.WORLD
@@ -58,7 +58,8 @@ def _assert_bf16_close(actual, expected):
         "512-tokens-per-rank",
     ],
 )
-def test_kcp_outputs_and_all_gradients(cp_group, offsets, heads):
+@pytest.mark.parametrize("use_p2p", [False, True], ids=["allgather", "turbo-p2p"])
+def test_kcp_outputs_and_all_gradients(cp_group, offsets, heads, use_p2p):
     """Compare outputs and all ten input/parameter gradients with local KDA."""
     rank, world = cp_group.rank(), cp_group.size()
     tokens = offsets[-1]
@@ -117,7 +118,7 @@ def test_kcp_outputs_and_all_gradients(cp_group, offsets, heads):
     reference = [expected[shard]] + [
         grad[shard] if index < 5 else grad for index, grad in enumerate(expected_grads)
     ]
-    model = kcp.npu_cp_kda(cp_config).build()
+    model = kcp.npu_cp_kda(cp_config, use_p2p=use_p2p).build()
     local_inputs = [
         (value[shard] if index < 5 else value).detach().clone().requires_grad_()
         for index, value in enumerate(full_inputs)

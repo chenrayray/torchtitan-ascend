@@ -27,6 +27,7 @@ from torchtitan_recipes.tests.models.kimi_k3 import (
 )
 
 from torchtitan_ascend.config import override_target
+from torchtitan_ascend.config.override_utils import add_override
 from torchtitan_ascend.models.kimi_k3.flavors import build_model_config
 from torchtitan_ascend.overrides.common.metrics import BatchFlopsMetricsProcessor
 from torchtitan_ascend.overrides.moonep.experts import npu_moonep
@@ -78,21 +79,32 @@ def apply_npu_fusion(config: Trainer.Config) -> None:
     enable_vision_rotary_mul()
 
 
-def apply_cp_transform(
-    config: Trainer.Config,
-    *,
-    kda_cp_backend: Literal["ulysses", "kcp"] = "ulysses",
-    mla_cp_backend: Literal["ulysses", "allgather_kv"] = "ulysses",
-) -> Trainer.Config:
-    """Return a transformed copy using the selected KDA and MLA CP backends."""
-    if kda_cp_backend == "ulysses":
+def _add_kda_cp_override(
+    config: Trainer.Config, backend: Literal["ulysses", "kcp", "kcp_p2p"]
+) -> None:
+    """Select the Ascend KDA state exchange for a Kimi CP recipe."""
+    if backend == "ulysses":
         from torchtitan_ascend.overrides.common.attention.ulysses_cp_kda import (
             npu_cp_kda,
         )
-    elif kda_cp_backend == "kcp":
+    elif backend in {"kcp", "kcp_p2p"}:
         from torchtitan_ascend.overrides.common.attention.kcp_cp_kda import npu_cp_kda
     else:
-        raise ValueError(f"Unknown Ascend KDA CP backend: {kda_cp_backend}")
+        raise ValueError(f"Unknown Ascend KDA CP backend: {backend}")
+    add_override(
+        config,
+        npu_cp_kda,
+        kwargs={"use_p2p": True} if backend == "kcp_p2p" else None,
+    )
+
+
+def apply_cp_transform(
+    config: Trainer.Config,
+    *,
+    kda_cp_backend: Literal["ulysses", "kcp", "kcp_p2p"] = "ulysses",
+    mla_cp_backend: Literal["ulysses", "allgather_kv"] = "ulysses",
+) -> Trainer.Config:
+    """Return a transformed copy using the selected KDA and MLA CP backends."""
     if mla_cp_backend not in {"ulysses", "allgather_kv"}:
         raise ValueError(f"Unknown MLA CP backend: {mla_cp_backend}")
     parallel = config.parallelism
@@ -129,7 +141,7 @@ def apply_cp_transform(
             )
         ],
     )
-    transformed.override.imports.append(override_target(npu_cp_kda))
+    _add_kda_cp_override(transformed, kda_cp_backend)
     return transformed
 
 

@@ -3,7 +3,8 @@
 """KDA context parallelism with fla_npu state-summary operators.
 
 T denotes tokens, H heads, K/V state dimensions (both 128), C channels,
-W convolution width, N local documents and R CP ranks. Model tokens are
+W convolution width, N local documents and R CP ranks. D concatenates the
+emission and transition columns of an affine summary. Model tokens are
 [1, T, H, K/V]. Prepare reads TND and emits NTD [H, T, K/V]; state/summary operators
 take a singleton BNSD batch view without transposing tokens and heads.
 """
@@ -48,7 +49,7 @@ class _KCPRouting(ContextParallelRouting):
     num_next_ranks: int
 
 
-def _boundary_states(summary_NHKD, routing, group, *, forward):
+def _allgather_boundary_states(summary_NHKD, routing, group, *, forward):
     """Gather one boundary summary per rank and fold its document's chain."""
     from fla_npu.ops import ascendc
 
@@ -70,10 +71,47 @@ def _boundary_states(summary_NHKD, routing, group, *, forward):
     return states_NHKV
 
 
+def _p2p_boundary_states(summary_NHKD, routing, group, *, forward):
+    """Scan packed-document boundary summaries on Titan's existing CP group."""
+    from fsdp_turbo.distributed.context_parallel.kda_hybrid.p2p import KdaCPContext
+
+    offsets = routing.cu_seqlens_cpu
+    context = KdaCPContext(group, group.rank(), group.size(), offsets[-1], zigzag=False)
+    num_neighbors = routing.num_previous_ranks if forward else routing.num_next_ranks
+    # A rank can propagate an incoming state through to its outgoing summary
+    # only if both ends belong to the same continuous document. Keep E when
+    # resetting the affine map [E | M], since it is the local contribution.
+    if len(offsets) > 2 or not num_neighbors:
+        emission_NHKV, transition_NHKK = summary_NHKD.chunk(2, dim=-1)
+        summary_NHKD = torch.cat(
+            (emission_NHKV, torch.zeros_like(transition_NHKK)), dim=-1
+        )
+    boundary_NHKV = (
+        context.compute_initial_states(summary_NHKD)
+        if forward
+        else context.compute_terminal_gradients(summary_NHKD)
+    )
+    states_NHKV = boundary_NHKV.new_zeros(len(offsets) - 1, *boundary_NHKV.shape[1:])
+    if num_neighbors:
+        states_NHKV[0 if forward else -1] = boundary_NHKV[0]
+    return states_NHKV
+
+
 class _KCPChunkKDA(torch.autograd.Function):
     @staticmethod
     def forward(
-        ctx, q, k, v, raw_g, raw_beta, A_log, dt_bias, lower_bound, routing, group
+        ctx,
+        q,
+        k,
+        v,
+        raw_g,
+        raw_beta,
+        A_log,
+        dt_bias,
+        lower_bound,
+        routing,
+        group,
+        use_p2p,
     ):
         from fla_npu.ops import ascendc
 
@@ -130,7 +168,10 @@ class _KCPChunkKDA(torch.autograd.Function):
             cu_seqlens=offsets[-2:],
             chunk_size=_CHUNK_SIZE,
         )
-        initial_state = _boundary_states(summary, routing, group, forward=True)
+        ctx.boundary_states = (
+            _p2p_boundary_states if use_p2p else _allgather_boundary_states
+        )
+        initial_state = ctx.boundary_states(summary, routing, group, forward=True)
         h, v_new, _ = ascendc.npu_chunk_fwd_h(
             kg.unsqueeze(0),
             w.unsqueeze(0),
@@ -228,7 +269,7 @@ class _KCPChunkKDA(torch.autograd.Function):
             gk=gk.to(qg.dtype).unsqueeze(0),
             cu_seqlens=offsets[:2],
         )
-        dht = _boundary_states(
+        dht = ctx.boundary_states(
             summary.unsqueeze(0), ctx.routing, ctx.group, forward=False
         )
         dh, _, dv_scan = ascendc.npu_chunk_gated_delta_rule_bwd_dhu(
@@ -287,6 +328,7 @@ class _KCPChunkKDA(torch.autograd.Function):
             None,
             None,
             None,
+            None,
         )
 
 
@@ -301,10 +343,11 @@ class AscendKCPInnerKDA(ContextParallelInnerKDA):
 
     @dataclass(kw_only=True, slots=True)
     class Config(ContextParallelInnerKDA.Config):
-        pass
+        use_p2p: bool = False
 
     def __init__(self, config: Config):
-        AscendInnerKDA.__init__(self, config)
+        AscendInnerKDA.__init__(self, derive(config, AscendInnerKDA.Config))
+        self.use_p2p = config.use_p2p
         if self.head_dim != 128:
             raise ValueError("Ascend KCP requires head_dim == 128.")
         if self.kernel.lower_bound is None or not -5 <= self.kernel.lower_bound < 0:
@@ -430,6 +473,7 @@ class AscendKCPInnerKDA(ContextParallelInnerKDA):
             self.kernel.lower_bound,
             routing,
             group,
+            self.use_p2p,
         )
 
 
@@ -438,7 +482,9 @@ class AscendKCPInnerKDA(ContextParallelInnerKDA):
     exact=True,
     description="KDA CP on Ascend: KCP with fla-npu state-summary operators",
 )
-def npu_cp_kda(cfg: ContextParallelInnerKDA.Config) -> AscendKCPInnerKDA.Config:
-    new = derive(cfg, AscendKCPInnerKDA.Config)
+def npu_cp_kda(
+    cfg: ContextParallelInnerKDA.Config, *, use_p2p: bool = False
+) -> AscendKCPInnerKDA.Config:
+    new = derive(cfg, AscendKCPInnerKDA.Config, use_p2p=use_p2p)
     new.kernel = derive(cfg.kernel, AscendKDAKernel.Config)
     return new
