@@ -6,7 +6,7 @@
 
 `torchtitan_ascend_recipes/models/qwen4.py` 的训练配置包含来自 TorchTitan 0.4.0 的代码片段。来源为 `torchtitan_recipes/tests/models/llama3.py`，提交 `45e33cd413b64cb37a7840cfd3c9765d3c639ae1`。上游片段沿用 Meta Platforms, Inc. and affiliates 的版权声明和 BSD-3-Clause 条款，本仓新增部分采用 Apache-2.0。
 
-`tests/unit_tests/` 与 `tests/integration_tests/` 引入 TorchTitan 的单元测试和集成测试用例。TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。其中 `tests/integration_tests/features.py` 含本仓新增的 NPU 平台门控。
+`tests/torchtitan/unit_tests/` 与 `tests/torchtitan/integration_tests/` 引入 TorchTitan 的单元测试和集成测试用例。TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。其中 `tests/torchtitan/integration_tests/features.py` 含本仓新增的 NPU 平台门控。
 
 `torchtitan_ascend/patches/` 包含对 torch_npu 接口的运行时适配，遵循其 Apache-2.0 许可证。
 

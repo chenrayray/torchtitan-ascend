@@ -69,7 +69,7 @@ bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-2card
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
-The script installs code from its repository, copies adapted tests, and runs the corresponding list. The A2 test runner loads CANN and the other runtime environments automatically, including when invoked through `docker exec`; no manual entrypoint invocation is required.
+The script installs code from its repository, copies adapted tests, and runs the corresponding list together with the repository-specific cases collected from `tests/torchtitan-ascend/` by device layer. The A2 test runner loads CANN and the other runtime environments automatically, including when invoked through `docker exec`; no manual entrypoint invocation is required.
 
 ### Test-Specific Dependencies
 
@@ -124,12 +124,14 @@ The runner returns `0` when all batches finish without errors, `1` when any batc
 
 ### 1. Prepare Test Files and Lists on a Personal Branch
 
-| Target | Test File Location in This Repository | Test List |
-| ------ | ------ | ------ |
-| CPU | Matching path under `tests/unit_tests/cpu/` | `ci/testlists/cpu.txt` |
-| A2 | Same relative path as upstream under `tests/`, such as `tests/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
+| Target | torchtitan adapted cases | torchtitan-ascend cases | Test List |
+| ------ | ------ | ------ | ------ |
+| CPU | `tests/torchtitan/unit_tests/cpu/` | `tests/torchtitan-ascend/unit_tests/cpu/` | `ci/testlists/cpu.txt` |
+| A2 | `tests/torchtitan/unit_tests/gpu/` | `tests/torchtitan-ascend/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
 
-Make changes on a personal branch in the host checkout. Prepare the complete test file when adaptation is required. When reusing an unchanged test from the pinned TorchTitan version, add only its list entry. CPU tests must run without NPU packages installed. Verify that each test file and node ID exists in the pinned upstream version. Same-path adaptations are allowed; do not add repository-specific test cases.
+List entry paths match where CI actually collects the cases: entries under `tests/torchtitan/` use the path after being copied into the upstream checkout (drop the `torchtitan/` prefix); `tests/torchtitan-ascend/` needs no entries, as CI runs every case in that directory matching the target device layer.
+
+Make changes on a personal branch in the host checkout. Prepare the complete test file when adaptation is required. When reusing an unchanged test from the pinned TorchTitan version, add only its list entry. CPU tests must run without NPU packages installed. Verify that each test file and node ID exists in the pinned upstream version. Repository-specific test cases go under `tests/torchtitan-ascend/`, which CI runs by default without any list entry.
 
 Add the node ID to the corresponding TXT file's test-file group. Add a group comment for a new test file. Write one node ID per line, for example:
 
@@ -139,7 +141,7 @@ tests/unit_tests/cpu/config/test_configurable.py::TestConfigurable::test_valid_c
 
 This entry already exists and only demonstrates the format. Check for duplicates before adding an entry. Do not include `pytest`, command-line arguments, quotes, or inline comments in the list. New dependencies also require installation configuration changes.
 
-Assign each new NPU test to `a2-1card.txt`, `a2-2card.txt`, or `a2-8card.txt` according to its actual device requirement (`world_size` for distributed tests). Register each entry in exactly one group to avoid duplicates.
+Assign adapted torchtitan NPU tests to `a2-1card.txt`, `a2-2card.txt`, or `a2-8card.txt` according to their actual device requirement (`world_size` for distributed tests); register each entry in exactly one group to avoid duplicates. Repository-specific NPU cases need no registration and are collected by default for A2 targets.
 
 ### 2. Prepare the Target Test Image
 

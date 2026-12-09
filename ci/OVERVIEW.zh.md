@@ -69,7 +69,7 @@ bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-2card
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
-脚本安装所在仓库的代码、复制适配用例，并执行对应清单。A2 用例脚本自动加载 CANN 等运行环境，通过 `docker exec` 执行时也无需手动执行入口脚本。
+脚本安装所在仓库的代码、复制适配用例，并执行对应清单与 `tests/torchtitan-ascend/` 下按目标设备层收集的本仓新增用例。A2 用例脚本自动加载 CANN 等运行环境，通过 `docker exec` 执行时也无需手动执行入口脚本。
 
 ### 单测专用依赖
 
@@ -124,12 +124,14 @@ BATCH=100 bash ci/run-testlist.sh cpu --collect-only
 
 ### 1. 在个人分支准备测试文件和清单
 
-| 目标 | 本仓测试文件位置 | 登记清单 |
-| ------ | ------ | ------ |
-| CPU | `tests/unit_tests/cpu/` 下的对应路径 | `ci/testlists/cpu.txt` |
-| A2 | `tests/` 下与上游相同的相对路径，例如 `tests/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
+| 目标 | torchtitan适配用例 | torchtitan-ascend新增用例 | 登记清单 |
+| ------ | ------ | ------ | ------ |
+| CPU | `tests/torchtitan/unit_tests/cpu/` | `tests/torchtitan-ascend/unit_tests/cpu/` | `ci/testlists/cpu.txt` |
+| A2 | `tests/torchtitan/unit_tests/gpu/` | `tests/torchtitan-ascend/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
 
-在宿主机的本仓个人分支中修改。需要适配时，准备完整测试文件；直接复用固定版本 TorchTitan 已有且无需修改的测试时，只登记清单。CPU 用例应能在未安装 NPU 包的环境中运行。登记前确认测试文件和 node ID 存在于固定版本的上游仓库；可提交必要的同路径适配，不新增本仓自定义用例。
+清单条目的路径与 CI 实际收集位置一致：`tests/torchtitan/` 的条目写覆盖到上游检出后的路径（去掉 `torchtitan/` 前缀）；`tests/torchtitan-ascend/` 目录无需登记，CI 默认执行该目录下与目标匹配的全部用例。
+
+在宿主机的本仓个人分支中修改。需要适配时，准备完整测试文件；直接复用固定版本 TorchTitan 已有且无需修改的测试时，只登记清单。CPU 用例应能在未安装 NPU 包的环境中运行。登记前确认测试文件和 node ID 存在于固定版本的上游仓库；可提交必要的同路径适配，新增本仓自定义用例放 `tests/torchtitan-ascend/`（CI 默认执行该目录，无需登记清单）。
 
 将对应 node ID 加入 TXT 的测试文件分组，新文件则增加分组注释。每行只写一个 node ID，例如：
 
@@ -139,7 +141,7 @@ tests/unit_tests/cpu/config/test_configurable.py::TestConfigurable::test_valid_c
 
 以上条目已存在，仅用于展示格式。登记前检查重复；清单中不写 `pytest`、命令参数、引号或行尾注释。新增依赖时，同时更新安装配置。
 
-新增 NPU 用例须按实际所需卡数（分布式用例以 `world_size` 为准），登记到 `a2-1card.txt`、`a2-2card.txt` 或 `a2-8card.txt`。每条用例只登记到一个分组，避免重复。
+适配的 torchtitan NPU 用例须按实际所需卡数（分布式用例以 `world_size` 为准），登记到 `a2-1card.txt`、`a2-2card.txt` 或 `a2-8card.txt`；每条用例只登记到一个分组，避免重复。本仓新增 NPU 用例无需登记，CI 按 A2 目标默认收集。
 
 ### 2. 准备对应测试镜像
 

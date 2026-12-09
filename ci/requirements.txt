@@ -2,5 +2,6 @@
 pytest==8.3.5
 expecttest>=0.2.0
 pytest-cov
-transformers
+# Qwen4 HF reference configs and tests need 5.26 (docs/models/qwen4.md).
+transformers==5.26.0
 triton==3.6.0

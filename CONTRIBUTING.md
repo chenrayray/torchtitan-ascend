@@ -71,7 +71,7 @@ Python 检查工具由 pre-commit 在隔离环境中安装；ufmt 统一格式�
 
 ### 现有测试入口
 
-按改动影响选择用例；下表仅列常用测试示例及其覆盖范围，不是完整测试清单，也不能代替验收计划。其他用例按对应模型文档选择，例如 [Kimi K3 测试源码](tests/integration_tests/test_kimi_k3.py)；运行条件见 [Kimi K3 模型文档](docs/models/kimi_k3.md)。
+按改动影响选择用例；下表仅列常用测试示例及其覆盖范围，不是完整测试清单，也不能代替验收计划。其他用例按对应模型文档选择，例如 [Kimi K3 测试源码](tests/torchtitan-ascend/integration_tests/test_kimi_k3.py)；运行条件见 [Kimi K3 模型文档](docs/models/kimi_k3.md)。
 
 完成对应依赖准备后，在同一 Python 环境和 shell 中安装本仓测试依赖，再设置实际使用的 TorchTitan 源码路径；`ASCEND_REPO` 沿用第 2 节的设置：
 
@@ -82,17 +82,17 @@ export TORCHTITAN_SRC=/absolute/path/to/torchtitan
 
 | 入口 | 前提与覆盖范围 |
 |---|---|
-| [test_training.py](tests/test_training.py) | 单卡真实进程组；Qwen3 debug、Qwen3.5 debug/0.8B 的规定步数、有限 loss/梯度和选定参数更新 |
-| [test_gdn.py](tests/test_gdn.py) | Ascend 950 与 fla-npu；特定 BF16 形状下普通/打包短卷积的输出、输入梯度和权重梯度对照 |
+| [test_training.py](tests/torchtitan-ascend/integration_tests/test_training.py) | 单卡真实进程组；Qwen3 debug、Qwen3.5 debug/0.8B 的规定步数、有限 loss/梯度和选定参数更新 |
+| [test_gdn.py](tests/torchtitan-ascend/unit_tests/gpu/models/common/test_gdn.py) | Ascend 950 与 fla-npu；特定 BF16 形状下普通/打包短卷积的输出、输入梯度和权重梯度对照 |
 
-`tests/conftest.py` 会导入 torch_npu、fla_npu 并执行 setup；不要将全目录测试视为普通 CPU 环境可运行的检查。下列单文件命令使用 `--noconftest`，仍需对应测试自身的依赖。新增上游移植用例位于 `tests/unit_tests/`，分布式配方位于 `tests/integration_tests/`，按具体用例选择设备、依赖和启动方式。
+`tests/conftest.py` 会导入 torch_npu、fla_npu 并执行 setup；不要将全目录测试视为普通 CPU 环境可运行的检查。下列单文件命令使用 `--noconftest`，仍需对应测试自身的依赖。`tests/` 下按来源分两个树：与上游同名的移植用例位于 `tests/torchtitan/`（镜像上游 `tests/` 相对路径），本仓独有用例位于 `tests/torchtitan-ascend/`（`unit_tests/`、`integration_tests/`、`assets/`），按具体用例选择设备、依赖和启动方式。
 
 训练从固定 TorchTitan 源码目录运行，以读取测试资产。测试自行创建单进程进程组，无需再套分布式启动器。只检查 Qwen3 debug 的示例：
 
 ```bash
 cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 \
-    python -m pytest --noconftest "$ASCEND_REPO/tests/test_training.py" \
+    python -m pytest --noconftest "$ASCEND_REPO/tests/torchtitan-ascend/integration_tests/test_training.py" \
     -k qwen3_debugmodel_npu -q -rs
 ```
 
@@ -101,10 +101,10 @@ Qwen3.5 训练和卷积对照要求 Ascend 950、fla-npu 及算子路径；0.8B 
 ```bash
 cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 \
-    python -m pytest --noconftest "$ASCEND_REPO/tests/test_training.py" \
+    python -m pytest --noconftest "$ASCEND_REPO/tests/torchtitan-ascend/integration_tests/test_training.py" \
     -k qwen35 -q -rs
 ASCEND_RT_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 \
-    python -m pytest --noconftest "$ASCEND_REPO/tests/test_gdn.py" -q -rs
+    python -m pytest --noconftest "$ASCEND_REPO/tests/torchtitan-ascend/unit_tests/gpu/models/common/test_gdn.py" -q -rs
 ```
 
 设备编号仅作示例，实际设备须满足实现要求。`-k` 未选中的用例不计为已执行；结果状态按[结果与评审规则](docs/maintenance.md#结果与评审)记录。上述测试不证明完整 GDN、长期收敛、多卡或恢复能力。
