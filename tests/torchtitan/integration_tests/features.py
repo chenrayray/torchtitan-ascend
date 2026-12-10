@@ -11,6 +11,7 @@ training process, so it must stay importable from this module.
 """
 
 from torchtitan_ascend import setup
+from torchtitan_ascend.device import get_device_name
 
 # Install runtime patches before importing TorchTitan and its optional backends.
 setup()
@@ -800,11 +801,15 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
 
     Each entry names one configuration per run.
     """
+    # SDC replay compares a uint64 RNG-state fingerprint; aclnn on Ascend 910B
+    # (A2) has no uint64 support, while Ascend 950 (A5) does.
+    sdc_replay_disabled = not get_device_name().startswith("Ascend950")
     return [
         IntegrationTestDefinition(
             configs=[llama3_debugmodel_sdc_replay_cuda_graph],
             test_descr="SDC replay with CUDA graphs",
             test_name="sdc_replay_cuda_graph",
+            disabled=sdc_replay_disabled,
             ngpu=1,
             skip_rocm_test=True,
         ),
@@ -906,6 +911,7 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             configs=[muse_glimmer_debugmodel_fsdp2_pp2_optimizer_cuda_graph],
             test_descr="FSDP+PP forward-backward and optimizer CUDA graphs",
             test_name="fsdp_pp_optimizer_cuda_graph",
+            disabled=True,  # NPU: HCCL does not support split_group
             ngpu=4,
             use_real_pg=True,
             skip_rocm_test=True,

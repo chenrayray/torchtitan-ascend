@@ -209,6 +209,7 @@ def build_b200_tests_list() -> list[IntegrationTestDefinition]:
             ],
             test_descr="Eager BF16, MXFP8, and VMM Dist-MoE with FSDP and EP",
             test_name="dist_moe_eager_fsdp_ep_cudagraph",
+            disabled=True,  # NPU: dist_moe requires an SM100+ CUDA device
             ngpu=2,
             use_real_pg=True,
         ),
@@ -216,6 +217,7 @@ def build_b200_tests_list() -> list[IntegrationTestDefinition]:
             configs=[deepseek_v3_debugmodel_dist_moe_mxfp8_fsdp2_ep2_pp2],
             test_descr="Eager MXFP8 Dist-MoE PP with BF16 reduction",
             test_name="dist_moe_eager_fsdp_ep_pp_cudagraph",
+            disabled=True,  # NPU: dist_moe requires an SM100+ CUDA device
             ngpu=4,
             use_real_pg=True,
         ),
