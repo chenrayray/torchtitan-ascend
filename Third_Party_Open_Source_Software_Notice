@@ -21,3 +21,5 @@
 融合 KDA 后端依赖 flash-linear-attention-npu（https://github.com/flashserve/flash-linear-attention-npu）。该组件的许可证以其仓库 LICENSE、LICENSES 和 NOTICE 为准；本仓不包含其 AscendC 算子源码或二进制。
 
 `torchtitan_ascend/models/common/linear_attention.py` 提取自上述 GDN、KDA 卷积适配，沿用 Tianjin University 的 BSD-3-Clause 许可证。
+
+`torchtitan_ascend/models/qwen3_8_flash_next/sparse_v.py` 中的兼容实现含 Attention Gym 的参考实现片段。源文件为 [attn_gym/sparse/gather_attn/impl/reference.py](https://github.com/meta-pytorch/attention-gym/blob/196697810a86deafe4a8f9d84bf60af62975306f/attn_gym/sparse/gather_attn/impl/reference.py)。Attention Gym 的版权归 Driss Guessous（Copyright (c) 2023, Driss Guessous），采用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。
