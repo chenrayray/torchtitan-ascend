@@ -24,11 +24,12 @@ from torchtitan.components.optim import (
     Optim,
     OptimizersContainer,
 )
-from torchtitan.config import OverrideConfig, TrainingConfig
+from torchtitan.config import derive, OverrideConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 
+from torchtitan_ascend.models.qwen4.checkpoint import digest
 from torchtitan_ascend.models.qwen4.data import Qwen4AssistantTokens, Qwen4Tokenizer
 from torchtitan_ascend.models.qwen4.model import (
     Qwen4ActivationRematConfig,
@@ -179,3 +180,60 @@ def qwen4_fp8_source_lora_sft_one_npu() -> Trainer.Config:
 def qwen4_debug_lora_sft() -> Trainer.Config:
     """Exercise the same text and checkpoint interfaces on a small fixture."""
     return _training_recipe(debug_fixture=True)
+
+
+def _quantized_sft_recipe(mode, default_steps) -> Trainer.Config:
+    from torchtitan_ascend.overrides.qwen4.quantized_sft import AscendQwen4QuantizedSFT
+
+    data = Path(os.environ["QWEN4_SFT_TOKEN_DATA"])
+    expected = "8fa34d6c65993285eb59d5164cea64b2efdbcc5ca91a2b1cd4dd303f14ea72f4"
+    if digest(data) != expected:
+        raise ValueError("Quantized Qwen4 SFT expects the pinned SemEval training file")
+    steps = int(os.environ.get("QWEN4_SFT_STOP_STEP", str(default_steps)))
+    if not 1 <= steps <= default_steps:
+        raise ValueError(f"QWEN4_SFT_STOP_STEP must be in [1, {default_steps}]")
+    config = _training_recipe(debug_fixture=False, context_length=160)
+    config.model = derive(
+        config.model,
+        AscendQwen4QuantizedSFT.Config,
+        mode=mode,
+        vq4_experts_path=os.environ["QWEN4_VQ4_EXPERTS"] if mode == "vq4" else "",
+    )
+    config.training.steps = steps
+    config.training.dtype = "float32"
+    config.activation_remat = Qwen4ActivationRematConfig()
+    config.optim.max_norm = float("inf")
+    optimizer = {
+        "foreach": False,
+        "fused": False,
+        "weight_decay": 0.01,
+    }
+    if mode == "vq4":
+        patterns = [
+            (r".*\.mlp\.experts\.(gate_up_proj|down_proj)", 2e-4),
+            (r"^(?!.*\.mlp\.experts\.).+$", 3e-6),
+        ]
+    else:
+        patterns = [(r".*", 3e-6)]
+    config.optim.optimizer = OptimizersContainer.Config(
+        optimizers=[
+            AdamW.Config(pattern=pattern, lr=lr, **optimizer)
+            for pattern, lr in patterns
+        ]
+    )
+    config.optim.lr_scheduler = LRSchedulersContainer.Config(
+        warmup_steps=8, total_steps=default_steps, decay_ratio=0.0, min_lr_factor=1.0
+    )
+    config.checkpointer.interval = 8
+    config.checkpointer.keep_latest_k = 2
+    return config
+
+
+def qwen4_35b_a3b_mxfp4_semeval_sft() -> Trainer.Config:
+    """Train all parameters with native MXFP4 expert forwards for 99 updates."""
+    return _quantized_sft_recipe("mxfp4", 99)
+
+
+def qwen4_35b_a3b_vq4_semeval_sft() -> Trainer.Config:
+    """Train all parameters against the fixed VQ4 expert grid for 64 updates."""
+    return _quantized_sft_recipe("vq4", 64)

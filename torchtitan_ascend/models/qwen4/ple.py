@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-"""Frozen vocabulary sharding for the Qwen4 PLE n-gram lookup."""
+"""Vocabulary sharding for the Qwen4 PLE n-gram lookup."""
 
 import torch
 from torch import nn
@@ -9,13 +9,27 @@ from torch.distributed.tensor import DTensor, Shard
 from torch.nn import functional as F
 
 
-class Qwen4FrozenVocabEmbedding(nn.Module):
-    def __init__(self, table: nn.Embedding, mesh):
+class _LookupReduceScatter(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, values, group, mesh_size):
+        ctx.group = group
+        ctx.mesh_size = mesh_size
+        output = values.new_empty((values.size(0) // mesh_size, values.size(1)))
+        reduce_scatter_tensor(output, values.contiguous(), group=group)
+        return output
+
+    @staticmethod
+    def backward(ctx, grad):
+        values_grad = grad.new_empty((grad.size(0) * ctx.mesh_size, grad.size(1)))
+        all_gather_into_tensor(values_grad, grad.contiguous(), group=ctx.group)
+        return values_grad, None, None
+
+
+class Qwen4VocabEmbedding(nn.Module):
+    def __init__(self, table: nn.Embedding, mesh, *, trainable: bool = False):
         super().__init__()
-        if table.weight.requires_grad or table.padding_idx is not None:
-            raise ValueError(
-                "The Qwen4 PLE vocabulary table must be frozen and unpadded"
-            )
+        if table.weight.requires_grad != trainable or table.padding_idx is not None:
+            raise ValueError("The PLE table must match the recipe and be unpadded")
         rows, width = table.weight.shape
         self.mesh_size = mesh.size()
         if rows % self.mesh_size:
@@ -35,7 +49,7 @@ class Qwen4FrozenVocabEmbedding(nn.Module):
                 shape=torch.Size((rows, width)),
                 stride=table.weight.stride(),
             ),
-            requires_grad=False,
+            requires_grad=trainable,
         )
 
     def forward(self, token_ids):
@@ -49,6 +63,13 @@ class Qwen4FrozenVocabEmbedding(nn.Module):
         local_ids.masked_fill_(~owned, 0)
         values = F.embedding(local_ids, self.weight.to_local())
         values.masked_fill_(~owned.unsqueeze(-1), 0)
-        output = values.new_empty((flat.numel(), values.shape[-1]))
-        reduce_scatter_tensor(output, values, group=self.group)
+        if self.weight.requires_grad:
+            # The optimizer owns the FP32 local shard. Only lookup output
+            # and its return gradient traverse the collective in BF16.
+            output = _LookupReduceScatter.apply(
+                values.to(torch.bfloat16), self.group, self.mesh_size
+            )
+        else:
+            output = values.new_empty((flat.numel(), values.shape[-1]))
+            reduce_scatter_tensor(output, values, group=self.group)
         return output.view(*token_ids.shape, values.shape[-1])

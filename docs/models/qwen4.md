@@ -132,10 +132,42 @@ python -m torchtitan_ascend.models.qwen4.evaluate_semeval \
 
 评测使用相同提示 token、贪心解码、最多 8 个生成 token 和相同的二值答案提取。开发集使用相同入口，将 `--data` 换成 `logic-dev.jsonl`，并为各个候选使用独立的输出文件。
 
+## MXFP4 与 VQ4 全参 SFT（实验性）
+
+两个实验配方使用 TorchTitan Trainer、Grain 数据加载、八卡 FSDP2 和 DCP 检查点。沿用上节固定的 FP8 源版本及 SemEval token 文件。每卡每步一条，移位后上下文固定为 160。MXFP4 消费 792 条、99 步，VQ4 消费前 512 条、64 步。
+
+| 配方 | 专家训练计算 | 学习率 |
+| --- | --- | --- |
+| MXFP4 | 正向为原生 MXFP8 激活与 MXFP4 权重，反向为 BF16 | 全部 `3e-6` |
+| VQ4 | 固定码本、G32 和 3-bit 尺度差约束 W2，按同一侧车约束 W4/W8，专家前反向为 BF16 | 非专家 `3e-6`，W2 `2e-4`，W4/W8 `2e-5` |
+
+两条配方均预热 8 步。主权重、AdamW 状态和梯度归约使用 FP32。PLE 按词表维分片，查表输出及其梯度在卡间用 BF16 通信。此实现的 PLE 分片放在 NPU，需在 8 张 Ascend 950DT 上复核峰值显存和训练数值。
+
+MXFP4 使用上节准备的 `QWEN4_BF16_WEIGHTS`。VQ4 从[同格式 PTQ 底座](https://huggingface.co/ai-v5/Qwen4-35B-A3B-Ascend-2bit-VQ4-PTQ)准备初始权重。先在下载目录执行 `sha256sum -c SHA256SUMS`，然后解码侧车以加载检查点。训练时从原始侧车读取量化约束。
+
+```bash
+export HF_HUB_OFFLINE=1 TORCH_DEVICE_BACKEND_AUTOLOAD=1
+export QWEN4_VQ4_EXPERTS="$VQ4_PTQ/experts"
+python -m torchtitan_ascend.models.qwen4.prepare_vq4 \
+  --source "$VQ4_PTQ" --output "$VQ4_BF16"
+
+for mode in mxfp4 vq4; do
+  weights="$QWEN4_BF16_WEIGHTS"
+  if [ "$mode" = vq4 ]; then weights="$VQ4_BF16"; fi
+  QWEN4_BF16_WEIGHTS="$weights" python -m torch.distributed.run --nproc_per_node=8 \
+    --rdzv_backend=c10d --rdzv_endpoint=127.0.0.1:0 \
+    -m torchtitan_ascend.train --module torchtitan_ascend_recipes.models.qwen4 \
+    --config "qwen4_35b_a3b_${mode}_semeval_sft" --output-dir "$QWEN4_RUN_DIR/$mode"
+done
+```
+
+可设置 `QWEN4_SFT_STOP_STEP=2` 做短程验证，再使用同一输出目录和默认步数续训。DCP 保存 FP32 主权重和优化器状态。原始独立真机实验的打包权重和评分见 [MXFP4-SFT](https://huggingface.co/ai-v5/Qwen4-35B-A3B-Ascend-MXFP4-SFT) 和 [VQ4-SFT](https://huggingface.co/ai-v5/Qwen4-35B-A3B-Ascend-2bit-VQ4-SFT)，本配方待八卡复跑。
+
 ## 验证入口
 
 ```bash
 python -m pytest --noconftest tests/unit_tests/cpu/models/test_qwen4_lora.py
+python -m pytest --noconftest tests/unit_tests/cpu/models/test_qwen4_quantized_sft.py
 QWEN4_BF16_WEIGHTS="$QWEN4_BF16_WEIGHTS" \
 QWEN4_REFERENCE_WEIGHTS="$QWEN4_REFERENCE_WEIGHTS" \
   python -m pytest --noconftest -s tests/integration_tests/test_qwen4_reference.py

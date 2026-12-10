@@ -30,7 +30,7 @@ from .checkpoint import (
     read_index,
     target_weights,
 )
-from .ple import Qwen4FrozenVocabEmbedding
+from .ple import Qwen4VocabEmbedding
 
 
 @dataclass(kw_only=True, slots=True)
@@ -157,8 +157,6 @@ class Qwen4TextModel(BaseModel):
         hf = Qwen4MoeConfig.from_pretrained(weights, local_files_only=True).text_config
         if hf.tie_word_embeddings:
             raise ValueError("The Qwen4 text recipe requires untied embeddings")
-        if config.rank <= 0 or not 0 < config.alpha < float("inf"):
-            raise ValueError("LoRA rank and alpha must be positive")
         hf._attn_implementation = "eager"
         hf._experts_implementation = "eager"
         hf.use_cache = False
@@ -166,16 +164,22 @@ class Qwen4TextModel(BaseModel):
         self._ple_vocab_shard = config.ple_vocab_shard
         self._trim_right_padding = config.trim_right_padding
         self.model = nn.Module()
-        self.model.language_model = Qwen4MoeTextModel(hf).to(dtype=torch.bfloat16)
+        self.model.language_model = Qwen4MoeTextModel(hf).to(dtype=self.parameter_dtype)
         self.lm_head = nn.Linear(
-            hf.hidden_size, hf.vocab_size, bias=False, dtype=torch.bfloat16
+            hf.hidden_size, hf.vocab_size, bias=False, dtype=self.parameter_dtype
         )
+        self._configure_trainable_parameters(config, weights, hf.layer_types)
+
+    parameter_dtype = torch.bfloat16
+    sharded_compute_dtype = None
+
+    def _configure_trainable_parameters(self, config, weights, layer_types):
+        if config.rank <= 0 or not 0 < config.alpha < float("inf"):
+            raise ValueError("LoRA rank and alpha must be positive")
         model = cast(nn.Module, self)
         model.requires_grad_(False)
         index = read_index(weights)
-        targets = target_weights(
-            {"text_config": {"layer_types": hf.layer_types}}, index
-        )
+        targets = target_weights({"text_config": {"layer_types": layer_types}}, index)
         for key in targets:
             parent_name, name = key.removesuffix(".weight").rsplit(".", 1)
             parent = model.get_submodule(parent_name)
@@ -183,7 +187,7 @@ class Qwen4TextModel(BaseModel):
             setattr(
                 parent, name, Qwen4LoRAProjection(linear, config.rank, config.alpha)
             )
-        self._expected_lora = frozenset(
+        self._expected_trainable = frozenset(
             f"{key.removesuffix('.weight')}.lora_{side}.weight"
             for key in targets
             for side in ("a", "b")
@@ -229,10 +233,8 @@ class Qwen4TextModel(BaseModel):
         actual = {
             name for name, value in model.named_parameters() if value.requires_grad
         }
-        if actual != self._expected_lora:
-            raise RuntimeError(
-                "Qwen4 trainable parameters do not match the attention allowlist"
-            )
+        if actual != self._expected_trainable:
+            raise RuntimeError("Qwen4 trainable parameters do not match the recipe")
 
     def preprocess_inputs(self, input_dict, **kwargs):
         # The recipe provides one right-padded sequence per microbatch.
@@ -294,7 +296,9 @@ class Qwen4TextModel(BaseModel):
         kwargs = {
             "mesh": mesh,
             "mp_policy": MixedPrecisionPolicy(
-                param_dtype=None, reduce_dtype=torch.float32, cast_forward_inputs=False
+                param_dtype=self.sharded_compute_dtype,
+                reduce_dtype=torch.float32,
+                cast_forward_inputs=False,
             ),
             "reshard_after_forward": reshard,
         }
@@ -305,18 +309,22 @@ class Qwen4TextModel(BaseModel):
                 if layer.ple is None:
                     continue
                 ngram = layer.ple.ple_embedding
-                ngram.ngram_embedding = Qwen4FrozenVocabEmbedding(
-                    ngram.ngram_embedding, mesh
-                )
+                ngram.ngram_embedding = self._shard_vocab(ngram.ngram_embedding, mesh)
                 ignored.add(ngram.ngram_embedding.weight)
             kwargs["ignored_params"] = ignored
         fully_shard(model.embed_tokens, **kwargs)
         for layer in model.layers:
-            for module in layer.modules():
-                if isinstance(module, Qwen4LoRAProjection):
-                    fully_shard(module.lora_a, **kwargs)
-                    fully_shard(module.lora_b, **kwargs)
+            self._shard_layer_components(layer, kwargs)
             fully_shard(layer, **kwargs)
         fully_shard(self.lm_head, **kwargs)
         fully_shard(self, **kwargs)
         disable_fsdp_gradient_division(self)
+
+    def _shard_vocab(self, embedding, mesh):
+        return Qwen4VocabEmbedding(embedding, mesh)
+
+    def _shard_layer_components(self, layer, kwargs) -> None:
+        for module in layer.modules():
+            if isinstance(module, Qwen4LoRAProjection):
+                fully_shard(module.lora_a, **kwargs)
+                fully_shard(module.lora_b, **kwargs)
