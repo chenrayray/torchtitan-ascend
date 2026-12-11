@@ -54,6 +54,7 @@
 | `inductor/` | [sort_layout.py](inductor/sort_layout.py) | 为当前固定的 torch_npu 版本约束稳定排序 fallback 的输入布局，避免错误读取 BlockMask 反向索引。 |
 | `inductor/` | [flex_attention_determinism.py](inductor/flex_attention_determinism.py) | 启用严格确定性时，Flex 从首次调用尝试动态形状编译，并使用固定的缓存版本标记隔离修复前的图。 |
 | 根目录 | [storage.py](storage.py) | 使用 NPUStorageImpl 构造外部 storage，包括 remat 的空数据占位对象；依赖安装阶段的 storage 补丁。 |
+| 根目录 | [muse_grid_sample.py](muse_grid_sample.py) | NPU `F.grid_sample` 前向正确，活图反向会把位置表梯度放大至约 512 致非有限。补丁 wrap `_get_pos_emb`，前向仍走 aclnn，反向改为四邻格 `scatter_add`（NPU 基础算子）；对 grid 梯度置 0。非 bilinear 保留原实现。 |
 | `distributed/` | [dist_muon_scratch.py](distributed/dist_muon_scratch.py) | TorchTitan v0.4.0 的 DistMuon 在 Newton–Schulz 迭代中及时释放中间张量，在 `step()` 成功后释放设备端暂存，保留 CPU 缓冲区。依赖基线包含 [TorchTitan #5677](https://github.com/pytorch/torchtitan/pull/5677) 后移除。 |
 | `distributed/` | [fsdp_unit_gradient_sum.py](distributed/fsdp_unit_gradient_sum.py) | `torch==2.15.0+cpu` 基线随 `setup()` 加载。FSDP2 显式单位梯度除数的 FP32/BF16 路径直接选择 SUM，其他路径沿用上游。临时绕过 HCCL 在 `PREMUL_SUM(1)` 下对输入执行的乘一操作。HCCL 修复进入依赖基线并通过回归后移除。 |
 | `distributed/` | [causal_conv1d_spmd.py](distributed/causal_conv1d_spmd.py) | 延迟注册本地因果卷积的 SPMD 类型规则。 |
