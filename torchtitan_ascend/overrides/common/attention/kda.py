@@ -10,7 +10,7 @@ The FLA interface uses TND for packed inputs and head-major saved caches.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 
 import spmd_types as spmd
@@ -437,15 +437,31 @@ class AscendInnerKDA(InnerKDA):
 
     head_dim: int
     kernel: torch.nn.Module
+    kda_core = InnerKDA.kda_core
 
     @dataclass(kw_only=True, slots=True)
     class Config(InnerKDA.Config):
+        concat_qkv: bool = True
         fused_conv_silu_grad: bool = False
+
+        def build_attention_metadata(self, positions, **kwargs):
+            metadata = InnerKDA.Config.build_attention_metadata(
+                self, positions, **kwargs
+            )
+            varlen = metadata.varlen
+            assert varlen is not None
+            # Copy rank-local boundaries once. The model annotates the host offsets.
+            with spmd.no_typecheck():
+                offsets = varlen.cu_seq_q.cpu()
+            return replace(
+                metadata, varlen=varlen._replace(cu_seq_q=offsets, cu_seq_k=offsets)
+            )
 
     def __init__(self, config: Config):
         require_device("Ascend950", feature="fla-npu KDA convolution")
         Module.__init__(self)
         self.head_dim = config.head_dim
+        self.concat_qkv = config.concat_qkv
         self.fused_conv_silu_grad = config.fused_conv_silu_grad
         self.kernel = config.kernel.build()
 
@@ -500,6 +516,60 @@ class AscendInnerKDA(InnerKDA):
             fused_silu_grad=self.fused_conv_silu_grad,
         ).unsqueeze(0)
 
+    def run_stages(
+        self,
+        query_TC,
+        key_TC,
+        value_TC,
+        raw_gate_THK,
+        raw_beta_TH,
+        conv_q_weight_C1W,
+        conv_k_weight_C1W,
+        conv_v_weight_C1W,
+        A_log_H,
+        dt_bias_HK,
+        *,
+        cu_seqlens,
+        routing,
+    ):
+        if self.concat_qkv:
+            return InnerKDA.run_stages(
+                self,
+                query_TC,
+                key_TC,
+                value_TC,
+                raw_gate_THK,
+                raw_beta_TH,
+                conv_q_weight_C1W,
+                conv_k_weight_C1W,
+                conv_v_weight_C1W,
+                A_log_H,
+                dt_bias_HK,
+                cu_seqlens=cu_seqlens,
+                routing=routing,
+            )
+        q_1THK, k_1THK, v_1THV = (
+            self.short_convolution(
+                x_TC.unsqueeze(0), weight_C1W, cu_seqlens=cu_seqlens, routing=routing
+            ).unflatten(-1, (-1, self.head_dim))
+            for x_TC, weight_C1W in zip(
+                (query_TC, key_TC, value_TC),
+                (conv_q_weight_C1W, conv_k_weight_C1W, conv_v_weight_C1W),
+                strict=True,
+            )
+        )
+        return self.kda_core(
+            q_1THK,
+            k_1THK,
+            v_1THV,
+            raw_gate_THK.unsqueeze(0),
+            raw_beta_TH.unsqueeze(0),
+            A_log_H,
+            dt_bias_HK,
+            cu_seqlens=cu_seqlens,
+            routing=routing,
+        ).squeeze(0)
+
 
 @override(
     target=InnerKDA.Config,
@@ -507,15 +577,20 @@ class AscendInnerKDA(InnerKDA):
     description="KDA on Ascend: fla-npu causal convolution + AscendC chunk KDA",
 )
 def npu_kda(
-    cfg: InnerKDA.Config, *, fused_conv_silu_grad: bool = False
+    cfg: InnerKDA.Config, *, concat_qkv: bool = True, fused_conv_silu_grad: bool = False
 ) -> AscendInnerKDA.Config:
-    """Swap the whole KDA subtree in one override.
+    """Select the short convolution layout for local KDA. CP has its own override.
 
     ``InnerKDA.Config`` owns ``kernel: KDAKernel.Config``, and torchtitan rejects
     an override that claims a node whose ancestor another override already claims
     (nested overrides are order-dependent). So the nested kernel config is derived
     here rather than by a second ``@override``.
     """
-    new = derive(cfg, AscendInnerKDA.Config, fused_conv_silu_grad=fused_conv_silu_grad)
+    new = derive(
+        cfg,
+        AscendInnerKDA.Config,
+        concat_qkv=concat_qkv,
+        fused_conv_silu_grad=fused_conv_silu_grad,
+    )
     new.kernel = derive(cfg.kernel, AscendKDAKernel.Config)
     return new

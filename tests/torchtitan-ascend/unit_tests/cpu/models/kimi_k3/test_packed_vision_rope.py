@@ -9,10 +9,48 @@ import torch
 from spmd_types.checker import typecheck
 from torch import nn
 from torch.testing import assert_close
+from torchtitan.config import apply_overrides
+from torchtitan.models.common import GatedRMSNorm, RMSNorm
+from torchtitan.models.kimi_k2_7 import vision_encoder
 from torchtitan.models.kimi_k2_7.vision_encoder import _tpool_patch_merger
 
 from torchtitan_ascend.overrides import rotary_mul
+from torchtitan_ascend.overrides.common.norm import AscendRMSNorm
+from torchtitan_ascend.overrides.common.tile_rmsnorm import TileRMSNorm
 from torchtitan_ascend.overrides.kimi_k3 import packed_vision_attention as packed
+from torchtitan_ascend.overrides.tile_rotary_mul import TileVisionRoPE
+from torchtitan_ascend_recipes.models import kimi_k3, kimi_k3_1
+
+
+@pytest.mark.parametrize(
+    "recipe, apply_fusion, norm",
+    [
+        (kimi_k3.kimi_k3_debugmodel_npu, kimi_k3.apply_npu_fusion, AscendRMSNorm),
+        (kimi_k3.kimi_k3_7b_npu, kimi_k3.apply_npu_fusion, AscendRMSNorm),
+        (kimi_k3_1.kimi_k3_1_23B_npu, kimi_k3_1.apply_npu_fusion, TileRMSNorm),
+    ],
+)
+def test_fusion_recipe_selects_norms_and_vision_rope(recipe, apply_fusion, norm):
+    from torchtitan_ascend.overrides.common.sigmoid_gated_rmsnorm import (
+        TritonSigmoidGatedRMSNorm,
+    )
+
+    config = recipe()
+    original_encoder = config.model.vision_encoder
+    original_attention = original_encoder.block.attn.inner_attention
+    apply_fusion(config)
+    apply_overrides(config.override, config)
+    norms = config.model.traverse(RMSNorm.Config)
+    gates = config.model.traverse(GatedRMSNorm.Config)
+    assert {type(node) for _, node, *_ in norms} == {norm.Config}
+    assert {type(node) for _, node, *_ in gates} == {TritonSigmoidGatedRMSNorm.Config}
+    encoder = config.model.vision_encoder
+    attention = encoder.block.attn.inner_attention
+    assert isinstance(attention, packed.AscendPackedVisionAttention.Config)
+    assert encoder.use_ascend_rotary
+    assert encoder.fused_rope_apply is TileVisionRoPE.apply_rotary_emb
+    assert vision_encoder.ComplexRoPE is packed.ComplexRoPE
+    assert original_encoder.block.attn.inner_attention is original_attention
 
 
 @pytest.mark.parametrize("inverse", [False, True])
@@ -86,6 +124,7 @@ def test_ineligible_fusion_uses_the_fp32_rotation(monkeypatch, inverse):
         (True, "Ascend910B", True, "prepared"),
         (True, "Ascend950DT", False, "prepared"),
         (True, "Ascend950DT", True, "fused"),
+        (True, "Ascend950DT", True, "tile"),
     ],
 )
 def test_packed_encoder_passes_matching_rope_cache(
@@ -101,6 +140,7 @@ def test_packed_encoder_passes_matching_rope_cache(
     )
     monkeypatch.setattr(packed, "get_device_name", lambda: device_name)
     monkeypatch.setattr(packed, "_can_use_fused_vision_rope", lambda x: eligible)
+    monkeypatch.setitem(sys.modules, "tile_kernels", SimpleNamespace())
 
     caches = []
     callbacks = []
@@ -113,7 +153,12 @@ def test_packed_encoder_passes_matching_rope_cache(
             return x
 
     encoder = packed.AscendPackedKimiVisionEncoder(
-        SimpleNamespace(use_ascend_rotary=use_ascend_rotary)
+        SimpleNamespace(
+            use_ascend_rotary=use_ascend_rotary,
+            fused_rope_apply=TileVisionRoPE.apply_rotary_emb
+            if cache_kind == "tile"
+            else None,
+        )
     )
     encoder.merge_kernel_size = (2, 2)
     encoder.patch_embed = nn.Identity()
@@ -136,6 +181,9 @@ def test_packed_encoder_passes_matching_rope_cache(
         assert tuple(caches[0].shape) == (2, 12, 1, 8)
         assert caches[0].dtype == torch.float32
         assert callbacks[0] is packed.apply_prepared_vision_rope
+    elif cache_kind == "tile":
+        assert caches[0] is compact
+        assert callbacks[0] is TileVisionRoPE.apply_rotary_emb
     elif cache_kind == "fused":
         assert caches[0] is compact
         assert callbacks[0].func is rotary_mul.rotary_mul

@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Multi-rank KCP versus full-sequence Ascend KDA."""
+"""Multi-rank KDA versus full-sequence Ascend KDA."""
 
 import os
 from datetime import timedelta
@@ -17,7 +17,10 @@ from torchtitan.models.common.attention import (
 from torchtitan.models.common.attention.cp_kda import ContextParallelInnerKDA
 from torchtitan.models.common.attention.kda import InnerKDA, KDAKernel
 
-from torchtitan_ascend.overrides.common.attention import kcp_cp_kda as kcp
+from torchtitan_ascend.overrides.common.attention import (
+    kcp_cp_kda as kcp,
+    ulysses_cp_kda as ulysses,
+)
 from torchtitan_ascend.overrides.common.attention.kda import npu_kda
 
 pytestmark = pytest.mark.npu
@@ -59,8 +62,20 @@ def _assert_bf16_close(actual, expected):
     ],
 )
 @pytest.mark.parametrize("use_p2p", [False, True], ids=["allgather", "turbo-p2p"])
-def test_kcp_outputs_and_all_gradients(cp_group, offsets, heads, use_p2p):
+@pytest.mark.parametrize("concat_qkv", [False, True], ids=["split-qkv", "concat-qkv"])
+def test_kcp_outputs_and_all_gradients(cp_group, offsets, heads, use_p2p, concat_qkv):
+    _check_cp_kda(cp_group, offsets, heads, kcp, concat_qkv, use_p2p=use_p2p)
+
+
+@pytest.mark.parametrize("concat_qkv", [False, True], ids=["split-qkv", "concat-qkv"])
+def test_ulysses_outputs_and_all_gradients(cp_group, concat_qkv):
+    _check_cp_kda(cp_group, [0, 37, 197, 256], cp_group.size() * 2, ulysses, concat_qkv)
+
+
+def _check_cp_kda(cp_group, offsets, heads, backend, concat_qkv, **kwargs):
     """Compare outputs and all ten input/parameter gradients with local KDA."""
+    from fla_npu.ops import ascendc
+
     rank, world = cp_group.rank(), cp_group.size()
     tokens = offsets[-1]
     local_tokens, channels = tokens // world, heads * 128
@@ -118,15 +133,27 @@ def test_kcp_outputs_and_all_gradients(cp_group, offsets, heads, use_p2p):
     reference = [expected[shard]] + [
         grad[shard] if index < 5 else grad for index, grad in enumerate(expected_grads)
     ]
-    model = kcp.npu_cp_kda(cp_config, use_p2p=use_p2p).build()
+    cp_config = backend.npu_cp_kda(cp_config, concat_qkv=concat_qkv, **kwargs)
+    model = cp_config.build()
     local_inputs = [
         (value[shard] if index < 5 else value).detach().clone().requires_grad_()
         for index, value in enumerate(full_inputs)
     ]
-    with patch.object(kcp, "spmd_mesh_group", return_value=cp_group):
-        local_metadata = model.prepare_cp_metadata(metadata, permutation=None)
+    with (
+        patch.object(backend, "spmd_mesh_group", return_value=cp_group),
+        patch.object(
+            ascendc, "causal_conv1d_fn", wraps=ascendc.causal_conv1d_fn
+        ) as convolution,
+    ):
+        local_metadata = model.prepare_cp_metadata(
+            cp_config.build_attention_metadata(positions), permutation=None
+        )
         output = model(*local_inputs, attention_metadata=local_metadata)
         grads = torch.autograd.grad(output, local_inputs, do[shard])
+    conv_channels = channels // world if backend is ulysses else channels
+    assert [call.args[0].size(-1) for call in convolution.call_args_list] == (
+        [3 * conv_channels] if concat_qkv else [conv_channels] * 3
+    )
     for grad in grads[5:]:
         dist.all_reduce(grad, group=cp_group)
     for value, ref in zip((output.detach(), *grads), reference, strict=True):

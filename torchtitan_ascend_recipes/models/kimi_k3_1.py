@@ -43,12 +43,12 @@ from torchtitan_ascend_recipes.models import kimi_k3
 _KIMI_K31_23B_SEQ_LEN = 16384
 
 
-def apply_npu_adapter(config: Trainer.Config) -> None:
+def apply_npu_adapter(config: Trainer.Config, *, concat_qkv: bool = False) -> None:
     """Apply Ascend KDA, Lightning Indexer, sparse attention, and fused indexer KL."""
     from torchtitan_ascend.overrides.kimi_k3_1.dsa import npu_lightning_indexer
     from torchtitan_ascend.overrides.kimi_k3_1.lig_kl import npu_lig_kl
 
-    kimi_k3.apply_npu_adapter(config)
+    kimi_k3.apply_npu_adapter(config, concat_qkv=concat_qkv)
     config.override.imports = [
         *config.override.imports,
         override_target(npu_lightning_indexer),
@@ -62,11 +62,15 @@ def apply_npu_fusion(config: Trainer.Config) -> None:
     from torchtitan_ascend.overrides.common.linear.grouped_linear import (
         npu_grouped_linear,
     )
-    from torchtitan_ascend.overrides.common.norm import npu_gated_rmsnorm, npu_rmsnorm
+    from torchtitan_ascend.overrides.common.sigmoid_gated_rmsnorm import (
+        npu_gated_rmsnorm,
+    )
+    from torchtitan_ascend.overrides.common.tile_rmsnorm import npu_rmsnorm
     from torchtitan_ascend.overrides.kimi_k3.attn_res import npu_attn_res
     from torchtitan_ascend.overrides.kimi_k3.packed_vision_attention import (
         npu_packed_vision_attention,
     )
+    from torchtitan_ascend.overrides.tile_rotary_mul import TileVisionRoPE
 
     # Apply child overrides before a routed-expert override claims their parent.
     apply_overrides(
@@ -87,6 +91,7 @@ def apply_npu_fusion(config: Trainer.Config) -> None:
     config.model.vision_encoder = npu_packed_vision_attention(
         config.model.vision_encoder,
         use_ascend_rotary=True,
+        fused_rope_apply=TileVisionRoPE.apply_rotary_emb,
     )
 
 

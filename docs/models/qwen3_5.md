@@ -53,17 +53,9 @@ cd ..
 
 ## 5. 启动训练
 
-按[运行验证](../../INSTALL.md#运行验证)加载训练环境，并设置算子包路径与 torch.compile 编译后端：
+按[运行验证](../../INSTALL.md#运行验证)加载训练环境。FLA-NPU wheel 会在 Python 启动时注册算子路径。以下命令设置 `torch.compile` 编译后端。
 
 ```bash
-FLA_NPU_OPP=$(python - <<'PY'
-from importlib.util import find_spec
-from pathlib import Path
-
-print(Path(find_spec("fla_npu").origin).parent / "opp/vendors/fla_npu_transformer")
-PY
-)
-export ASCEND_CUSTOM_OPP_PATH="$FLA_NPU_OPP${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
 export TORCHINDUCTOR_NPU_BACKEND=triton_experimental
 export TORCHINDUCTOR_COMPILE_THREADS=1
 export TORCHNPU_PRECOMPILE_THREADS=1

@@ -13,6 +13,7 @@
 | torch_npu | `1a25e6bedae48ed57ad2e5c2486d7242d2cea305` |
 | Triton-Ascend | `3.6.0` |
 | TorchTitan | `0.4.0`，提交 `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
+| FLA NPU | `26.11.0.dev20261207+db3d36b` |
 
 各模型的支持范围见[模型与配方](README.md#模型与配方)。
 
@@ -93,7 +94,7 @@ git -C torchtitan checkout 45e33cd413b64cb37a7840cfd3c9765d3c639ae1
 
 ### FLA NPU
 
-在已安装上述 PyTorch、torch_npu 和 Triton-Ascend 的环境中，从两个仓的共同父目录安装 FLA。Ascend 950 使用 A5 wheel，Ascend 910B 使用 A2 wheel。两个包均由项目的 `constraints.txt` 固定在同一 nightly 提交，每个环境只安装对应芯片的包。
+在已安装上述 PyTorch、torch_npu 和 Triton-Ascend 的环境中，从两个仓的共同父目录安装与芯片对应的 wheel。Ascend 950 使用 `flash-linear-attention-npu-a5`，Ascend 910B 使用 `flash-linear-attention-npu-a2`。两个包的版本统一锁定在 [constraints.txt](constraints.txt)。
 
 ```bash
 uv pip install -c torchtitan-ascend/constraints.txt \
@@ -102,7 +103,7 @@ uv pip install -c torchtitan-ascend/constraints.txt \
 python -m fla_npu_opp_manage --status
 ```
 
-在 910B 上将包名换成 `flash-linear-attention-npu-a2`。wheel 自带 Python 接口、Stable ABI 库和预编译 OPP。启动训练前核对当前环境加载的 vendor 为 `fla_npu_transformer`。 [FLA 源码版本](https://github.com/flashserve/flash-linear-attention-npu/commit/dc1113e2e9f2ed8c2b29ab94b3a385990be0fbeb)
+在 Ascend 910B 上将命令中的包名换成 `flash-linear-attention-npu-a2`。wheel 自带 Python 接口、Stable ABI 库和预编译 OPP。Python 启动时，`fla_npu_opp_env.pth` 会将内置的 `fla_npu_transformer` 注册到 `ASCEND_CUSTOM_OPP_PATH`。 [FLA 源码提交](https://github.com/flashserve/flash-linear-attention-npu/commit/db3d36b36560687f1c119fa155fa6694ab9a4df6)
 
 ## 安装本项目
 

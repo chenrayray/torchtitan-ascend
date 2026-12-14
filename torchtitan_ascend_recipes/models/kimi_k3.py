@@ -36,7 +36,7 @@ from torchtitan_ascend.overrides.moonep.training import MoonEPTrainer
 _GATED_RMSNORM_REGION = "gated_rmsnorm"
 
 
-def apply_npu_adapter(config: Trainer.Config) -> None:
+def apply_npu_adapter(config: Trainer.Config, *, concat_qkv: bool = False) -> None:
     """Apply Ascend KDA kernels, batch FLOPs metrics, and runtime settings."""
     from torchtitan_ascend.overrides.common.attention.kda import npu_kda
 
@@ -53,7 +53,7 @@ def apply_npu_adapter(config: Trainer.Config) -> None:
 
     config.override.imports = [
         *config.override.imports,
-        override_target(npu_kda),
+        (override_target(npu_kda), {"concat_qkv": concat_qkv}),
     ]
 
 
@@ -64,8 +64,14 @@ def apply_npu_fusion(config: Trainer.Config) -> None:
         npu_fusion_attention,
     )
     from torchtitan_ascend.overrides.common.norm import npu_rmsnorm
+    from torchtitan_ascend.overrides.common.sigmoid_gated_rmsnorm import (
+        npu_gated_rmsnorm,
+    )
     from torchtitan_ascend.overrides.kimi_k3.attn_res import npu_attn_res
-    from torchtitan_ascend.overrides.rotary_mul import enable_vision_rotary_mul
+    from torchtitan_ascend.overrides.kimi_k3.packed_vision_attention import (
+        npu_packed_vision_attention,
+    )
+    from torchtitan_ascend.overrides.tile_rotary_mul import TileVisionRoPE
 
     # Apply child activations before a routed-expert override can claim them.
     activation_target = override_target(npu_situ_glu)
@@ -74,15 +80,22 @@ def apply_npu_fusion(config: Trainer.Config) -> None:
         *config.override.imports,
         override_target(npu_fusion_attention),
         override_target(npu_rmsnorm),
+        override_target(npu_gated_rmsnorm),
         override_target(npu_attn_res),
     ]
-    enable_vision_rotary_mul()
+    config.model.vision_encoder = npu_packed_vision_attention(
+        config.model.vision_encoder,
+        use_ascend_rotary=True,
+        fused_rope_apply=TileVisionRoPE.apply_rotary_emb,
+    )
 
 
 def _add_kda_cp_override(
     config: Trainer.Config, backend: Literal["ulysses", "kcp", "kcp_p2p"]
 ) -> None:
     """Select the Ascend KDA state exchange for a Kimi CP recipe."""
+    from torchtitan_ascend.overrides.common.attention.kda import npu_kda
+
     if backend == "ulysses":
         from torchtitan_ascend.overrides.common.attention.ulysses_cp_kda import (
             npu_cp_kda,
@@ -91,11 +104,14 @@ def _add_kda_cp_override(
         from torchtitan_ascend.overrides.common.attention.kcp_cp_kda import npu_cp_kda
     else:
         raise ValueError(f"Unknown Ascend KDA CP backend: {backend}")
-    add_override(
-        config,
-        npu_cp_kda,
-        kwargs={"use_p2p": True} if backend == "kcp_p2p" else None,
-    )
+    kwargs = {"use_p2p": True} if backend == "kcp_p2p" else {}
+    local_kda = override_target(npu_kda)
+    for entry in config.override.imports:
+        if isinstance(entry, tuple) and entry[0] == local_kda:
+            if "concat_qkv" in entry[1]:
+                kwargs["concat_qkv"] = entry[1]["concat_qkv"]
+            break
+    add_override(config, npu_cp_kda, kwargs=kwargs or None)
 
 
 def apply_cp_transform(

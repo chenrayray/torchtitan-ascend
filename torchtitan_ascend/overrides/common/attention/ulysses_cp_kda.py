@@ -28,11 +28,12 @@ class AscendUlyssesInnerKDA(ContextParallelInnerKDA):
 
     head_dim: int
     kernel: AscendKDAKernel
-    run_stages = InnerKDA.run_stages
+    run_stages = AscendInnerKDA.run_stages
 
     @dataclass(kw_only=True, slots=True)
     class Config(ContextParallelInnerKDA.Config):
-        pass
+        concat_qkv: bool = True
+        build_attention_metadata = AscendInnerKDA.Config.build_attention_metadata
 
     def __init__(self, config: Config):
         AscendInnerKDA.__init__(self, derive(config, AscendInnerKDA.Config))
@@ -116,7 +117,9 @@ class AscendUlyssesInnerKDA(ContextParallelInnerKDA):
     exact=True,
     description="KDA CP on Ascend: Ulysses exchange with AscendC kernels",
 )
-def npu_cp_kda(cfg: ContextParallelInnerKDA.Config) -> AscendUlyssesInnerKDA.Config:
-    new = derive(cfg, AscendUlyssesInnerKDA.Config)
+def npu_cp_kda(
+    cfg: ContextParallelInnerKDA.Config, *, concat_qkv: bool = True
+) -> AscendUlyssesInnerKDA.Config:
+    new = derive(cfg, AscendUlyssesInnerKDA.Config, concat_qkv=concat_qkv)
     new.kernel = derive(cfg.kernel, AscendKDAKernel.Config)
     return new

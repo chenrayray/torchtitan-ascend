@@ -61,6 +61,15 @@ bash build.sh --pkg --soc=ascend950 --vendor_name=kimik31_dsa \
 bash build_out/cann-ops-transformer-kimik31_dsa_linux-aarch64.run
 ```
 
+### 安装 TileKernels
+
+执行以下命令，在本仓根目录安装 TileKernels 及配套的 TileLang，为 RMSNorm 和视觉 RoPE 融合算子提供依赖。
+
+```bash
+cd "$ASCEND_REPO"
+python -m pip install -e ".[tilekernels]"
+```
+
 ## 3. 数据集准备
 
 23B 系列配方使用 TorchTitan 的 `tests/assets/cc12m_test`，默认启用样本 packing。Pro 配方使用 `cc12m` 流式数据，数据源为 `pixparse/cc12m-wds`。
@@ -71,19 +80,11 @@ bash build_out/cann-ops-transformer-kimik31_dsa_linux-aarch64.run
 
 ## 5. 启动训练
 
-在运行训练的 shell 中加载 FLA 和第 2 节安装的 DSA 训练算子，并完成其他训练环境变量的配置。
+FLA-NPU wheel 会在 Python 启动时注册算子路径。在训练 shell 中加载第 2 节安装的 DSA 训练算子，并设置编译环境变量。
 
 ```bash
-FLA_NPU_OPP=$(python - <<'PY'
-from importlib.util import find_spec
-from pathlib import Path
-
-print(Path(find_spec("fla_npu").origin).parent / "opp/vendors/fla_npu_transformer")
-PY
-)
-export ASCEND_CUSTOM_OPP_PATH="$FLA_NPU_OPP${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
 KIMI_DSA_OPP="$ASCEND_HOME_PATH/opp/vendors/kimik31_dsa_transformer"
-export ASCEND_CUSTOM_OPP_PATH="$KIMI_DSA_OPP:$ASCEND_CUSTOM_OPP_PATH"
+export ASCEND_CUSTOM_OPP_PATH="$KIMI_DSA_OPP${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
 export LD_LIBRARY_PATH="$KIMI_DSA_OPP/op_api/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export TORCHINDUCTOR_NPU_BACKEND=triton_experimental
 export TORCHINDUCTOR_COMPILE_THREADS=1
@@ -158,7 +159,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 | 支持特性 | 启用方式 | 备注 |
 |---|---|---|
 | Context Parallel（CP） | 在配方中调用 `apply_cp_transform` | 要求连续序列分片，关闭 CP 负载均衡；KDA 的 Ulysses 实现要求注意力头数能被 TP × CP 整除 |
-| NPU 融合算子 | 构建新配方以调用 `apply_npu_fusion` | Attention Residual 要求 Ascend 950，SiTU-GLU 需要 `cann_ops_nn` |
+| NPU 融合算子 | 构建新配方以调用 `apply_npu_fusion` | 需要 Ascend 950，RMSNorm 和视觉 RoPE 依赖 TileKernels，SiTU-GLU 依赖 `cann_ops_nn` |
 | 融合 MoE 算子 | 在 Python 配方中向 `config.override.imports` 追加所选后端 | 要求 Ascend 950 且 EP 并行数 > 1 |
 | MC2 激活保存 | 选择 MC2 后调用 `apply_mc2_save_activations` | 通过保存部分区域的计算激活值以获取更优性能 |
 | W4A8 QAT | 使用 `kimi_k3_1_23B_w4a8_npu` | 要求 Ascend 950，默认 EP1 |
@@ -198,6 +199,8 @@ def k31_23b_fusion():
     apply_npu_fusion(config)
     return config
 ```
+
+KDA 默认对 Q、K、V 分别执行短卷积。在自定义配方中调用 `apply_npu_adapter(config, concat_qkv=True)` 可将三路拼接后执行一次卷积。
 
 #### 5.3.3 融合 MoE 算子
 

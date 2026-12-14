@@ -340,9 +340,11 @@ class AscendKCPInnerKDA(ContextParallelInnerKDA):
 
     head_dim: int
     kernel: AscendKDAKernel
+    run_stages = AscendInnerKDA.run_stages
 
     @dataclass(kw_only=True, slots=True)
     class Config(ContextParallelInnerKDA.Config):
+        concat_qkv: bool = True
         use_p2p: bool = False
 
     def __init__(self, config: Config):
@@ -483,8 +485,11 @@ class AscendKCPInnerKDA(ContextParallelInnerKDA):
     description="KDA CP on Ascend: KCP with fla-npu state-summary operators",
 )
 def npu_cp_kda(
-    cfg: ContextParallelInnerKDA.Config, *, use_p2p: bool = False
+    cfg: ContextParallelInnerKDA.Config,
+    *,
+    concat_qkv: bool = True,
+    use_p2p: bool = False
 ) -> AscendKCPInnerKDA.Config:
-    new = derive(cfg, AscendKCPInnerKDA.Config, use_p2p=use_p2p)
+    new = derive(cfg, AscendKCPInnerKDA.Config, concat_qkv=concat_qkv, use_p2p=use_p2p)
     new.kernel = derive(cfg.kernel, AscendKDAKernel.Config)
     return new

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Packed vision FA and optional Ascend RoPE for Kimi K3.1."""
+"""Packed vision FA and optional Ascend RoPE for Kimi K3 and K3.1."""
 
 from dataclasses import dataclass, replace
 from functools import partial
@@ -10,6 +10,7 @@ import torch
 from torchtitan.config import derive
 from torchtitan.models.common.attention import FlexInnerAttention
 from torchtitan.models.common.rope import ComplexRoPE
+from torchtitan.models.common.vision_encoder import RopeApply
 from torchtitan.models.kimi_k2_7 import vision_encoder
 from torchtitan.models.kimi_k3.vision_encoder import KimiK3VisionEncoder
 
@@ -20,6 +21,7 @@ from torchtitan_ascend.overrides.rotary_mul import (
     prepare_vision_rope,
     rotary_mul,
 )
+from torchtitan_ascend.overrides.tile_rotary_mul import TileVisionRoPE
 
 
 class AscendPackedVisionAttention(FlexInnerAttention):
@@ -106,6 +108,7 @@ class AscendPackedKimiVisionEncoder(KimiK3VisionEncoder):
     @dataclass(kw_only=True, slots=True)
     class Config(KimiK3VisionEncoder.Config):
         use_ascend_rotary: bool = False
+        fused_rope_apply: RopeApply | None = None
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
@@ -117,13 +120,15 @@ class AscendPackedKimiVisionEncoder(KimiK3VisionEncoder):
         )
         npu = getattr(torch, "npu", None)
         self._fused_rope_apply = (
-            partial(rotary_mul, allow_fused=True)
+            (config.fused_rope_apply or partial(rotary_mul, allow_fused=True))
             if self.use_ascend_rotary
             and npu is not None
             and npu.is_available()
             and get_device_name().startswith("Ascend950")
             else None
         )
+        if self._fused_rope_apply is TileVisionRoPE.apply_rotary_emb:
+            TileVisionRoPE.require_backend()
 
     def compute_position_embeddings(
         self, grids: list[list[int]]
@@ -182,6 +187,7 @@ def npu_packed_vision_attention(
     config: KimiK3VisionEncoder.Config,
     *,
     use_ascend_rotary: bool = False,
+    fused_rope_apply: RopeApply | None = None,
 ) -> AscendPackedKimiVisionEncoder.Config:
     """Select packed FA and optionally enable Ascend vision RoPE."""
     attention = config.block.attn
@@ -189,6 +195,7 @@ def npu_packed_vision_attention(
         config,
         AscendPackedKimiVisionEncoder.Config,
         use_ascend_rotary=use_ascend_rotary,
+        fused_rope_apply=fused_rope_apply,
         block=replace(
             config.block,
             attn=replace(

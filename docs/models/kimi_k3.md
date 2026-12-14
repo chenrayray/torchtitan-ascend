@@ -43,6 +43,15 @@ export TORCHTITAN_SRC=/absolute/path/to/torchtitan
 
 使用 MoonEP 配方时，参考 [MoonEP 昇腾后端安装指南](https://gitcode.com/Ascend/MoonEP/blob/dev_npu/npu_patch/README.md)。
 
+### 安装 TileKernels
+
+执行以下命令，在本仓根目录安装 TileKernels 及配套的 TileLang，为视觉 RoPE 融合算子提供依赖。
+
+```bash
+cd "$ASCEND_REPO"
+python -m pip install -e ".[tilekernels]"
+```
+
 ## 3. 数据集准备
 
 使用 TorchTitan 源码中的 `tests/assets/cc12m_test`，无需另外下载数据。
@@ -53,17 +62,9 @@ export TORCHTITAN_SRC=/absolute/path/to/torchtitan
 
 ## 5. 启动训练
 
-执行以下命令完成 fla-npu 和训练环境的配置。
+按[运行验证](../../INSTALL.md#运行验证)加载训练环境。FLA-NPU wheel 会在 Python 启动时注册算子路径。以下命令设置 `torch.compile` 编译后端。
 
 ```bash
-FLA_NPU_OPP=$(python - <<'PY'
-from importlib.util import find_spec
-from pathlib import Path
-
-print(Path(find_spec("fla_npu").origin).parent / "opp/vendors/fla_npu_transformer")
-PY
-)
-export ASCEND_CUSTOM_OPP_PATH="$FLA_NPU_OPP${ASCEND_CUSTOM_OPP_PATH:+:$ASCEND_CUSTOM_OPP_PATH}"
 export TORCHINDUCTOR_NPU_BACKEND=triton_experimental
 export TORCHINDUCTOR_COMPILE_THREADS=1
 export TORCHNPU_PRECOMPILE_THREADS=1
@@ -121,7 +122,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 |---|---|---|
 | MoonEP | 使用 `kimi_k3_7b_moonep` 配方 | 要求 Ascend 950 且 EP 并行数 > 1 |
 | Context Parallel（CP） | 设置 CP 度，构建新配方以调用 `apply_cp_transform` | 要求连续序列分片，关闭 CP 负载均衡。KDA 的 Ulysses 实现要求注意力头数能被 TP × CP 整除 |
-| NPU 融合算子 | 构建新配方以调用 `apply_npu_fusion` | Attention Residual 要求 Ascend 950，融合 SiTU-GLU 需要 `cann_ops_nn` |
+| NPU 融合算子 | 构建新配方以调用 `apply_npu_fusion` | 需要 Ascend 950，普通 RMSNorm 使用 AscendC，sigmoid 门控 RMSNorm 使用 Triton，视觉 RoPE 依赖 TileKernels，SiTU-GLU 依赖 `cann_ops_nn` |
 | 融合 MoE 算子 | 在 Python 配方中向 `config.override.imports` 追加所选后端 | 要求 Ascend 950 且 EP 并行数 > 1 |
 | W4A8 QAT | 使用 `kimi_k3_debugmodel_w4a8_npu` | 要求 Ascend 950 |
 
@@ -181,6 +182,8 @@ def debug_fusion(attn_backend="varlen"):
     apply_npu_fusion(config)
     return config
 ```
+
+KDA 默认对 Q、K、V 分别执行短卷积。在自定义配方中调用 `apply_npu_adapter(config, concat_qkv=True)` 可将三路拼接后执行一次卷积。
 
 #### 5.3.4 融合 MoE 算子
 
