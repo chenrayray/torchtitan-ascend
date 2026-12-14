@@ -18,6 +18,7 @@ from torchtitan_ascend.device import require_device
 from torchtitan_ascend.models.qwen4.model import Qwen4TextModel
 from torchtitan_ascend.models.qwen4.ple import Qwen4VocabEmbedding
 from torchtitan_ascend.models.qwen4.vq4 import FrozenExperts, PTQ_INDEX_SHA256
+from torchtitan_ascend.overrides.qwen4.mxfp8 import AscendQwen4MXFP8
 
 
 def quantize_mxfp4(weight):
@@ -86,13 +87,7 @@ def _vq4_weight(source, layer, projection, expert, master):
     return _VQ4StraightThrough.apply(master, weight)
 
 
-def _routed_forward(experts, layer, source, hidden, expert_indices, routing):
-    assignments = expert_indices.flatten()
-    counts = torch.bincount(assignments.cpu(), minlength=experts.num_experts).tolist()
-    active = [expert for expert, count in enumerate(counts) if count]
-    order = torch.argsort(assignments, stable=True)
-    rows = hidden.index_select(0, order // expert_indices.shape[-1])
-    expert_ids = expert_indices.new_tensor(active)
+def _per_expert(experts, layer, source, rows, active, counts, expert_ids):
     gate_up = experts.gate_up_proj.index_select(0, expert_ids)
     down = experts.down_proj.index_select(0, expert_ids)
     start, outputs = 0, []
@@ -114,7 +109,34 @@ def _routed_forward(experts, layer, source, hidden, expert_indices, routing):
             )
         outputs.append(output)
         start = end
-    combined = torch.cat(outputs) * routing.flatten()[order, None]
+    return torch.cat(outputs)
+
+
+def _routed_forward(
+    experts, layer, source, hidden, expert_indices, routing, *, mxfp8=None
+):
+    assignments = expert_indices.flatten()
+    counts = torch.bincount(assignments.cpu(), minlength=experts.num_experts).tolist()
+    active = [expert for expert, count in enumerate(counts) if count]
+    if not active:
+        zero = experts.gate_up_proj[:0].sum() + experts.down_proj[:0].sum()
+        return hidden * 0 + (zero + routing.sum() * 0).to(hidden.dtype)
+    order = torch.argsort(assignments, stable=True)
+    num_choices = expert_indices.shape[-1]
+    if mxfp8 is not None:
+        output = mxfp8(experts, hidden, order, active, counts, num_choices)
+    else:
+        rows = hidden.index_select(0, order // num_choices)
+        output = _per_expert(
+            experts,
+            layer,
+            source,
+            rows,
+            active,
+            counts,
+            expert_indices.new_tensor(active),
+        )
+    combined = output * routing.flatten()[order, None]
     restored = torch.empty_like(combined).index_copy(0, order, combined)
     return (
         restored.reshape(*expert_indices.shape, hidden.shape[-1])
@@ -168,11 +190,20 @@ class AscendQwen4QuantizedSFT(Qwen4TextModel):
 
     @dataclass(kw_only=True, slots=True)
     class Config(Qwen4TextModel.Config):
-        mode: Literal["mxfp4", "vq4"]
+        mode: Literal["mxfp4", "vq4", "mxfp8"]
         vq4_experts_path: str = ""
+        bf16_backward: bool = False
 
     def __init__(self, config):
-        require_device("Ascend950", feature="Qwen4 quantized expert SFT")
+        if config.bf16_backward and config.mode != "mxfp8":
+            raise ValueError("The BF16 backward control requires MXFP8 forward")
+        self._mxfp8: AscendQwen4MXFP8 | None = None
+        if config.mode == "mxfp8":
+            self._mxfp8 = AscendQwen4MXFP8(bf16_backward=config.bf16_backward)
+        elif config.mode in ("mxfp4", "vq4"):
+            require_device("Ascend950", feature="Qwen4 quantized expert SFT")
+        else:
+            raise ValueError(f"Unknown Qwen4 expert SFT mode: {config.mode}")
         self._vq4 = (
             FrozenExperts(config.vq4_experts_path) if config.mode == "vq4" else None
         )
@@ -193,7 +224,9 @@ class AscendQwen4QuantizedSFT(Qwen4TextModel):
         )
         for number, layer in enumerate(self.model.language_model.layers):
             experts = layer.mlp.experts
-            experts.forward = partial(_routed_forward, experts, number, self._vq4)
+            experts.forward = partial(
+                _routed_forward, experts, number, self._vq4, mxfp8=self._mxfp8
+            )
 
     def _parallelize(self, parallelism_context):
         super()._parallelize(parallelism_context)
@@ -208,8 +241,8 @@ class AscendQwen4QuantizedSFT(Qwen4TextModel):
         return Qwen4VocabEmbedding(embedding, mesh, trainable=True)
 
     def _shard_layer_components(self, layer, kwargs):
-        if self._vq4 is not None:
-            # W2 projection uses the FP32 master before casting to BF16.
+        if self._vq4 is not None or self._mxfp8 is not None:
+            # Both quantizers must see the FP32 master, before the parent BF16 cast.
             options = dict(kwargs)
             options["mp_policy"] = MixedPrecisionPolicy(
                 param_dtype=None,

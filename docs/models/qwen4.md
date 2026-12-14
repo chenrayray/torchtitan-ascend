@@ -132,7 +132,9 @@ python -m torchtitan_ascend.models.qwen4.evaluate_semeval \
 
 评测使用相同提示 token、贪心解码、最多 8 个生成 token 和相同的二值答案提取。开发集使用相同入口，将 `--data` 换成 `logic-dev.jsonl`，并为各个候选使用独立的输出文件。
 
-## MXFP4 与 VQ4 全参 SFT（实验性）
+## 量化全参 SFT（实验性）
+
+### MXFP4 与 VQ4
 
 两个实验配方使用 TorchTitan Trainer、Grain 数据加载、八卡 FSDP2 和 DCP 检查点。沿用上节固定的 FP8 源版本及 SemEval token 文件。每卡每步一条，移位后上下文固定为 160。MXFP4 消费 792 条、99 步，VQ4 消费前 512 条、64 步。
 
@@ -163,17 +165,52 @@ done
 
 可设置 `QWEN4_SFT_STOP_STEP=2` 做短程验证，再使用同一输出目录和默认步数续训。DCP 保存 FP32 主权重和优化器状态。原始独立真机实验的打包权重和评分见 [MXFP4-SFT](https://huggingface.co/ai-v5/Qwen4-35B-A3B-Ascend-MXFP4-SFT) 和 [VQ4-SFT](https://huggingface.co/ai-v5/Qwen4-35B-A3B-Ascend-2bit-VQ4-SFT)，本配方待八卡复跑。
 
+### 原生 MXFP8 与 BF16 反向对照
+
+两条配方共用同一个正向实现，只切换路由专家 `gate_up_proj` 和 `down_proj` 的反向计算。两者均为全参训练，保持注意力、路由、共享专家和 PLE 的现有精度策略。这里的 MXFP8 描述矩阵乘的操作数精度。模型仍从上节准备的 `QWEN4_BF16_WEIGHTS` 加载，DCP 保存 FP32 主权重和训练状态。
+
+| 运算 | `mxfp8` | `mxfp8_bf16_backward` |
+| --- | --- | --- |
+| 正向 `X @ W.T` | MXFP8，输出 BF16 | 同左 |
+| 输入梯度 `dY @ W` | MXFP8，输出 BF16 | BF16 矩阵乘 |
+| 权重梯度 `dY.T @ X` | MXFP8，输出 FP32 | BF16 矩阵乘，结果转 FP32 |
+
+专家权重用独立的 FSDP2 包装保留 FP32。直接将每个 32×32 权重块量化为 E4M3，同一块的正向和转置共用相同的 E8M0 指数。输入和输出梯度按行分组，每组 32 个元素，分别使用 `scale_alg=0` 和 `1`。计算 MXFP8 权重梯度前，把每位专家的 token 数补齐到 32 的倍数，对两个操作数的 token 维做相同的归一化 Hadamard 变换。该变换在量化前保持内积不变。两条路径均按路由位置以 FP32 累加同一 token 的输入梯度。
+
+在 Ascend 950 上使用提供 `npu_dynamic_mx_quant` 和 `npu_quant_matmul` 的 torch_npu。每条配方独立使用 8 个 FSDP2 rank，固定种子 139、上下文 160、全局 batch 8。按训练文件顺序消费 792 条，AdamW 学习率预热 8 步至 `3e-6`，共 99 步。请为两条路径指定各自全新的输出目录，先比较首次更新前的完整精度 loss。若首步不同，先核对权重、样本、初始化、恢复位置和正向配置，再比较更新后的轨迹。
+
+按约 555 亿个可训练参数（含 PLE）估算，每卡仅 FP32 权重、梯度和两份 AdamW 状态约需 103 GiB，尚未计入激活与临时缓冲区。显存受限时可安装 `pip install -e '.[hyper-parallel]'` 并在两组同时设置 `QWEN4_MXFP8_OPTIMIZER_SWAP=1`，使用仓内 HyperParallel 的融合 AdamW 和状态交换。默认值 `0` 使用常规 AdamW。交换需要额外主机内存，两种配置的八卡峰值及长期收敛仍待验证。
+
+```bash
+set -euo pipefail
+export HF_HUB_OFFLINE=1 TORCH_DEVICE_BACKEND_AUTOLOAD=1
+export QWEN4_MXFP8_OPTIMIZER_SWAP=1
+export QWEN4_SFT_STOP_STEP=2
+for mode in mxfp8_bf16_backward mxfp8; do
+  python -m torch.distributed.run --nproc_per_node=8 \
+    --rdzv_backend=c10d --rdzv_endpoint=127.0.0.1:0 --local-addr=127.0.0.1 \
+    -m torchtitan_ascend.train --module torchtitan_ascend_recipes.models.qwen4 \
+    --config "qwen4_35b_a3b_${mode}_semeval_sft" --output-dir "$QWEN4_RUN_DIR/$mode"
+done
+```
+
+执行 `unset QWEN4_SFT_STOP_STEP` 后，仅重跑上面的循环即可从各自的 DCP 续训至 99 步。对照时固定优化器后端。单卡算子测试使用合成输入和真实专家投影宽度，检查正向一致性及两种反向与 FP32 参考的相对 L2 误差。整模评测需要另行加载训练后的主权重并使用同精度的未训练模型作对照。
+
 ## 验证入口
 
 ```bash
-python -m pytest --noconftest tests/unit_tests/cpu/models/test_qwen4_lora.py
+python -m pytest --noconftest tests/torchtitan-ascend/unit_tests/cpu/models/qwen4/
 python -m pytest --noconftest tests/unit_tests/cpu/models/test_qwen4_quantized_sft.py
+python -m pytest --noconftest -rs -s tests/torchtitan-ascend/unit_tests/gpu/models/qwen4/test_qwen4_mxfp8_npu.py
+python -m torch.distributed.run --nproc_per_node=8 --local-addr=127.0.0.1 \
+  --rdzv_backend=c10d --rdzv_endpoint=127.0.0.1:0 -m pytest --noconftest -rs -s \
+  tests/torchtitan-ascend/unit_tests/gpu/models/qwen4/test_qwen4_mxfp8_fsdp.py
 QWEN4_BF16_WEIGHTS="$QWEN4_BF16_WEIGHTS" \
 QWEN4_REFERENCE_WEIGHTS="$QWEN4_REFERENCE_WEIGHTS" \
-  python -m pytest --noconftest -s tests/integration_tests/test_qwen4_reference.py
+  python -m pytest --noconftest -s tests/torchtitan-ascend/integration_tests/test_qwen4_reference.py
 ```
 
-第二条对齐固定文本的 logits 和 FP32 loss。`QWEN4_REFERENCE_WEIGHTS` 使用同一 FP8 revision 独立反量化的 Transformers checkpoint。真实 NPU 验证记录步数、显存峰值、LoRA 实际更新、冻结权重、重载与续训结果。
+八卡测试在合成专家模块上检查嵌套 FSDP2 下的梯度、首步 loss 和两步 AdamW 更新。最后一条对齐固定文本的 logits 和 FP32 loss。`QWEN4_REFERENCE_WEIGHTS` 使用同一 FP8 revision 独立反量化的 Transformers checkpoint。真实 NPU 验证记录步数、显存峰值、LoRA 实际更新、冻结权重、重载与续训结果。
 
 八卡上的真实权重短程入口使用 128 token 的 microbatch，每卡每步一条，共两步。`QWEN4_SFT_TOKEN_DATA` 指向至少 16 条由官方聊天编码器生成的短文本，可独立于正式训练样本。配方载入完整 BF16 底座，将每个 rank 的峰值活跃和预留显存写入 TensorBoard，并跳过大模型 checkpoint 保存。
 

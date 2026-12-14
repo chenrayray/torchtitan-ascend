@@ -4,7 +4,7 @@
 # The TorchTitan recipe portions use the BSD-3-Clause license.
 # See LICENSE-BSD-3-Clause and Third_Party_Open_Source_Software_Notice.
 
-"""Qwen4 LoRA on pre-rendered text SFT data."""
+"""Qwen4 LoRA and full-parameter SFT on pre-rendered text data."""
 
 import json
 import os
@@ -182,7 +182,9 @@ def qwen4_debug_lora_sft() -> Trainer.Config:
     return _training_recipe(debug_fixture=True)
 
 
-def _quantized_sft_recipe(mode, default_steps) -> Trainer.Config:
+def _quantized_sft_recipe(
+    mode, default_steps, *, bf16_backward: bool = False
+) -> Trainer.Config:
     from torchtitan_ascend.overrides.qwen4.quantized_sft import AscendQwen4QuantizedSFT
 
     data = Path(os.environ["QWEN4_SFT_TOKEN_DATA"])
@@ -197,6 +199,7 @@ def _quantized_sft_recipe(mode, default_steps) -> Trainer.Config:
         config.model,
         AscendQwen4QuantizedSFT.Config,
         mode=mode,
+        bf16_backward=bf16_backward,
         vq4_experts_path=os.environ["QWEN4_VQ4_EXPERTS"] if mode == "vq4" else "",
     )
     config.training.steps = steps
@@ -237,3 +240,43 @@ def qwen4_35b_a3b_mxfp4_semeval_sft() -> Trainer.Config:
 def qwen4_35b_a3b_vq4_semeval_sft() -> Trainer.Config:
     """Train all parameters against the fixed VQ4 expert grid for 64 updates."""
     return _quantized_sft_recipe("vq4", 64)
+
+
+def apply_qwen4_optimizer_swap(config: Trainer.Config) -> None:
+    """Use the existing HyperParallel state swap for memory-limited devices."""
+    from torchtitan_ascend.config.override_utils import add_override
+    from torchtitan_ascend.overrides.hyper_parallel.optim import (
+        hyper_parallel_optimizers_container,
+        HyperParallelSwapOptimizerConfig,
+    )
+
+    add_override(
+        config,
+        hyper_parallel_optimizers_container,
+        kwargs={
+            "swap": HyperParallelSwapOptimizerConfig(
+                swap_times=16, min_numel=1024, packed_swap=True
+            )
+        },
+    )
+
+
+def _mxfp8_sft(*, bf16_backward: bool) -> Trainer.Config:
+    config = _quantized_sft_recipe("mxfp8", 99, bf16_backward=bf16_backward)
+    config.debug.seed = 139
+    swap = os.environ.get("QWEN4_MXFP8_OPTIMIZER_SWAP", "0")
+    if swap not in ("0", "1"):
+        raise ValueError("QWEN4_MXFP8_OPTIMIZER_SWAP must be 0 or 1")
+    if swap == "1":
+        apply_qwen4_optimizer_swap(config)
+    return config
+
+
+def qwen4_35b_a3b_mxfp8_semeval_sft() -> Trainer.Config:
+    """Use native MXFP8 for the routed forward, input and weight gradients."""
+    return _mxfp8_sft(bf16_backward=False)
+
+
+def qwen4_35b_a3b_mxfp8_bf16_backward_semeval_sft() -> Trainer.Config:
+    """Keep the MXFP8 forward fixed and use BF16 for both backward products."""
+    return _mxfp8_sft(bf16_backward=True)

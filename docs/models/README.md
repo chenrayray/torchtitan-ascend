@@ -7,7 +7,7 @@
 | [Qwen3](qwen3.md) | 复用 TorchTitan Qwen3 | [qwen3.py](../../torchtitan_ascend_recipes/models/qwen3.py) | debug 最小运行与配置派生 |
 | [Qwen3.5](qwen3_5.md) | 复用 TorchTitan Qwen3.5 | [qwen3_5.py](../../torchtitan_ascend_recipes/models/qwen3_5.py) | debug、0.8B 文本短程运行与自定义数据配置 |
 | [Qwen3.8](qwen3_8.md) | 复用 TorchTitan Qwen3.8 | [qwen3_8.py](../../torchtitan_ascend_recipes/models/qwen3_8.py) | debug 文本短程运行与配置派生 |
-| [Qwen4-35B-A3B](qwen4.md) | Transformers Qwen4 与 TorchTitan 0.4.0 接口 | [qwen4.py](../../torchtitan_ascend_recipes/models/qwen4.py) | 文本 LoRA、FSDP2、原生 FP8 导出及量化全参 SFT 实验配方 |
+| [Qwen4-35B-A3B](qwen4.md) | Transformers Qwen4 与 TorchTitan 0.4.0 接口 | [qwen4.py](../../torchtitan_ascend_recipes/models/qwen4.py) | 文本 LoRA、FSDP2、原生 FP8 导出及 MXFP8、MXFP4、VQ4 全参 SFT 实验配方 |
 | [Qwen3.8-Flash-Next](qwen3_8_flash_next.md) | 本地 Flash-Next 实现，复用上游 TorchTitan 组件 | [qwen3_8_flash_next.py](../../torchtitan_ascend_recipes/models/qwen3_8_flash_next.py) | debug 文本单卡和多模态双卡 EP2 短程运行 |
 | [Kimi K3](kimi_k3.md) | 复用 TorchTitan Kimi K3 | [kimi_k3.py](../../torchtitan_ascend_recipes/models/kimi_k3.py) | debug、自定义 7B 规格及 MoonEP 配置 |
 | [Kimi K3.1](kimi_k3_1.md) | 本地 Kimi K3.1 扩展，复用上游 Kimi 组件 | [kimi_k3_1.py](../../torchtitan_ascend_recipes/models/kimi_k3_1.py) | 23B 适配验证与 Pro 训练配置；完整 Pro 训练待验证 |
