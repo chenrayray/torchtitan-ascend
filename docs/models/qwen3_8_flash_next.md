@@ -42,36 +42,21 @@ Qwen3.8-Flash-Next 是 Qwen3.8 系列的混合注意力 MoE 预览模型（Huggi
 
 ## 2. 环境安装
 
-参考[基础安装](../../INSTALL.md)完成环境搭建。本模型额外依赖：
-
-- **attn-gym 0.0.17** 为当前基线。Flash-Next QSA 使用内置的 reference 路径分别传入 K 和 V。
-- **fla-npu**：提供 GDN 的 AscendC 训练算子，构建方式见 [Qwen3.5 安装说明](qwen3_5.md#安装)；
-- **torch 2.15 + 配套 torch_npu**：与基础安装一致。
-
-将 `torchtitan-ascend` 和 `torchtitan` 的实际项目路径设为环境变量。
-
-```bash
-export ASCEND_REPO=/absolute/path/to/torchtitan-ascend
-export TORCHTITAN_SRC=/absolute/path/to/torchtitan
-```
+按[基础安装](../../INSTALL.md)准备 Ascend 950 环境，在 `torchtitan-ascend/` 根目录执行后续命令。
 
 ## 3. 数据集准备
 
-- 文本配方使用 TorchTitan 源码中的 `tests/assets/c4_test`；
-- 多模态配方使用 `MM_DATASETS["cc12m-test"]`。
+文本配方使用 `tests/assets/c4_test`，多模态配方使用 `tests/assets/cc12m_test`，无需另外下载数据。
 
-均无需另外下载数据。
+## 4. Tokenizer 准备
 
-## 4. Tokenizer下载
-
-文本配方使用 TorchTitan 自带的 `tests/assets/tokenizer`。多模态配方使用 `MultiModalTokenizer` 并传入 `QWEN3_8_SPECIAL_TOKENS`，无需下载生产模型 tokenizer。
+文本配方使用 `tests/assets/tokenizer`。多模态配方使用 `MultiModalTokenizer` 并传入 `QWEN3_8_SPECIAL_TOKENS`，无需下载生产模型 tokenizer。
 
 ## 5. 启动训练
 
 ### 5.1 单卡训练
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.qwen3_8_flash_next \
     CONFIG=qwen38_flash_next_debugmodel_npu \
@@ -83,7 +68,6 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 ### 5.2 双卡多模态训练
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0,1 NGPU=2 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.qwen3_8_flash_next \
     CONFIG=qwen38_flash_next_debugmodel_mm_npu \

@@ -6,43 +6,40 @@
 
 | Target | Image Name | Base Image |
 | ------ | ------ | ------ |
-| CPU | `torchtitan-ascend-ci:cpu` | `python:3.12-slim-bookworm` |
-| A2 NPU | `torchtitan-ascend-ci:a2` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
+| CPU | `torchtitan-ascend:0.4.0-cpu-bookworm-py3.12` | `python:3.12-slim-bookworm` |
+| Ascend 910B (`a2`) | `torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
+| Ascend 950 (`a5`) | `torchtitan-ascend:0.4.0-cann9.2.0-950-ubuntu22.04-py3.12` | `ascendai/cann:9.2.0-950-ubuntu22.04-py3.12` |
 
-The build entrypoint is `ci/build.sh`, the Dockerfile is `ci/Dockerfile`, and the default architecture is `linux/arm64`. The images install TorchTitan at `/opt/torchtitan` and preinstall this repository and its dependencies at `/opt/torchtitan-ascend` as the baseline environment. Tests run from `/opt/torchtitan`.
+The [CPU](Dockerfile.cpu) and [NPU](Dockerfile.npu) builds share the [base dependency installation](install-common.sh). A2 and A5 use different CANN base images and FLA packages. Docker reuses cached dependencies and compiled backends across source edits.
 
-The image build prepares the baseline from `main` in the [official repository](https://gitcode.com/Ascend/torchtitan-ascend). Reuse the image across runs; each test uses the source, scripts, and lists checked out by the pipeline.
+The image working directory is `/opt/torchtitan-ascend`. CI runs upstream tests in `/opt/torchtitan` and Ascend tests in the root of this repository.
 
-| Component | Version |
-| ------ | ------ |
-| Python | 3.12 |
-| PyTorch / torchvision | `2.15.0+cpu` / `0.29.2+cpu` |
-| TorchTitan | v0.4.0, commit `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
-| pytest | `8.3.5` |
-| A2 dependencies | CANN `9.2.0`, torch_npu, Triton-Ascend, `fla_npu` (`ascend910b`) |
-
-See [install.sh](install.sh) for the fixed commits and installation steps for A2 dependencies.
+[Runtime dependencies](../requirements.txt) and [development dependencies](../requirements-dev.txt) share [version constraints](../constraints.txt). See [build-npu-wheels.sh](../scripts/build-npu-wheels.sh) and [fixes/README.md](../fixes/README.md) for NPU source revisions and patches.
 
 ## Build Images
 
-Run from the repository root on an aarch64 build machine with Docker installed and access to the remote source repository and dependency download sources.
+Run from the repository root on an aarch64 build machine with Docker installed and access to dependency download sources.
 
 | Build Variable | Purpose | Default |
 | ------ | ------ | ------ |
-| `ASCEND_REPO` | Remote HTTPS clone URL for this repository | `https://gitcode.com/Ascend/torchtitan-ascend.git` |
-| `ASCEND_BRANCH` | Branch to clone | `main` |
+| `PLATFORM` | Target container platform (NPU targets require `linux/arm64`) | `linux/arm64` |
 | `MAX_JOBS` | Source compilation parallelism; adjust to available memory | `32` |
 | `CORPORATE_CA_FILE` | Path to a PEM CA certificate for the corporate HTTPS gateway | Auto-detect a host certificate |
 
 ```bash
-# Build the CPU test image: torchtitan-ascend-ci:cpu
-bash ci/build.sh cpu
+# CPU
+bash ci/build.sh cpu 3.12
 
-# Build the A2 NPU test image: torchtitan-ascend-ci:a2
-bash ci/build.sh a2
+# Ascend 910B
+bash ci/build.sh a2 3.12 9.2.0
+
+# Ascend 950
+bash ci/build.sh a5 3.12 9.2.0
 ```
 
-Routine code and test changes do not require rebuilding the image. Update the image when dependencies or compilation tools change; append `--no-cache` when a complete rebuild is needed.
+Pass the target, Python version, and CANN version in that order. Omit the CANN version for CPU builds. The script selects the base image from these arguments and combines them with the [project version](../assets/version.txt) to generate the tags shown above.
+
+Rebuild the image when dependencies or compilation tools change. Append `--no-cache` for a complete rebuild.
 
 ## Run Tests
 
@@ -73,16 +70,16 @@ The script installs code from its repository, copies adapted tests, and runs the
 
 ### Test-Specific Dependencies
 
-[install-test-deps.sh](install-test-deps.sh) manages Python packages required by unit tests. Image builds use the script to preinstall dependencies. The CPU and two-card A2 test jobs call the same script before running tests and install any missing or mismatched versions. CPU tests install TorchAO and Dist-MoE, and two-card A2 tests install TorchAO.
+CPU and NPU images both install TorchAO from the `ci` dependency group. CPU images also install Triton and Dist-MoE from `ci-cpu` and HyperParallel from the project extra. The pins are in [pyproject.toml](../pyproject.toml). CI installs these packages with `--no-deps` to avoid pulling in accelerator runtimes.
 
-When a new test requires another Python package, pin its version and source in this script and specify the applicable test targets. Installation uses `--no-deps`, so declare any additional packages the test needs. Include tests that depend on external data or services only when CI can reliably access those resources.
+In GitCode's CPU and two-card A2 jobs, [`ci/run-testlist.sh`](run-testlist.sh) installs the test dependencies declared in the PR. Local runs use the packages in the image.
 
 ### Local CPU Validation
 
 Run on the host, using the image's source at `/opt/torchtitan-ascend`:
 
 ```bash
-docker run --rm torchtitan-ascend-ci:cpu \
+docker run --rm torchtitan-ascend:0.4.0-cpu-bookworm-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh cpu
 ```
 
@@ -96,7 +93,7 @@ docker run --rm --network host --ipc host \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
-    torchtitan-ascend-ci:a2 \
+    torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
@@ -118,7 +115,7 @@ BATCH=100 bash ci/run-testlist.sh cpu --collect-only
 
 The list runner skips blank lines and comments. Each batch runs once, and the runner continues with later batches after a failure. Pytest prints details as each batch runs. The final summary lists failed batches and pytest's failure and error messages. If pytest cannot find a listed test, the summary marks that batch as unexecuted.
 
-The runner returns `0` when all batches finish without errors, `1` when any batch fails, and `2` for invalid runner arguments or a missing or empty list. Use pytest's `skipped` summary to identify skipped tests.
+Filters such as `-k` can deselect an entire batch. The runner returns `0` on success, `1` if any batch fails or the filter matches no tests across all batches, and `2` for invalid runner arguments or a missing or empty list. Use pytest's `skipped` summary to identify skipped tests.
 
 ## Add Upstream Tests
 
@@ -149,11 +146,11 @@ Use the target CPU or A2 image; update the image when dependencies change.
 
 ### 3. Start a Validation Container
 
-Run on the host. After entering the container, update `/opt/torchtitan-ascend` to the pushed commit under test before proceeding.
+Run on the host from the repository root, mounting the local checkout at `/workspace/torchtitan-ascend`:
 
 ```bash
 # CPU
-docker run --rm -it torchtitan-ascend-ci:cpu bash
+docker run --rm -it -v "$PWD":/workspace/torchtitan-ascend torchtitan-ascend:0.4.0-cpu-bookworm-py3.12 bash
 ```
 
 ```bash
@@ -163,7 +160,8 @@ docker run --rm -it --network host --ipc host \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
-    torchtitan-ascend-ci:a2 bash
+    -v "$PWD":/workspace/torchtitan-ascend \
+    torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12 bash
 ```
 
 ### 4. Collect and Check New Tests
@@ -171,7 +169,7 @@ docker run --rm -it --network host --ipc host \
 Run inside the container. For A2 tests, replace `cpu` with the corresponding A2 list target:
 
 ```bash
-cd /opt/torchtitan-ascend
+cd /workspace/torchtitan-ascend
 bash ci/run-testlist.sh cpu --collect-only
 ```
 

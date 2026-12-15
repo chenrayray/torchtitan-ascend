@@ -23,37 +23,33 @@ Qwen3.5 使用门控 DeltaNet 线性注意力（GDN）与全注意力混合堆�
 
 ## 2. 环境安装
 
-按[基础安装](../../INSTALL.md)准备环境，并安装适用于 Ascend 950 的 [FLA NPU wheel](../../INSTALL.md#fla-npu)。
+按[基础安装](../../INSTALL.md)准备 Ascend 950 环境，在 `torchtitan-ascend/` 根目录执行后续命令。
 
 ## 3. 数据集准备
 
-Debug 配方使用 TorchTitan 内置测试资产 `tests/assets/c4_test/data.json`，无需下载。
+Debug 配方使用 `tests/assets/c4_test/data.json`，无需下载。
 
 0.8B / 正式配方需准备本地文本数据：
 
 ```bash
-cd torchtitan
 hf download allenai/c4 en/c4-train.00000-of-01024.json.gz \
     --repo-type dataset --local-dir ./assets/c4
-cd ..
 ```
 
 ## 4. Tokenizer 下载
 
-Debug 配方使用内置测试 tokenizer（`tests/assets/tokenizer/`，含 Qwen3.5 特殊 token），无需下载。
+Debug 配方使用 `tests/assets/tokenizer/`（含 Qwen3.5 特殊 token），无需下载。
 
 0.8B 配方需下载 Qwen3.5 tokenizer：
 
 ```bash
-cd torchtitan
 python scripts/download_hf_assets.py --repo_id Qwen/Qwen3.5-0.8B \
     --assets tokenizer --local_dir ./assets/hf
-cd ..
 ```
 
 ## 5. 启动训练
 
-按[运行验证](../../INSTALL.md#运行验证)加载训练环境。FLA-NPU wheel 会在 Python 启动时注册算子路径。以下命令设置 `torch.compile` 编译后端。
+`fla-npu` 在 Python 启动时自动注册 `fla_npu_transformer` 算子路径。训练前设置 `torch.compile` 编译后端。
 
 ```bash
 export TORCHINDUCTOR_NPU_BACKEND=triton_experimental
@@ -64,7 +60,6 @@ export TORCHNPU_PRECOMPILE_THREADS=1
 ### 5.1 单卡训练
 
 ```bash
-cd torchtitan
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.qwen3_5 CONFIG=qwen35_debugmodel_npu \
     ./run_train.sh
@@ -77,7 +72,6 @@ MoE 版将 `CONFIG` 换为 `qwen35_debugmodel_moe_npu`。可追加 `--output-dir
 配方默认 `dp_shard=-1`，修改 `NGPU` 即可运行 2 / 4 / 8 卡纯 FSDP2：
 
 ```bash
-cd torchtitan
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
     ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.qwen3_5 CONFIG=qwen35_debugmodel_npu \
@@ -93,7 +87,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 | expert_parallel（EP，MoE） | 1（专家参数随 dp_shard 分片） |
 | TP / PP / CP / EP | 1 / 1 / 1 / 1 |
 
-HSDP、EP、TP 等并行组合需构建自定义配方（保存为如 `torchtitan/my_config.py`，以 `MODULE=my_config CONFIG=<函数名>` 启动）。以 MoE 为例：
+将以下 MoE 配方保存为 `my_config.py`，用 `MODULE=my_config CONFIG=<函数名>` 选择 HSDP、EP 或 TP 配置。
 
 ```python
 from torchtitan_ascend_recipes.models.qwen3_5 import qwen35_debugmodel_moe_npu

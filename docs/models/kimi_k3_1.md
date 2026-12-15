@@ -15,7 +15,7 @@ Kimi K3.1 使用 Kimi Delta Attention（KDA）和 DeepSeek Sparse Attention（DS
 | `kimi-k3.1-23B` MXFP8 Dense + MoE | 同 23B 基线 | 上述 Dense 和路由专家投影使用 MXFP8 | 同上 | `torchtitan_ascend_recipes.models.kimi_k3_1` | `kimi_k3_1_23B_mxfp8_npu` | 同上 |
 | `kimi-k3.1-pro` 全量模型 | 约 2.780T / 104.37B | MoE，93 层、896 个路由专家、top-16 | 默认 2048 tokens，每张图像最多 256 个 patch token | `torchtitan_ascend_recipes.models.kimi_k3_1` | `kimi_k3_1_pro_npu` | 外置 CC-12M 图文训练数据 |
 
-23B 配方为本仓自定义规模模型，Pro 配方则对齐 Kimi K3.1 Pro 的全量模型尺寸。[Kimi K3.1 Pro 配置](https://huggingface.co/moonshotai/Kimi-K3.1-Pro/blob/main/config.json)
+23B 配方为本仓自定义规模模型，Pro 配方则对齐 Kimi K3.1 Pro 的全量模型尺寸（见 [Kimi K3.1 Pro 配置](https://huggingface.co/moonshotai/Kimi-K3.1-Pro/blob/main/config.json)）。
 
 ### 1.2 特性支持
 
@@ -32,55 +32,42 @@ Kimi K3.1 使用 Kimi Delta Attention（KDA）和 DeepSeek Sparse Attention（DS
 
 ## 2. 环境安装
 
-按[基础安装](../../INSTALL.md)准备环境，并安装适用于 Ascend 950 的 [FLA NPU wheel](../../INSTALL.md#fla-npu)。
-
-将 `torchtitan-ascend` 和 `torchtitan` 的实际项目路径设为环境变量。
-
-```bash
-export ASCEND_REPO=/absolute/path/to/torchtitan-ascend
-export TORCHTITAN_SRC=/absolute/path/to/torchtitan
-```
+按[基础安装](../../INSTALL.md)准备 Ascend 950 环境，在 `torchtitan-ascend/` 根目录执行后续命令。
 
 ### 安装 DSA 训练算子
 
-执行以下命令构建 Sparse Flash Attention Grad（SFAG）、SparseLightningIndexerGradKLLoss 融合算子，以支持 Kimi K3.1 模型所需的尺寸配置。
+构建 Sparse Flash Attention Grad（SFAG）和 SparseLightningIndexerGradKLLoss 融合算子，支持 Kimi K3.1 所需的尺寸配置。
 
 ```bash
-git clone --branch v9.2.0 https://gitcode.com/cann/ops-transformer.git
-git -C ops-transformer apply "$ASCEND_REPO/fixes/ops-transformer/sfag-query-heads.patch"
-cd ops-transformer
-git fetch --depth=1 origin 3394700121e069f9974d82a0f9285507c3076770
-git restore --source=FETCH_HEAD --worktree -- attention/sparse_lightning_indexer_grad_kl_loss/op_kernel/arch35
-bash build.sh --pkg --soc=ascend950 --vendor_name=kimik31_dsa \
-    --ops=sparse_flash_attention_grad,sparse_lightning_indexer_grad_kl_loss -j64
+git clone --branch v9.2.0 https://gitcode.com/cann/ops-transformer.git ../ops-transformer
+git -C ../ops-transformer apply < fixes/ops-transformer/sfag-query-heads.patch
+git -C ../ops-transformer fetch --depth=1 origin 3394700121e069f9974d82a0f9285507c3076770
+git -C ../ops-transformer restore --source=FETCH_HEAD --worktree -- attention/sparse_lightning_indexer_grad_kl_loss/op_kernel/arch35
+(cd ../ops-transformer && bash build.sh --pkg --soc=ascend950 --vendor_name=kimik31_dsa \
+    --ops=sparse_flash_attention_grad,sparse_lightning_indexer_grad_kl_loss -j64)
 ```
 
-将生成的 `.run` 包安装到每个训练节点的 CANN 环境中：
+在每个训练节点的 CANN 环境中安装生成的算子包。
 
 ```bash
-bash build_out/cann-ops-transformer-kimik31_dsa_linux-aarch64.run
+bash ../ops-transformer/build_out/cann-ops-transformer-kimik31_dsa_linux-aarch64.run
 ```
 
-### 安装 TileKernels
+### 安装 TileKernels（可选）
 
-执行以下命令，在本仓根目录安装 TileKernels 及配套的 TileLang，为 RMSNorm 和视觉 RoPE 融合算子提供依赖。
-
-```bash
-cd "$ASCEND_REPO"
-python -m pip install -e ".[tilekernels]"
-```
+使用 RMSNorm 和视觉 RoPE 融合算子时，按[可选依赖](../../INSTALL.md#可选依赖)安装 TileKernels 和 TileLang。
 
 ## 3. 数据集准备
 
-23B 系列配方使用 TorchTitan 的 `tests/assets/cc12m_test`，默认启用样本 packing。Pro 配方使用 `cc12m` 流式数据，数据源为 `pixparse/cc12m-wds`。
+23B 系列配方使用 `tests/assets/cc12m_test`，默认启用样本 packing。Pro 配方使用 `cc12m` 流式数据，数据源为 `pixparse/cc12m-wds`。
 
-## 4. Tokenizer下载
+## 4. Tokenizer 准备
 
-上述配方默认使用 TorchTitan 的 Kimi K3 多模态 tokenizer 和自带的 `tests/assets/tokenizer` 测试资产。Pro 配方可通过 `hf_assets_path` 指定兼容的 tokenizer 资产目录。官方 Pro 的 `tiktoken.model` 需要转换成当前加载器支持的格式后才能使用。
+上述配方默认使用 Kimi K3 多模态 tokenizer 和 `tests/assets/tokenizer`。Pro 配方可通过 `hf_assets_path` 指定兼容的 tokenizer 资产目录。官方 Pro 的 `tiktoken.model` 需要转换成当前加载器支持的格式后才能使用。
 
 ## 5. 启动训练
 
-FLA-NPU wheel 会在 Python 启动时注册算子路径。在训练 shell 中加载第 2 节安装的 DSA 训练算子，并设置编译环境变量。
+加载第 2 节安装的 DSA 训练算子并设置编译环境。`fla-npu` 在 Python 启动时自动注册 `fla_npu_transformer` 算子路径。
 
 ```bash
 KIMI_DSA_OPP="$ASCEND_HOME_PATH/opp/vendors/kimik31_dsa_transformer"
@@ -93,7 +80,7 @@ export TORCHNPU_PRECOMPILE_THREADS=1
 
 ### 5.1 单卡训练
 
-单卡示例使用 17 层、32 个路由专家的多模态 `debugmodel` 和全量激活重计算。将以下配方保存为 `$TORCHTITAN_SRC/k31_single.py`。[模型规格](../../torchtitan_ascend/models/kimi_k3_1/flavors.py)
+单卡示例使用 17 层、32 个路由专家的多模态 `debugmodel`（[模型规格](../../torchtitan_ascend/models/kimi_k3_1/flavors.py)）和全量激活重计算。将以下配方保存为 `k31_single.py`。
 
 ```python
 from torchtitan.components.data.multimodal.mm_datasets import MMSamplePackingConfig
@@ -120,7 +107,6 @@ def train_config():
 ```
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=k31_single CONFIG=train_config ./run_train.sh
 ```
@@ -129,7 +115,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 ### 5.2 多卡训练
 
-以 **23B 模型、单机 8 卡纯 FSDP 配置**为例。将以下配方保存为 `$TORCHTITAN_SRC/k31_fsdp8.py`。
+以 **23B 模型、单机 8 卡纯 FSDP 配置**为例。将以下配方保存为 `k31_fsdp8.py`。
 
 ```python
 from torchtitan.config.parallelism import ParallelismConfig
@@ -148,7 +134,6 @@ def train_config():
 运行 8 卡训练。
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
     ENTRYPOINT=torchtitan_ascend.train MODULE=k31_fsdp8 CONFIG=train_config \
     ./run_train.sh
@@ -184,7 +169,7 @@ def k31_23b_cp2():
     return apply_cp_transform(config, kda_cp_backend="ulysses")
 ```
 
-KDA 的 `kda_cp_backend` 可选 `ulysses`、`kcp`（状态 AllGather）或 `kcp_p2p`（FSDPTurbo P2P 状态扫描）。要运行 P2P，先按 [K3 上下文并行环境说明](kimi_k3.md#532-上下文并行context-parallel) 使用 pip 安装固定提交的 FSDPTurbo，再在上述配方中设置 `kda_cp_backend="kcp_p2p"`。DSA 继续使用本节的 CP 实现。
+KDA 的 `kda_cp_backend` 可选 `ulysses`、`kcp`（状态 AllGather）或 `kcp_p2p`（FSDPTurbo P2P 状态扫描）。按[可选依赖](../../INSTALL.md#可选依赖)安装 FSDPTurbo 后，设置 `kda_cp_backend="kcp_p2p"` 启用 P2P。DSA 继续使用本节的 CP 实现。
 
 #### 5.3.2 NPU 融合算子
 
@@ -226,9 +211,9 @@ def k31_23b_ep8():
 
 #### 5.3.4 W4A8 量化训练
 
-`kimi_k3_1_23B_w4a8_npu` 在 23B 模型的七个 MoE 层上量化路由专家的 `w13/w2` 投影。依赖版本及安装步骤见 [Kimi K3 §5.3.5 W4A8 量化训练](kimi_k3.md#535-w4a8-量化训练)。如需指定量化层或投影，可在 K3 的示例中将基础配方替换为 `kimi_k3_1_23B_npu()`。[自定义选择范围](kimi_k3.md#自定义选择范围)
+`kimi_k3_1_23B_w4a8_npu` 在 23B 模型的七个 MoE 层上量化路由专家的 `w13/w2` 投影。依赖版本及安装步骤见 [Kimi K3 §5.3.5 W4A8 量化训练](kimi_k3.md#535-w4a8-量化训练)。如需自定义量化层或投影，可将 [K3 示例](kimi_k3.md#自定义选择范围)中的基础配方替换为 `kimi_k3_1_23B_npu()`。
 
-八卡示例使用 FSDP8、EP1，每个数据并行 rank 处理 2304 个 token。将以下配方保存为 `$TORCHTITAN_SRC/k31_w4a8_short.py`。
+八卡示例使用 FSDP8、EP1，每个数据并行 rank 处理 2304 个 token。将以下配方保存为 `k31_w4a8_short.py`。
 
 ```python
 from torchtitan_ascend_recipes.models.kimi_k3_1 import kimi_k3_1_23B_w4a8_npu
@@ -239,7 +224,6 @@ def train_config():
 ```
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
     ENTRYPOINT=torchtitan_ascend.train MODULE=k31_w4a8_short \
     CONFIG=train_config ./run_train.sh
@@ -247,11 +231,10 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 
 #### 5.3.5 MXFP8 量化训练
 
-完成[第 2 节环境安装](#2-环境安装)后，在同一 Python 环境中从 TorchTitan-Ascend 源码根目录安装 MXFP8 实验依赖。
+完成[第 2 节环境安装](#2-环境安装)后，在同一 Python 环境中安装 MXFP8 实验依赖。
 
 ```bash
-cd "$ASCEND_REPO"
-uv pip install -e '.[mxfp8]'
+uv pip install -c constraints.txt --override overrides.txt -e '.[quant]'
 ```
 
 依赖、接入接口与验证入口见 [MXFP8 训练](../features/mxfp8.md)。启用 MoE MXFP8 的配方保留专家权重的原生 `[E,O,I]` 布局。

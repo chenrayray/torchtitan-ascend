@@ -1,132 +1,102 @@
 # 安装指南
 
-## 环境要求
-
-- 硬件与系统：Ascend 950PR&DT系列产品、Linux aarch64。
-- 软件：Python 3.12、CANN 9.2.0 及配套驱动和固件。
-- 构建工具：Git、支持 C++20 的编译器、Clang/LLD 和 zlib 开发库。
-
-| 组件 | 版本 |
-|---|---|
-| PyTorch | `2.15.0+cpu` |
-| Torchvision | `0.29.2+cpu` |
-| torch_npu | `1a25e6bedae48ed57ad2e5c2486d7242d2cea305` |
-| Triton-Ascend | `3.6.0` |
-| TorchTitan | `0.4.0`，提交 `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
-| FLA NPU | `26.11.0.dev20261207+db3d36b` |
-
-各模型的支持范围见[模型与配方](README.md#模型与配方)。
-
-## 准备环境
-
-在同一工作目录中依次执行以下命令，源码分别放在 `torchtitan-ascend/`、`torch_npu/` 和 `torchtitan/`：
+克隆仓库，选择构建 Docker 镜像或在本机安装。后续命令和[模型示例](docs/models/README.md)都在 `torchtitan-ascend/` 根目录执行。
 
 ```bash
-git clone --branch main https://gitcode.com/Ascend/torchtitan-ascend.git
-python3.12 -m venv torchtitan-ascend/.venv
-source torchtitan-ascend/.venv/bin/activate
-python -m pip install uv
+git clone https://gitcode.com/Ascend/torchtitan-ascend.git
+cd torchtitan-ascend
+```
+
+## 构建 Docker 镜像
+
+安装 Docker 和 Buildx 后，按芯片执行其中一条命令，依次指定 Python 和 CANN 版本。
+
+```bash
+bash ci/build.sh a2 3.12 9.2.0  # Ascend 910B
+```
+
+```bash
+bash ci/build.sh a5 3.12 9.2.0  # Ascend 950
+```
+
+[NPU 镜像](ci/Dockerfile.npu) 基于[官方 CANN 镜像](https://www.hiascend.com/developer/ascendhub/detail/17da20d1c2b6493cb38765adeba85884)，包含本项目、带补丁的 torch_npu 和 Triton-Ascend、对应的 FLA 以及 CI 依赖。工作目录为 `/opt/torchtitan-ascend`。构建脚本根据项目版本、芯片以及传入的 Python 和 CANN 版本生成[镜像标签](ci/OVERVIEW.zh.md#镜像信息)。
+
+## 在已有 CANN 环境中安装
+
+在 Ubuntu 22.04 aarch64 上，按芯片安装[驱动和固件](https://www.hiascend.com/hardware/firmware-drivers/community)、[CANN 9.2.0 Toolkit 和对应的 ops 包](https://www.hiascend.com/developer/download/community/result?module=cann)。安装构建工具需要 root 权限。
+
+```bash
+apt-get update
+apt-get install -y git build-essential gawk clang-15 lld-15 zlib1g-dev libzstd-dev libnuma-dev ca-certificates curl wget rsync unzip
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
-
-export UV_OVERRIDE="$(pwd)/torchtitan-ascend/overrides.txt"
-export UV_CONSTRAINT="$(pwd)/torchtitan-ascend/constraints.txt"
-export TORCH_DEVICE_BACKEND_AUTOLOAD=0
 ```
 
-## 安装依赖
-
-### PyTorch
+[安装 uv](https://docs.astral.sh/uv/getting-started/installation/) 后，在仓库根目录创建 Python 3.12 环境，已有独立环境时可直接激活。安装 CPU 版 PyTorch，再编译带补丁的 torch_npu 和 Triton-Ascend。
 
 ```bash
-uv pip install --index-url https://download.pytorch.org/whl/cpu \
-    'torch==2.15.0+cpu' 'torchvision==0.29.2+cpu'
+uv venv --python 3.12 .venv
+source .venv/bin/activate
+uv pip install -c constraints.txt --override overrides.txt \
+    --index-url https://download.pytorch.org/whl/cpu torch torchvision
+bash scripts/build-npu-wheels.sh
 ```
 
-### torch_npu
+如需直接使用 Triton-Ascend 发行版，可在 `build-npu-wheels.sh` 命令末尾加 `--release-triton`。
+
+不同芯片需使用各自独立的环境，按当前芯片安装对应的 FLA 包。FLA wheel 在 Python 启动时自动注册 `fla_npu_transformer` 算子路径。
 
 ```bash
-git clone https://gitcode.com/Ascend/pytorch.git torch_npu
-git -C torch_npu checkout 1a25e6bedae48ed57ad2e5c2486d7242d2cea305
-git -C torch_npu submodule update --init --recursive
-git -C torch_npu apply ../torchtitan-ascend/fixes/torch_npu/storage.patch
-
-cd torch_npu
-uv pip install pyyaml typing-extensions 'setuptools>=81.0.0' wheel cmake numpy ninja nanobind auditwheel
-mkdir -p build/packages
-TORCH_VERSION=2.15.0 MAX_JOBS=16 DISABLE_INSTALL_FXRT=TRUE DISABLE_RPC_FRAMEWORK=TRUE \
-    python setup.py build bdist_wheel
-uv pip install --no-deps dist/torch_npu-*.whl
-cd ..
+# Ascend 910B
+uv pip install -c constraints.txt --override overrides.txt \
+    --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/ flash-linear-attention-npu-a2
 ```
 
-### Triton-Ascend
-
 ```bash
-uv pip install --reinstall-package triton-ascend \
-    --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi \
-    'triton-ascend==3.6.0'
-export TRITON_ASCEND_BISHENGIR_PATH="$(python -c \
-    'import triton; print(triton.__path__[0] + "/backends/ascend/bishengir")')"
-test -x "$TRITON_ASCEND_BISHENGIR_PATH/bin/bishengir-compile"
-
-uv pip install 'cmake>=3.20,<4.0' 'ninja>=1.11.1' wheel setuptools 'pybind11==3.1.0'
-git clone --branch v3.6.0 --single-branch \
-    https://github.com/triton-lang/triton-ascend.git
-git -C triton-ascend checkout --detach 97e8a2be1e46817c359f55c0e6464e49480d0b1f
-git -C triton-ascend apply \
-    ../torchtitan-ascend/fixes/triton-ascend/TA-3-cxx20-launcher.patch \
-    ../torchtitan-ascend/fixes/triton-ascend/zero-stride-store.patch
-
-cd triton-ascend
-MAX_JOBS=16 TRITON_BUILD_WITH_CLANG_LLD=true TRITON_BUILD_PROTON=OFF \
-    TRITON_WHEEL_NAME=triton-ascend TRITON_APPEND_CMAKE_ARGS='-DTRITON_BUILD_UT=OFF' \
-    python setup.py bdist_wheel
-uv pip install --no-deps --force-reinstall dist/triton_ascend-*.whl
-cd ..
+# Ascend 950
+uv pip install -c constraints.txt --override overrides.txt \
+    --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/ flash-linear-attention-npu-a5
 ```
 
-### TorchTitan
+安装本项目时，uv 会自动安装 TorchTitan wheel。
 
 ```bash
-git clone https://github.com/pytorch/torchtitan.git
-git -C torchtitan checkout 45e33cd413b64cb37a7840cfd3c9765d3c639ae1
+uv pip install -c constraints.txt --override overrides.txt -e .
 ```
 
-### FLA NPU
-
-在已安装上述 PyTorch、torch_npu 和 Triton-Ascend 的环境中，从两个仓的共同父目录安装与芯片对应的 wheel。Ascend 950 使用 `flash-linear-attention-npu-a5`，Ascend 910B 使用 `flash-linear-attention-npu-a2`。两个包的版本统一锁定在 [constraints.txt](constraints.txt)。
+运行模型示例还需要 wheel 未包含的文件。以下脚本从 GitHub 下载同版本的源码包，只解压启动脚本、数据下载工具、样例数据和集成测试配方。
 
 ```bash
-uv pip install -c torchtitan-ascend/constraints.txt \
-    --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/ \
-    flash-linear-attention-npu-a5
-python -m fla_npu_opp_manage --status
+bash scripts/install-training-assets.sh
 ```
 
-在 Ascend 910B 上将命令中的包名换成 `flash-linear-attention-npu-a2`。wheel 自带 Python 接口、Stable ABI 库和预编译 OPP。Python 启动时，`fla_npu_opp_env.pth` 会将内置的 `fla_npu_transformer` 注册到 `ASCEND_CUSTOM_OPP_PATH`。 [FLA 源码提交](https://github.com/flashserve/flash-linear-attention-npu/commit/db3d36b36560687f1c119fa155fa6694ab9a4df6)
-
-## 安装本项目
+打开新终端后，先加载 CANN 并激活虚拟环境。
 
 ```bash
-uv pip install -e torchtitan -e torchtitan-ascend
-uv pip check
-```
-
-## 运行验证
-
-在上述工作目录中加载环境并启动单卡 Qwen3 debug 配方：
-
-```bash
-source torchtitan-ascend/.venv/bin/activate
+cd /path/to/torchtitan-ascend
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
-export TORCH_DEVICE_BACKEND_AUTOLOAD=1
-export PET_LOCAL_ADDR=127.0.0.1
-unset PYTORCH_NPU_ALLOC_CONF
-
-cd torchtitan
-ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
-    MODULE=torchtitan_ascend_recipes.models.qwen3 CONFIG=qwen3_debugmodel_npu \
-    ./run_train.sh
+source .venv/bin/activate
 ```
 
-该配方使用内置 tokenizer 和测试数据，运行 10 步。其他模型的依赖、数据和启动方式见[模型与配方](README.md#模型与配方)。
+单机训练时，若主机名无法解析，可在启动命令前加 `PET_LOCAL_ADDR=127.0.0.1`。
+
+## 重点依赖
+
+| 依赖 | 版本或 Git 提交 |
+| --- | --- |
+| torchtitan | `0.4.0` |
+| torch | `2.15.0+cpu` |
+| attn-gym | `0.0.17` |
+| FLA NPU | [`26.11.0.dev20261207+db3d36b`](https://github.com/flashserve/flash-linear-attention-npu/commit/db3d36b36560687f1c119fa155fa6694ab9a4df6) |
+| HyperParallel（可选） | `ec4a291d` |
+| FSDPTurbo（可选） | `c483b053` |
+
+## 可选依赖
+
+| 功能 | 安装方法 |
+| --- | --- |
+| MXFP8 / HIF8 / W4A8 量化 | `uv pip install -c constraints.txt --override overrides.txt -e '.[quant]'` |
+| HyperParallel | `uv pip install -c constraints.txt --override overrides.txt -e '.[hyper-parallel]'`。需要补丁的 FSDP2 配方直接按[补丁说明](fixes/README.md#hyperparallel-fsdp2)安装。 |
+| TorchFT | 在 aarch64 上先按 [TorchFT 源码构建步骤](https://gitcode.com/Ascend/torchft-ascend/blob/10a932dcfebdeeb416d039aefb26ac27be7278fc/INSTALL.md)准备 Rust 和 protoc，再回到本仓执行 `uv pip install -c constraints.txt --override overrides.txt -e '.[ft]'` 一并安装 torchft 及其 Ascend 插件。 |
+| FSDPTurbo | `uv pip install -c constraints.txt --override overrides.txt -e '.[fsdpturbo]'` |
+| TileKernels 和 TileLang | `uv pip install -c constraints.txt --override overrides.txt -e '.[tilekernels]'` |
+| MoonEP / DSA 训练算子 | 分别按 [MoonEP 安装说明](docs/models/kimi_k3.md#安装-moonep可选)和 [DSA 算子构建步骤](docs/models/kimi_k3_1.md#安装-dsa-训练算子)安装。 |

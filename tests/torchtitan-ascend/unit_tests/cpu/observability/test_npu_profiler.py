@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """CPU regressions using real TorchTitan configs and PyTorch schedules.
 
-Run with ``python -m pytest --noconftest tests/torchtitan-ascend/unit_tests/cpu/observability/test_npu_profiler.py``
+Run with ``python -m pytest tests/torchtitan-ascend/unit_tests/cpu/observability/test_npu_profiler.py``
 in an environment matching the TorchTitan baseline. The NPU backend and runtime rank
 queries are mocked; these tests do not validate device traces or snapshots.
 """

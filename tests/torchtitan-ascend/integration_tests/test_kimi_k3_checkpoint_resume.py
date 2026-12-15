@@ -139,8 +139,6 @@ def test_kimi_k3_checkpoint_resume(num_devices):
     pytest.importorskip("torch_npu")
     if not torch.npu.is_available() or torch.npu.device_count() < num_devices:
         pytest.skip(f"requires {num_devices} visible Ascend NPU(s)")
-    if not Path("run_train.sh").is_file() or not Path("torchtitan").is_dir():
-        pytest.fail("run this test from the pinned TorchTitan checkout")
 
     from torch.distributed.checkpoint.format_utils import dcp_to_torch_save
 

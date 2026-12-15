@@ -13,7 +13,7 @@ Muse Spark Open 是 Meta 的多模态混合专家（MoE）Transformer。输入�
 | `muse_spark_debugmodel` | MoE | 上游 tokenizer 与 C4 测试数据 | 4 |
 | `muse_spark_debugmodel_with_cp` | MoE，CP=2 | 上游 tokenizer 与 C4 测试数据 | 4 |
 | `muse_spark_debugmodel_mm` | 多模态 MoE | cc12m-test 图像、合成视频与合成音频 | 8 |
-| `muse_spark_debugmodel_ultradata_lora_sft` | MoE，UltraData LoRA SFT | 本地 UltraData SFT JSONL | 8 |
+| `muse_spark_debugmodel_ultradata_lora_sft` | MoE，UltraData LoRA SFT | UltraData SFT 流式数据 | 8 |
 | `muse_spark_debugmodel_dist_moe_bf16` | Dist-MoE bf16 | 上游 tokenizer 与 C4 测试数据 | 4 |
 
 ### 1.2 特性支持
@@ -27,19 +27,17 @@ Muse Spark Open 是 Meta 的多模态混合专家（MoE）Transformer。输入�
 
 ## 2. 环境安装
 
-按[基础安装](../../INSTALL.md)准备环境。多模态配方额外依赖 `torchvision`。
+完成[基础安装](../../INSTALL.md)后，在 `torchtitan-ascend/` 根目录执行后续命令。多模态配方使用基础环境中的 `torchvision`。
 
 ## 3. 数据集准备
 
-文本 debug 使用上游 `tests/assets/c4_test`，多模态 debug 使用 `cc12m-test` 与合成音视频 fixture，均无需另行下载。UltraData LoRA SFT 默认读取 `./assets/datasets/muse_spark_ultradata/General_Agent_part-*.jsonl`，可用环境变量改路径；词表使用已发布的 Muse Spark tokenizer。
+文本 debug 使用 `tests/assets/c4_test`，多模态 debug 使用 `tests/assets/cc12m_test` 与合成音视频。UltraData LoRA SFT 从 `openbmb/UltraData-SFT-Agent-2609` 流式读取 `General-Agent` 子集。
 
 ## 4. Tokenizer
 
-debug 配方使用上游自带测试 tokenizer，无需下载生产模型 tokenizer。
+UltraData LoRA SFT 需要将官方 Muse Spark tokenizer 放在 `assets/hf/Muse-Spark-Open-816B-A42B/`。其余 debug 配方使用 `tests/assets/tokenizer`。
 
 ## 5. 启动训练
-
-按[运行验证](../../INSTALL.md#运行验证)加载训练环境，从包含 `torchtitan` 的工作目录执行。
 
 确定性对照时额外设置：
 
@@ -50,7 +48,6 @@ export HCCL_DETERMINISTIC=TRUE
 ### 5.1 文本 debug（上游配方）
 
 ```bash
-cd torchtitan
 NGPU=4 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_recipes.tests.models.muse_spark CONFIG=muse_spark_debugmodel \
     ./run_train.sh
@@ -61,7 +58,6 @@ NGPU=4 ENTRYPOINT=torchtitan_ascend.train \
 ### 5.2 多模态 debug（上游配方）
 
 ```bash
-cd torchtitan
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_recipes.tests.models.muse_spark CONFIG=muse_spark_debugmodel_mm \
     ./run_train.sh
@@ -70,7 +66,6 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 ENTRYPOINT=torchtitan_ascend.tr
 ### 5.3 Dist-MoE bf16（Ascend 配方）
 
 ```bash
-cd torchtitan
 NGPU=4 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.muse_spark CONFIG=muse_spark_debugmodel_dist_moe_bf16 \
     ./run_train.sh

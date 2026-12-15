@@ -178,7 +178,7 @@ class AllToAllVDSALatentAttention(
     @dataclass(kw_only=True, slots=True)
     class Config(KimiDSALatentAttention.Config, CPInnerAttention.Config):
         @staticmethod
-        def build_attention_metadata(  # pyrefly: ignore [bad-override]
+        def build_attention_metadata(
             positions: torch.Tensor,
             *,
             padding_mask: torch.Tensor | None = None,

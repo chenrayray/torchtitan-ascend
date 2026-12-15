@@ -23,23 +23,21 @@ DeepSeek V4 采用 Multi-head Latent Attention（MLA）与 Mixture-of-Experts（
 
 ## 2. 环境安装
 
-参考 [torchtitan-ascend 安装指南](https://gitcode.com/Ascend/torchtitan-ascend/blob/refactor%2Fnpu-override/INSTALL.md) 完成环境搭建。`TORCHTITAN_SRC` 为 TorchTitan 源码根目录。
+完成[基础安装](../../INSTALL.md)后，在 `torchtitan-ascend/` 根目录执行后续命令。
 
 ## 3. 数据集准备
 
-使用 TorchTitan 源码内置的 c4_test 测试数据，无需下载。
+使用 `tests/assets/c4_test`，无需下载。
 
 ## 4. Tokenizer 准备
 
-使用配方指定、随源码部署的测试 tokenizer，无需下载。
+使用 `tests/assets/tokenizer`，无需下载。
 
 ## 5. 启动训练
 
 ### 5.1 单卡训练
 
 ```bash
-cd "$TORCHTITAN_SRC"
-source /usr/local/Ascend/ascend-toolkit/cann/set_env.sh
 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.deepseek_v4 CONFIG=deepseek_v4_debugmodel_npu \
     ./run_train.sh
@@ -52,7 +50,6 @@ NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 以下命令默认使用八卡纯 FSDP2（`dp_shard=8`，TP=EP=1）。
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
     ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.deepseek_v4 CONFIG=deepseek_v4_debugmodel_npu \

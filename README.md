@@ -24,23 +24,15 @@
 
 ### 1. 准备环境
 
-按[安装指南](INSTALL.md)准备依赖，并完成[训练环境加载](INSTALL.md#运行验证)。当前安装基线为 Ascend 950PR&DT系列产品、Linux aarch64、Python 3.12 和 CANN 9.2.0，对齐 TorchTitan 0.4.0；完整版本与其他硬件的兼容性入口见安装指南。
+按[安装指南](INSTALL.md)构建对应芯片的镜像，或在已有 CANN 环境中安装。
 
 ### 2. 跑通单卡示例
 
-在 **TorchTitan 源码目录**执行 Qwen3 debug 配方：
-
-```bash
-ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
-    MODULE=torchtitan_ascend_recipes.models.qwen3 CONFIG=qwen3_debugmodel_npu \
-    ./run_train.sh
-```
-
-示例使用内置 tokenizer 和测试数据，随机初始化模型，预期运行 **10 步并正常退出**。
+按 [Qwen3 示例](docs/models/qwen3.md#启动)使用随安装提供的测试数据启动训练，预期运行 10 步后正常退出。
 
 ### 3. 选择模型与数据
 
-通过 `MODULE` 指定 Python 配方模块，通过 `CONFIG` 选择其中返回训练配置的函数。按下方模型文档准备专用依赖与数据；使用本地文本数据可参考 [Qwen3.5 0.8B 数据准备](docs/models/qwen3_5.md#数据准备)和[自定义数据示例](docs/models/qwen3_5.md#自定义数据)。
+通过 `MODULE` 指定 Python 配方模块，通过 `CONFIG` 选择其中返回训练配置的函数。按下方模型文档准备专用依赖与数据；使用本地文本数据可参考 [Qwen3.5 0.8B 数据集准备](docs/models/qwen3_5.md#3-数据集准备)和 [Tokenizer 下载](docs/models/qwen3_5.md#4-tokenizer-下载)。
 
 ## 特性
 
@@ -101,10 +93,10 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 **使用与验证**
 
-- [安装指南](INSTALL.md)：环境、依赖与最小运行验证。
+- [安装指南](INSTALL.md)：镜像构建、本机安装与可选依赖。
 - [模型与配方](docs/models/README.md)：模型依赖、数据准备与训练配置。
 - [性能采集](docs/profiling.md)：性能采集与内存快照。
-- [测试入口](CONTRIBUTING.md#现有测试入口) · [CI 镜像与用例运行](ci/OVERVIEW.zh.md)：检查前提、执行方式与覆盖范围。
+- [运行测试](CONTRIBUTING.md#运行测试) · [CI 镜像与用例运行](ci/OVERVIEW.zh.md)：检查前提、执行方式与覆盖范围。
 
 **开发与扩展**
 
@@ -118,9 +110,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 ## 参与贡献
 
-欢迎改进文档、参与验证和提交代码。没有 NPU 也可以参与文档和满足依赖条件的配置检查。
-
-从[贡献指南](CONTRIBUTING.md)开始，阅读[开发规范](AGENTS.md)，按改动范围完成[静态检查与相关测试](CONTRIBUTING.md#3-验证改动)，并在 [PR](CONTRIBUTING.md#4-提交-pr) 中记录实际验证结果。
+欢迎改进文档、补充测试和提交代码！请阅读[贡献指南](CONTRIBUTING.md)，了解如何运行测试和提交 Pull Request。
 
 ## 免责声明
 

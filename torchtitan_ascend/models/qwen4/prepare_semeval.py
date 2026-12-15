@@ -8,6 +8,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 SOURCE_PATHS = {
     "train": (
@@ -95,7 +96,7 @@ def render(model, splits):
     encoder = get_class_from_dynamic_module(
         "encoding_qwen4.Qwen4ChatEncoder", str(model), local_files_only=True
     )(tokenizer)
-    samples = []
+    samples: list[dict[str, Any]] = []
     for row in splits["train"]:
         completion = {"role": "assistant", "content": str(int(row["validity"]))}
         ids, labels = encoder.render_tokens_and_labels(
@@ -106,7 +107,7 @@ def render(model, splits):
     usable = len(samples) // BATCH_SIZE * BATCH_SIZE
     if usable != 792:
         raise ValueError("Tokenizer or input differs from the validated 792-row recipe")
-    output = {"train": samples[:usable]}
+    output: dict[str, list[dict[str, Any]]] = {"train": samples[:usable]}
     for split_name in ("dev", "test"):
         output[split_name] = [
             {

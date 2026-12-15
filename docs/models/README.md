@@ -1,6 +1,12 @@
 # 模型与配方索引
 
-本索引列出本仓提供的模型使用文档和 Ascend 配方，不以是否具有本地模型实现目录判断模型可用性。配方用途不等于正式支持承诺；具体依赖、运行条件、限制和验证证据见各模型文档，支持状态遵循[维护策略](../maintenance.md#2-基线与支持状态)。
+完成[基础安装](../../INSTALL.md)后，进入仓库根目录。各模型文档中的命令和相对路径都以此目录为准。
+
+```bash
+cd /path/to/torchtitan-ascend
+```
+
+按模型文档准备专用依赖和数据。模型支持状态见[维护策略](../maintenance.md#2-基线与支持状态)。
 
 | 模型文档 | 实现来源 | 配方源码 | 配方用途 |
 |---|---|---|---|
@@ -20,4 +26,4 @@
 | [GPT-OSS](gpt-oss.md) | 本地 GPT-OSS 实现，复用上游组件 | [gpt_oss.py](../../torchtitan_ascend_recipes/models/gpt_oss.py) | debug packed 文本短程运行及 TP/EP 配置 |
 | [FLUX](flux.md) | 复用 TorchTitan FLUX | [flux.py](../../torchtitan_ascend_recipes/models/flux.py) | debug 最小运行与配置派生 |
 
-先完成[基础安装](../../INSTALL.md)，再按模型文档准备专用依赖和数据。配方组织、启动接口及旧模块路径迁移见[配方说明](../../torchtitan_ascend_recipes/README.md)。
+配方组织、启动接口及旧模块路径迁移见[配方说明](../../torchtitan_ascend_recipes/README.md)。

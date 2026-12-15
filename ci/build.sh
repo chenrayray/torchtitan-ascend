@@ -3,44 +3,47 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: $0 <cpu|a2> [image:tag] [docker build options...]"
+    echo "Usage: $0 cpu <python-version> [docker build options...]"
+    echo "       $0 <a2|a5> <python-version> <cann-version> [docker build options...]"
     echo 'Environment: PLATFORM (default linux/arm64), MAX_JOBS (default 32),'
     echo '             CORPORATE_CA_FILE (PEM to trust inside the image)'
-    echo '             ASCEND_REPO (default https://gitcode.com/Ascend/torchtitan-ascend.git),'
-    echo '             ASCEND_BRANCH (default main)'
 }
-if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
-    usage
-    exit 0
-fi
-if [[ $# -eq 0 ]]; then
+target=${1:-}
+case "$target" in
+    -h|--help) usage; exit 0 ;;
+    cpu) ;;
+    a2) chip=910b ;;
+    a5) chip=950 ;;
+    *) usage >&2; exit 2 ;;
+esac
+if [[ ${2:-} != [0-9]* || ( $target != cpu && ${3:-} != [0-9]* ) ]]; then
     usage >&2
     exit 2
 fi
-target="$1"
-shift
-case "$target" in
-    cpu|a2) ;;
-    *) usage >&2; exit 2 ;;
-esac
-image="torchtitan-ascend-ci:$target"
-if [[ $# -gt 0 && "$1" != -* ]]; then
-    image="$1"
-    shift
-fi
+
+repo_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+version=$(<"$repo_dir/assets/version.txt")
+python_version=$2
+shift 2
 platform="${PLATFORM:-linux/arm64}"
-if [[ "$target" == a2 && "$platform" != linux/arm64 ]]; then
-    echo 'The A2 target requires PLATFORM=linux/arm64.' >&2
-    exit 2
+if [[ $target == cpu ]]; then
+    dockerfile=ci/Dockerfile.cpu
+    tag="$version-cpu-bookworm-py$python_version"
+    build_args=("$@")
+else
+    if [[ $platform != linux/arm64 ]]; then
+        echo "The $target target requires PLATFORM=linux/arm64." >&2
+        exit 2
+    fi
+    cann_version=$1
+    shift
+    dockerfile=ci/Dockerfile.npu
+    tag="$version-cann$cann_version-$chip-ubuntu22.04-py$python_version"
+    build_args=(--build-arg "MAX_JOBS=${MAX_JOBS:-32}" "$@"
+                --build-arg "CANN_VERSION=$cann_version" --build-arg "DEVICE=$target")
 fi
 
-ascend_repo="${ASCEND_REPO:-https://gitcode.com/Ascend/torchtitan-ascend.git}"
-ascend_branch="${ASCEND_BRANCH:-main}"
-build_args=(--build-arg "ASCEND_REPO=$ascend_repo"
-            --build-arg "ASCEND_BRANCH=$ascend_branch")
-
-# The corporate gateway inspects TLS, so pip/uv need its root CA. Pass it as a
-# build arg; the Dockerfile installs it only when the value is non-empty.
+# The corporate gateway inspects TLS, so pip/uv need its root CA.
 ca_file="${CORPORATE_CA_FILE:-}"
 if [[ -z "$ca_file" ]]; then
     for candidate in \
@@ -62,8 +65,6 @@ else
     echo "No corporate CA found; the image will not trust a TLS-inspecting proxy." >&2
 fi
 
-repo_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-exec docker build --platform "$platform" --target "$target" \
-    --build-arg "MAX_JOBS=${MAX_JOBS:-32}" \
-    -f "$repo_dir/ci/Dockerfile" -t "$image" "$@" \
-    "${build_args[@]}" "$repo_dir"
+exec docker build --platform "$platform" -f "$repo_dir/$dockerfile" \
+    -t "torchtitan-ascend:$tag" "${build_args[@]}" \
+    --build-arg "PYTHON_VERSION=$python_version" "$repo_dir"

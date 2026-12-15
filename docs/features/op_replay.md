@@ -54,8 +54,7 @@
 
 ## 依赖与初始化
 
-- 基础环境按 [INSTALL](../../INSTALL.md) 准备；FSDPTurbo 是显式选择本特性时才需要的可选依赖。
-- 使用 FSDPTurbo 主仓 `main` 上包含 [提交 `c483b05`](https://gitcode.com/Ascend/FSDPTurbo/commit/c483b053b1adcc34cd08db2c1b75e579604fc368) 的版本。
+- 按[安装指南](../../INSTALL.md#可选依赖)安装 FSDPTurbo。
 - 每个训练进程加载 NPU 后端后，在训练组件首次使用 Turbo 设备接口前，由启动代码调用 `set_accelerator_compatible(torch.npu)`。
 - 当前标准 `torchtitan_ascend.train` 入口不会自动安装 Turbo 设备代理；安装 Turbo 包本身也不完成这一步初始化。
 

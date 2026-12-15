@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+# SPDX-License-Identifier: Apache-2.0
+ARG PYTHON_VERSION=3.12
+ARG CANN_VERSION=9.2.0
+ARG DEVICE=a2
+
+FROM ascendai/cann:${CANN_VERSION}-910b-ubuntu22.04-py${PYTHON_VERSION} AS a2-base
+ENV CI_DEVICE=a2 TORCH_NPU_DEVICE_CAPABILITY=8.0
+
+FROM ascendai/cann:${CANN_VERSION}-950-ubuntu22.04-py${PYTHON_VERSION} AS a5-base
+ENV CI_DEVICE=a5
+
+FROM ${DEVICE}-base
+SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
+ARG CORPORATE_CA=
+ARG TORCH_DEVICE_BACKEND_AUTOLOAD=0
+ENV VIRTUAL_ENV=/opt/venv UV_SYSTEM_CERTS=1
+ENV PATH=/opt/venv/bin:${PATH}
+WORKDIR /opt/torchtitan-ascend
+COPY requirements*.txt constraints.txt overrides.txt ./
+COPY ci/install-common.sh ci/
+RUN --mount=type=cache,target=/root/.cache bash ci/install-common.sh \
+    gawk clang-15 lld-15 zlib1g-dev libzstd-dev libnuma-dev
+
+ARG MAX_JOBS=32
+COPY scripts/build-npu-wheels.sh scripts/
+COPY fixes/ fixes/
+# Link the backends against CANN stubs during a build without a mounted driver.
+RUN --mount=type=cache,target=/root/.cache source /usr/local/Ascend/ascend-toolkit/set_env.sh \
+    && devlib=$(find "$ASCEND_HOME_PATH" -type d -path '*/devlib/linux/aarch64' -print -quit) \
+    && LD_LIBRARY_PATH="$devlib:${LD_LIBRARY_PATH:-}" bash scripts/build-npu-wheels.sh \
+    && uv pip install -c constraints.txt --override overrides.txt \
+        --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/ "flash-linear-attention-npu-$CI_DEVICE"
+
+COPY . .
+RUN --mount=type=cache,target=/root/.cache uv pip install -c constraints.txt --override overrides.txt --no-build-isolation -e . \
+    && bash scripts/install-training-assets.sh /opt/torchtitan
+RUN --mount=type=cache,target=/root/.cache uv pip install -c constraints.txt --override overrides.txt --no-deps --group ci
+
+ENTRYPOINT ["bash", "/opt/torchtitan-ascend/ci/entrypoint.sh"]
+CMD ["bash"]

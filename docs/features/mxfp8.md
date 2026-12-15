@@ -7,10 +7,10 @@
 完成[基础安装](../../INSTALL.md)，使用 Ascend 950。在本仓根目录安装 MXFP8 依赖：
 
 ```bash
-uv pip install -e '.[mxfp8]'
+uv pip install -c constraints.txt --override overrides.txt -e '.[quant]'
 ```
 
-该 extra 固定 TorchAO `0.18.0` 和 TorchAO-Ascend 的 `torchao-ascend-1201` tag。插件提供 grouped GEMM 的 `EOI` 权重布局支持。依赖项目见 [TorchAO-Ascend](https://gitcode.com/Ascend/torchao-ascend)。
+该 extra 在 [`pyproject.toml`](../../pyproject.toml) 中固定匹配的 TorchAO 与 [TorchAO-Ascend](https://gitcode.com/Ascend/torchao-ascend) 版本，提供 grouped GEMM 的 `EOI` 权重布局支持。
 
 ## 接入方式
 
@@ -42,12 +42,12 @@ config = apply_transforms(
 
 ## 验证入口
 
-完成所选模型的基础依赖安装后，从本仓根目录运行 CPU 检查，`TORCHTITAN_SRC` 指向所选上游源码：
+按[测试指南](../../tests/README.md#cpu)准备 CPU 环境，在仓库根目录运行测试。
 
 ```bash
-PYTHONPATH="$TORCHTITAN_SRC:$PWD" python -m pytest --noconftest \
-    tests/unit_tests/cpu/test_deepseek_v4_1_mxfp8.py \
-    tests/unit_tests/cpu/test_mxfp8_linear_config.py -q
+python -m pytest \
+    tests/torchtitan-ascend/unit_tests/cpu/models/deepseek_v4_1/test_deepseek_v4_1_mxfp8.py \
+    tests/torchtitan-ascend/unit_tests/cpu/config/test_mxfp8_linear_config.py -q
 ```
 
 DeepSeek 配置测试只省略已有 NPU 算子 override 的激活，实际执行配方、量化 transform 和 BF16 专家 override；Linear CPU 用例验证参数布局与原生计算边界，不执行 MXFP8 kernel。
@@ -55,10 +55,10 @@ DeepSeek 配置测试只省略已有 NPU 算子 override 的激活，实际执�
 在满足依赖的 Ascend 950 环境，从本仓根目录运行组件对照和真实双卡 EP：
 
 ```bash
-PYTHONPATH="$TORCHTITAN_SRC:$PWD" python -m pytest --noconftest \
-    tests/test_mxfp8_grouped_ep.py -k projection -q -rs
-PYTHONPATH="$TORCHTITAN_SRC:$PWD" torchrun --standalone --nproc-per-node=2 \
-    -m pytest --noconftest tests/test_mxfp8_grouped_ep.py \
+python -m pytest \
+    tests/torchtitan-ascend/unit_tests/gpu/distributed/test_mxfp8_grouped_ep.py -k projection -q -rs
+torchrun --standalone --nproc-per-node=2 \
+    -m pytest tests/torchtitan-ascend/unit_tests/gpu/distributed/test_mxfp8_grouped_ep.py \
     -k test_mxfp8_native_dispatcher_ep2 -q -rs
 ```
 

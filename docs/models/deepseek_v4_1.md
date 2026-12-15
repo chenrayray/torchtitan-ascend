@@ -2,7 +2,7 @@
 
 ## 安装
 
-完成[基础安装](../../INSTALL.md)。当前适配基于 TorchTitan `v0.4.0`（`45e33cd413b64cb37a7840cfd3c9765d3c639ae1`），无需额外安装模型专用算子包；`deepseek_v4_1_debugmodel_head512_npu` 与可选融合路径的依赖见下文。
+完成[基础安装](../../INSTALL.md)后，在 `torchtitan-ascend/` 根目录执行后续命令。默认配方无需额外安装模型专用算子包。`deepseek_v4_1_debugmodel_head512_npu` 与可选融合路径的依赖见下文。
 
 选择 Hyper 配方时，按 [HyperParallel FSDP2 安装步骤](../../fixes/README.md#hyperparallel-fsdp2) 准备固定版本和补丁。
 
@@ -54,14 +54,11 @@ for override_fn in (npu_csa_with_indexer_kl, npu_quant_lightning_indexer):
 
 ## 数据准备
 
-上述配方使用上游自带 tokenizer 和 C4 测试数据，无需下载。
+默认使用 `tests/assets/tokenizer` 和 `tests/assets/c4_test`，无需下载。
 
 ## 启动
 
-按[运行验证](../../INSTALL.md#运行验证)加载训练环境，从包含 `torchtitan` 的工作目录执行：
-
 ```bash
-cd torchtitan
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.deepseek_v4_1 \
     CONFIG=deepseek_v4_1_debugmodel_npu \

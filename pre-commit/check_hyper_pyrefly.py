@@ -67,7 +67,6 @@ def main():
                 "check",
                 str(root / "torchtitan_ascend/extensions/hyper_parallel/**/*.py"),
                 str(root / "torchtitan_ascend/models/deepseek_v4_1/hp_fsdp.py"),
-                str(root / "tests/extensions/hyper-parallel/**/*.py"),
                 "--config",
                 str(config_path),
                 "--search-path",

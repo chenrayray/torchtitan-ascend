@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+# SPDX-License-Identifier: Apache-2.0
+ARG PYTHON_VERSION=3.12
+FROM python:${PYTHON_VERSION}-slim-bookworm
+
+ARG CORPORATE_CA=
+ENV CI_DEVICE=cpu VIRTUAL_ENV=/opt/venv UV_SYSTEM_CERTS=1
+ENV PATH=/opt/venv/bin:${PATH}
+WORKDIR /opt/torchtitan-ascend
+COPY requirements*.txt constraints.txt overrides.txt ./
+COPY ci/install-common.sh ci/
+RUN --mount=type=cache,target=/root/.cache bash ci/install-common.sh clang-15 libomp-15-dev
+# GCC 12 crashes on the SVE headers in PyTorch Inductor builds.
+ENV CXX=clang++-15
+
+COPY . .
+RUN --mount=type=cache,target=/root/.cache uv pip install -c constraints.txt --override overrides.txt --no-build-isolation -e . \
+    && bash scripts/install-training-assets.sh /opt/torchtitan
+# Read the HyperParallel pin from the project extra. Base requirements are already installed.
+RUN --mount=type=cache,target=/root/.cache uv pip install -c constraints.txt --override overrides.txt --no-deps \
+    --group ci-cpu --no-build-isolation -r pyproject.toml --extra hyper-parallel --excludes requirements.txt
+
+ENTRYPOINT ["bash", "/opt/torchtitan-ascend/ci/entrypoint.sh"]
+CMD ["bash"]

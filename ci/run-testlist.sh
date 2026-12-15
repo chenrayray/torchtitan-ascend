@@ -55,32 +55,30 @@ WORKDIR="${WORKDIR:-/opt/torchtitan}"
 cd "$WORKDIR" || { echo "ERROR: workdir $WORKDIR not found" >&2; exit 2; }
 
 source_dir="$(cd "$HERE/.." && pwd)"
-# Suppress the old NPU startup hook only while installing the checkout.
-PYTHONPATH= TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -m pip install --no-deps -e "$source_dir"
-if [[ "$TARGET" == cpu || "$TARGET" == a2-2card ]]; then
-    PYTHONPATH= TORCH_DEVICE_BACKEND_AUTOLOAD=0 bash "$HERE/install-test-deps.sh" "${TARGET%%-*}"
+# GitCode runs the workflow from main against a prebuilt image.
+# Refresh the PR's test dependencies there and keep local image runs offline.
+test_deps=()
+if [[ -n "${ATOMGIT_WORKSPACE:-}" ]]; then
+    case "$TARGET" in
+        cpu) test_deps=(--group ci-cpu -r pyproject.toml --extra hyper-parallel --excludes requirements.txt) ;;
+        a2-2card) test_deps=(--group ci) ;;
+    esac
 fi
+uv pip install --directory "$source_dir" --python "$(command -v python)" \
+    -c constraints.txt --override overrides.txt --no-build-isolation --no-deps -e . "${test_deps[@]}"
+
 if [[ "$TARGET" == a2* ]]; then
     # Overlay the upstream-mirror tree only. Entries under tests/torchtitan-ascend/
     # run directly from the repository checkout instead of being copied, so
     # repository files never shadow upstream ones and integration assets stay at
     # their repository-relative paths (see tests/README.md).
     cp -a "$source_dir/tests/torchtitan/." ./tests/
-    cp -a "$source_dir/tests/conftest.py" ./tests/conftest.py
+    device=gpu
 else
     cp -a "$source_dir/tests/torchtitan/unit_tests/cpu/." ./tests/unit_tests/cpu/
+    device=cpu
 fi
-
-# Apply patches in the same Python process that collects and runs the tests.
-run_pytest() {
-    python -c '
-from torchtitan_ascend import setup
-setup()
-import pytest
-import sys
-sys.exit(pytest.main(sys.argv[1:]))
-' "$@"
-}
+cp "$source_dir/tests/conftest.py" ./tests/
 
 # Run one source of test cases in batches.
 run_batched() {
@@ -104,10 +102,14 @@ run_batched() {
                 batch+=("$one")
             done < "$part"
             echo "[run-testlist] batch $num_batches: running ${#batch[@]} entries"
-            if run_pytest "$@" -vv -rfEs --color=no "${batch[@]}" 2>&1 | tee "$batch_log"; then
-                :
+            if python -m pytest "$@" -vv -rfEs --color=no "${batch[@]}" 2>&1 | tee "$batch_log"; then
+                touch "$PARTS_DIR/selected"
             else
                 batch_status=$?
+                # A pytest filter can deselect an entire batch.
+                if [[ $batch_status == 5 ]] && grep -q 'deselected' "$batch_log"; then
+                    continue
+                fi
                 printf '\nBatch %s (%s entries), exit code %s\n' \
                     "$num_batches" "${#batch[@]}" "$batch_status" >> "$failure_summary"
                 # Pytest can print a usage error on the same line as its collection status.
@@ -134,15 +136,9 @@ batch_log="$PARTS_DIR/batch.log"
 : > "$failure_summary"
 
 run_batched "$CASES" "$WORKDIR" "$@"
-if [[ "$TARGET" == cpu ]]; then
-    (cd "$source_dir" && find tests/torchtitan-ascend/unit_tests/cpu -name 'test_*.py' | sort) \
-        > "$PARTS_DIR/ascend-cases.txt"
-    run_batched "$PARTS_DIR/ascend-cases.txt" "$source_dir" --noconftest "$@"
-else
-    (cd "$source_dir" && find tests/torchtitan-ascend/unit_tests/gpu -name 'test_*.py' | sort) \
-        > "$PARTS_DIR/ascend-cases.txt"
-    run_batched "$PARTS_DIR/ascend-cases.txt" "$source_dir" "$@"
-fi
+(cd "$source_dir" && find "tests/torchtitan-ascend/unit_tests/$device" -name 'test_*.py' | sort) \
+    > "$PARTS_DIR/ascend-cases.txt"
+run_batched "$PARTS_DIR/ascend-cases.txt" "$source_dir" "$@"
 
 ASCEND_COUNT="$(wc -l < "$PARTS_DIR/ascend-cases.txt")"
 
@@ -150,6 +146,10 @@ if [[ -s "$failure_summary" ]]; then
     echo
     echo '[run-testlist] ===== failed batches (full pytest output above) ====='
     cat "$failure_summary"
+    exit 1
+fi
+if [[ ! -f "$PARTS_DIR/selected" ]]; then
+    echo "ERROR: no tests selected" >&2
     exit 1
 fi
 

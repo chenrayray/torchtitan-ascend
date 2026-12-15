@@ -6,47 +6,44 @@
 
 | 目标 | 镜像名称 | 基础镜像 |
 | ------ | ------ | ------ |
-| CPU | `torchtitan-ascend-ci:cpu` | `python:3.12-slim-bookworm` |
-| A2 NPU | `torchtitan-ascend-ci:a2` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
+| CPU | `torchtitan-ascend:0.4.0-cpu-bookworm-py3.12` | `python:3.12-slim-bookworm` |
+| Ascend 910B（`a2`） | `torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
+| Ascend 950（`a5`） | `torchtitan-ascend:0.4.0-cann9.2.0-950-ubuntu22.04-py3.12` | `ascendai/cann:9.2.0-950-ubuntu22.04-py3.12` |
 
-构建入口为 `ci/build.sh`，Dockerfile 为 `ci/Dockerfile`，默认架构为 `linux/arm64`。镜像将 TorchTitan 安装到 `/opt/torchtitan`，在 `/opt/torchtitan-ascend` 预装本仓及依赖，作为基础环境；测试在 `/opt/torchtitan` 下执行。
+[CPU 镜像](Dockerfile.cpu) 和 [NPU 镜像](Dockerfile.npu) 共用[基础依赖安装步骤](install-common.sh)。A2 和 A5 分别使用对应的 CANN 基础镜像和 FLA 包。修改项目代码时，Docker 可复用已安装的依赖和编译好的后端。
 
-构建时默认从[官方仓库](https://gitcode.com/Ascend/torchtitan-ascend)的 `main` 分支准备基础环境。镜像可重复使用；每次测试使用流水线检出的待测代码、脚本和清单。
+镜像工作目录为 `/opt/torchtitan-ascend`。CI 在 `/opt/torchtitan` 运行上游测试，在本仓根目录运行本仓测试。
 
-| 组件 | 版本 |
-| ------ | ------ |
-| Python | 3.12 |
-| PyTorch / torchvision | `2.15.0+cpu` / `0.29.2+cpu` |
-| TorchTitan | v0.4.0，提交 `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
-| pytest | `8.3.5` |
-| A2 依赖 | CANN `9.2.0`、torch_npu、Triton-Ascend、`fla_npu`（`ascend910b`） |
-
-A2 依赖的固定提交和安装步骤见 [install.sh](install.sh)。
+[运行依赖](../requirements.txt)和[开发依赖](../requirements-dev.txt)共用[版本约束](../constraints.txt)。NPU 源码构建提交与补丁见 [build-npu-wheels.sh](../scripts/build-npu-wheels.sh) 和 [fixes/README.md](../fixes/README.md)。
 
 ## 构建镜像
 
-在 aarch64 构建机的仓库根目录执行，主机需已安装 Docker，并能访问远端源码仓库及依赖下载源。
+在 aarch64 构建机的仓库根目录执行，主机需已安装 Docker，并能访问依赖下载源。
 
 | 构建变量 | 用途 | 默认值 |
 | ------ | ------ | ------ |
-| `ASCEND_REPO` | 本仓的远端 HTTPS 克隆地址 | `https://gitcode.com/Ascend/torchtitan-ascend.git` |
-| `ASCEND_BRANCH` | 克隆源码使用的分支 | `main` |
+| `PLATFORM` | 目标容器架构（NPU 镜像要求 `linux/arm64`） | `linux/arm64` |
 | `MAX_JOBS` | 源码编译并行度，按主机内存调整 | `32` |
 | `CORPORATE_CA_FILE` | 企业 HTTPS 网关的 PEM 格式 CA 证书路径 | 自动查找宿主机证书 |
 
 ```bash
-# 构建 CPU 测试镜像：torchtitan-ascend-ci:cpu
-bash ci/build.sh cpu
+# CPU
+bash ci/build.sh cpu 3.12
 
-# 构建 A2 NPU 测试镜像：torchtitan-ascend-ci:a2
-bash ci/build.sh a2
+# Ascend 910B
+bash ci/build.sh a2 3.12 9.2.0
+
+# Ascend 950
+bash ci/build.sh a5 3.12 9.2.0
 ```
 
-日常代码和用例修改无需重建镜像。依赖或编译环境变化时更新镜像；需要完整重建时可追加 `--no-cache`。
+依次传入目标、Python 版本和 CANN 版本；CPU 构建无需指定 CANN 版本。脚本用这些参数选择基础镜像，并结合[项目版本](../assets/version.txt)生成上表中的标签。
+
+依赖或编译环境变化时更新镜像。完整重建可追加 `--no-cache`。
 
 ## 运行用例
 
-以下命令在容器内执行，使用 `/opt/torchtitan-ascend` 中的代码。流水线应运行本次检出目录中的 `ci/run-testlist.sh`。
+以下命令在容器内执行，使用 `/opt/torchtitan-ascend` 中的代码。流水线运行待测提交中的 `ci/run-testlist.sh`。
 
 | 目标 | 用例清单 |
 | ------ | ------ |
@@ -73,16 +70,16 @@ bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 
 ### 单测专用依赖
 
-[install-test-deps.sh](install-test-deps.sh) 管理单元测试专用的 Python 依赖。镜像构建使用该脚本预装依赖，CPU 和 A2 双卡测试在执行用例前调用同一脚本，安装缺失或版本不符的包。CPU 测试安装 TorchAO 和 Dist-MoE，A2 双卡测试安装 TorchAO。
+CPU 和 NPU 镜像均安装 `ci` 依赖组中的 TorchAO。CPU 镜像还安装 `ci-cpu` 组中的 Triton、Dist-MoE 和项目可选依赖 HyperParallel。版本统一在 [pyproject.toml](../pyproject.toml) 声明，安装使用 `--no-deps` 跳过加速器运行时依赖。
 
-新增用例需要额外的 Python 包时，在该脚本中固定版本和安装来源，并声明适用的测试目标。安装使用 `--no-deps`，用例实际需要的其他依赖也应明确声明。依赖外部数据或服务的用例，只有在 CI 可稳定访问所需资源时才纳入清单。
+在 GitCode 的 CPU 和 A2 双卡任务中，[`ci/run-testlist.sh`](run-testlist.sh) 按 PR 声明的版本安装测试依赖。本地运行清单直接使用镜像中的依赖。
 
 ### 本地验证 CPU
 
 在宿主机执行，使用镜像内 `/opt/torchtitan-ascend` 的代码：
 
 ```bash
-docker run --rm torchtitan-ascend-ci:cpu \
+docker run --rm torchtitan-ascend:0.4.0-cpu-bookworm-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh cpu
 ```
 
@@ -96,7 +93,7 @@ docker run --rm --network host --ipc host \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
-    torchtitan-ascend-ci:a2 \
+    torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
@@ -118,7 +115,7 @@ BATCH=100 bash ci/run-testlist.sh cpu --collect-only
 
 清单脚本跳过空行和注释。每批只执行一次，失败后继续执行后续批次。pytest 输出各批的详细日志，脚本在末尾汇总失败批次和 pytest 的失败或错误信息。如果 pytest 找不到清单中的某个用例，汇总会标明该批未执行。
 
-所有批次无错误时脚本返回 `0`，任一批失败时返回 `1`，脚本参数无效或清单缺失、为空时返回 `2`。跳过的用例以 pytest 的 `skipped` 统计为准。
+使用 `-k` 等条件筛选时，允许单个批次没有匹配项。全部通过时脚本返回 `0`，任一批失败或整轮没有匹配项时返回 `1`，参数无效或清单缺失、为空时返回 `2`。跳过的用例以 pytest 的 `skipped` 统计为准。
 
 ## 新增上游用例
 
@@ -129,7 +126,7 @@ BATCH=100 bash ci/run-testlist.sh cpu --collect-only
 | CPU | `tests/torchtitan/unit_tests/cpu/` | `tests/torchtitan-ascend/unit_tests/cpu/` | `ci/testlists/cpu.txt` |
 | A2 | `tests/torchtitan/unit_tests/gpu/` | `tests/torchtitan-ascend/unit_tests/gpu/` | `ci/testlists/a2-{1,2,8}card.txt` |
 
-清单条目的路径与 CI 实际收集位置一致：`tests/torchtitan/` 的条目写覆盖到上游检出后的路径（去掉 `torchtitan/` 前缀）；`tests/torchtitan-ascend/` 目录无需登记，CI 默认执行该目录下与目标匹配的全部用例。
+在清单中填写测试文件相对于 TorchTitan 根目录的路径，例如把 `tests/torchtitan/unit_tests/...` 写成 `tests/unit_tests/...`。CI 自动运行 `tests/torchtitan-ascend/` 下与目标匹配的全部用例。
 
 在宿主机的本仓个人分支中修改。需要适配时，准备完整测试文件；直接复用固定版本 TorchTitan 已有且无需修改的测试时，只登记清单。CPU 用例应能在未安装 NPU 包的环境中运行。登记前确认测试文件和 node ID 存在于固定版本的上游仓库；可提交必要的同路径适配，新增本仓自定义用例放 `tests/torchtitan-ascend/`（CI 默认执行该目录，无需登记清单）。
 
@@ -149,11 +146,11 @@ tests/unit_tests/cpu/config/test_configurable.py::TestConfigurable::test_valid_c
 
 ### 3. 启动验证容器
 
-在宿主机执行。进入容器后，将 `/opt/torchtitan-ascend` 更新到已推送的待测提交，再执行后续验证。
+在宿主机的本仓根目录执行，将当前目录挂载到 `/workspace/torchtitan-ascend`：
 
 ```bash
 # CPU
-docker run --rm -it torchtitan-ascend-ci:cpu bash
+docker run --rm -it -v "$PWD":/workspace/torchtitan-ascend torchtitan-ascend:0.4.0-cpu-bookworm-py3.12 bash
 ```
 
 ```bash
@@ -163,7 +160,8 @@ docker run --rm -it --network host --ipc host \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
-    torchtitan-ascend-ci:a2 bash
+    -v "$PWD":/workspace/torchtitan-ascend \
+    torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12 bash
 ```
 
 ### 4. 收集并核对新增用例
@@ -171,7 +169,7 @@ docker run --rm -it --network host --ipc host \
 在容器内执行以下命令，A2 用例将 `cpu` 替换为对应的 A2 清单目标：
 
 ```bash
-cd /opt/torchtitan-ascend
+cd /workspace/torchtitan-ascend
 bash ci/run-testlist.sh cpu --collect-only
 ```
 

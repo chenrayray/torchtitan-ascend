@@ -90,8 +90,10 @@ repos:
       require_serial: true
       stages: [pre-commit, pre-merge-commit, pre-push, manual]
       language: python
-      additional_dependencies:
-        - pyrefly == 0.45.1
+      additional_dependencies: &pyrefly-deps
+        - --no-deps
+        - pyrefly == 1.4.1
+        - hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/ec4a291d8590c581dd0fbc55b2eab2db883bb7e1.tar.gz
       args:
         - "--remove-unused-ignores"
         - "--summarize-errors"
@@ -99,8 +101,6 @@ repos:
         - "torchtitan_ascend/extensions/hyper_parallel/**"
         - "--project-excludes"
         - "torchtitan_ascend/models/deepseek_v4_1/hp_fsdp.py"
-        - "--project-excludes"
-        - "tests/extensions/hyper-parallel/**"
 
     - id: hyper-pyrefly-check
       name: Pyrefly (HyperParallel integration)
@@ -110,10 +110,7 @@ repos:
       require_serial: true
       stages: [pre-commit, pre-merge-commit, pre-push, manual]
       language: python
-      additional_dependencies:
-        - --no-deps
-        - pyrefly==1.4.1
-        - hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/ec4a291d8590c581dd0fbc55b2eab2db883bb7e1.tar.gz
+      additional_dependencies: *pyrefly-deps
 
 
 - repo: local

@@ -13,7 +13,7 @@
 
 ## 启动
 
-按[安装指南](../INSTALL.md)安装本项目并加载训练环境，从所选 TorchTitan 源码目录使用上游 `run_train.sh`：
+完成[基础安装](../INSTALL.md)后，在 `torchtitan-ascend/` 根目录运行示例。
 
 ```bash
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \

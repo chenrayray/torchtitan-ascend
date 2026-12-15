@@ -1,0 +1,2 @@
+torchtitan==0.4.0
+attn-gym==0.0.17

@@ -8,3 +8,11 @@ dist/
 outputs/
 # Platform-specific binary provisioned locally or by CI.
 /gitleaks
+
+# Downloaded training scripts and data
+/run_train.sh
+/scripts/download_hf_assets.py
+/tests/assets/
+/tests/integration_tests/
+/assets/hf/
+/assets/c4/

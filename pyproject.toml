@@ -4,43 +4,51 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "torchtitan-ascend"
-version = "0.1.0.dev0"
 description = "Ascend NPU training extensions for TorchTitan"
 requires-python = ">=3.12"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "LICENSE-BSD-3-Clause", "Third_Party_Open_Source_Software_Notice"]
-dependencies = ["torchtitan==0.4.0", "attn-gym==0.0.17"]
+dynamic = ["version", "dependencies"]
 
 [project.optional-dependencies]
-test = ["pytest"]
 tilekernels = [
     "tilelang==0.1.16",
     "tile-kernels @ git+https://github.com/deepseek-ai/TileKernels.git@370fc7fcc09a6f7ea04679ee65c9a9f3b50f4a18",
 ]
-mxfp8 = [
+quant = [
     "torchao==0.18.0",
     "torchao-ascend @ git+https://gitcode.com/Ascend/torchao-ascend.git@torchao-ascend-1201",
 ]
-hif8 = [
-    "torchao==0.18.0",
-    "torchao-ascend @ git+https://gitcode.com/Ascend/torchao-ascend.git@torchao-ascend-1201",
-]
+mxfp8 = ["torchtitan-ascend[quant]"]
+hif8 = ["torchtitan-ascend[quant]"]
+fsdpturbo = ["fsdp-turbo @ git+https://gitcode.com/Ascend/FSDPTurbo.git@c483b053b1adcc34cd08db2c1b75e579604fc368"]
 hyper-parallel = [
-    "hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/ec4a291d8590c581dd0fbc55b2eab2db883bb7e1.tar.gz"
+    "hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/ec4a291d8590c581dd0fbc55b2eab2db883bb7e1.tar.gz",
 ]
-# Match TorchTitan v0.4.0 requirements-dev.txt; runtime dependencies stay above.
-dev = [
-    "expecttest>=0.2.0",
-    "pytest==7.3.2",
-    "pytest-cov",
-    "pre-commit",
-    "pyrefly==0.45.1",
-    "transformers",
-    "numpy",
+ft = [
+    "torchft @ git+https://github.com/meta-pytorch/torchft.git@eff90963bcbb7d85313308fabffd365d449bc93f",
+    "torchft-ascend @ git+https://gitcode.com/Ascend/torchft-ascend.git@10a932dcfebdeeb416d039aefb26ac27be7278fc",
+    # torchft imports LoggingHandler, removed in OpenTelemetry SDK 1.46.
+    "opentelemetry-sdk<1.46",
 ]
-# NPU fault tolerance (TorchFT on HCCL); install torchft-ascend from source.
-ft = ["torchft-ascend"]
+
+[dependency-groups]
+# CPU tests import Triton kernels. NPU environments use triton-ascend instead.
+cpu = ["triton==3.6.0"]
+# CI imports these packages without their optional device runtimes.
+ci = [
+    "torchao @ https://download.pytorch.org/whl/nightly/cpu/torchao-0.19.0.dev20261116%2Bcpu-py3-none-any.whl#sha256=1e3a183d2ed1a56106e8ea8583a38ad5425ed961941584c143f9ca3250581f7d",
+]
+ci-cpu = [
+    {include-group = "cpu"},
+    {include-group = "ci"},
+    "dist-moe @ git+https://github.com/meta-pytorch/dist_moe.git@894d8b87edce5e858deaefd39872f5c5d0676fc1",
+]
+
+[tool.setuptools.dynamic]
+version = {file = "assets/version.txt"}
+dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.packages.find]
 include = ["torchtitan_ascend", "torchtitan_ascend.*", "torchtitan_ascend_recipes", "torchtitan_ascend_recipes.*"]

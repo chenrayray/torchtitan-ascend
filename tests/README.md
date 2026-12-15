@@ -1,15 +1,43 @@
-# tests 目录组织规则
+# 测试指南
 
-本仓测试分两组路径存放：`tests/torchtitan/` 存放与上游同路径测试的本仓修改版，CI 复制到上游检出（`/opt/torchtitan`）后执行；`tests/torchtitan-ascend/` 存放本仓新增测试，CI 直接从本仓检出收集执行。新增或移动测试文件时按本文规则判定位置；测试环境与验证要求见根目录 [AGENTS.md](../AGENTS.md)。
+## 测试环境
+
+在仓库根目录执行以下命令。选择 CPU 或 NPU 环境，安装依赖后按[贡献指南](../CONTRIBUTING.md#运行测试)运行测试。
+
+### CPU
+
+使用 [uv](https://docs.astral.sh/uv/getting-started/installation/) 创建独立的 Python 3.12 环境。
+
+```bash
+uv venv --python 3.12 .venv-cpu
+source .venv-cpu/bin/activate
+uv pip install -c constraints.txt --override overrides.txt \
+    --index-url https://download.pytorch.org/whl/cpu torch torchvision
+uv pip install -c constraints.txt --override overrides.txt \
+    --group cpu -e '.[hyper-parallel]' -r requirements-dev.txt
+```
+
+### NPU
+
+按[安装指南](../INSTALL.md#在已有-cann-环境中安装)安装 TorchTitan-Ascend，在同一环境中安装开发依赖。
+
+```bash
+uv pip install -c constraints.txt --override overrides.txt -r requirements-dev.txt
+```
 
 ## 目录总览
 
+`tests/torchtitan/` 存放本仓修改过的上游测试。CI 将这些文件复制到 TorchTitan 源码目录（`/opt/torchtitan`）后运行。`tests/torchtitan-ascend/` 存放本仓新增测试，CI 直接从本仓收集这些用例。测试环境与验证要求见[开发规范](../AGENTS.md)。
+
+pytest 在 [conftest.py](conftest.py) 中调用 `setup()`。上游多卡测试通过 `spawn` 启动的子进程不执行 `conftest.py`，由 [GPU 测试包](torchtitan/unit_tests/gpu/__init__.py) 在导入时调用 `setup()`。
+
 ```
 tests/
-├── conftest.py            # 本仓新增（上游 tests/ 无此文件）：收集测试前导入 torch_npu、
-│                          # fla_npu 并执行 setup()；随 torchtitan/ 复制到上游检出后生效
+├── conftest.py            # 收集前统一执行 setup()，CI 也将此文件复制到上游 tests/ 目录
+├── assets/                # 安装时从 TorchTitan 获取的样例数据和 tokenizer
+├── integration_tests/     # 安装时从 TorchTitan 获取的示例配方
 ├── torchtitan/            # 与上游同路径测试的本仓修改版，内部路径镜像上游 tests/ 相对路径；
-│                          # CI 复制到上游检出的 tests/ 树
+│                          # CI 将这些文件复制到上游 tests/ 目录
 │   ├── integration_tests/
 │   └── unit_tests/
 │       ├── cpu/
@@ -24,14 +52,14 @@ tests/
 
 ## 规则一：按上游路径归位
 
-以 CI 实际检出的上游基线（`/opt/torchtitan`）的 `tests/` 树为参照：
+按 CI 使用的上游测试目录 `/opt/torchtitan/tests/` 确定文件位置。
 
 | 情况 | 位置 | 示例 |
 | --- | --- | --- |
 | 修改/重写上游已有测试 | `tests/torchtitan/<上游相对路径>` | 上游 `tests/unit_tests/cpu/models/common/test_dist_moe.py` 的修改版放 `tests/torchtitan/unit_tests/cpu/models/common/test_dist_moe.py` |
 | 新增测试（上游无此路径） | `tests/torchtitan-ascend/` | `tests/torchtitan-ascend/unit_tests/gpu/distributed/test_collective_wait.py` |
 
-与上游同路径的文件只存放有实际修改的版本；与上游完全一致的文件不要放入 `tests/torchtitan/`，CI 会使用上游检出的原版。合并上游改动时不要依赖 git 的 rename 判断，逐文件核对实际内容后归位。
+与上游同路径的文件只存放有实际修改的版本；与上游完全一致的文件不要放入 `tests/torchtitan/`，CI 直接运行上游版本。合并上游改动时不要依赖 git 的 rename 判断，逐文件核对实际内容后归位。
 
 ## 规则二：新增测试按执行设备分
 
@@ -57,14 +85,14 @@ tests/
 
 CI 通过 `ci/run-testlist.sh` 执行用例，两类来源的收集方式不同：
 
-- `tests/torchtitan/` 复制到上游检出后在上游树中执行，按清单条目收集，条目写覆盖到上游检出后的路径（去掉 `torchtitan/` 前缀）：
+- CI 将 `tests/torchtitan/` 下的文件复制到上游 `tests/` 目录，清单填写相对于上游仓库根目录（`/opt/torchtitan`）的路径。
 
   ```
   本仓路径 tests/torchtitan/unit_tests/cpu/models/common/test_dist_moe.py
   清单条目 tests/unit_tests/cpu/models/common/test_dist_moe.py
   ```
 
-- `tests/torchtitan-ascend/` 本仓新增用例：**无需登记清单**，CI 默认执行该目录下与目标匹配设备层的全部用例，直接从本仓检出收集（cpu 目标下加 `--noconftest`，用例自带 mock）。
+- `tests/torchtitan-ascend/` 本仓新增用例：**无需登记清单**，CI 直接从本仓收集目标设备对应的全部单元测试。
 
 修改 `tests/torchtitan/` 适配用例的登记时同步清理失效条目；提交前用 `python -m py_compile` 检查，CPU 用例本地跑通后再登记。
 

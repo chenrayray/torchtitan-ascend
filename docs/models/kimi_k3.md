@@ -30,39 +30,27 @@ Kimi K3 使用 Kimi Delta Attention（KDA）与 Multi-head Latent Attention（ML
 
 ## 2. 环境安装
 
-按[基础安装](../../INSTALL.md)准备环境，并安装对应芯片的 [FLA NPU wheel](../../INSTALL.md#fla-npu)。
-
-将 `torchtitan-ascend` 和 `torchtitan` 的实际项目路径设为环境变量。
-
-```bash
-export ASCEND_REPO=/absolute/path/to/torchtitan-ascend
-export TORCHTITAN_SRC=/absolute/path/to/torchtitan
-```
+按[基础安装](../../INSTALL.md)准备 Ascend 950 环境，在 `torchtitan-ascend/` 根目录执行后续命令。KDA 使用随基础环境安装的 fla-npu 算子。
 
 ### 安装 MoonEP（可选）
 
-使用 MoonEP 配方时，参考 [MoonEP 昇腾后端安装指南](https://gitcode.com/Ascend/MoonEP/blob/dev_npu/npu_patch/README.md)。
+使用 MoonEP 配方时，参考 [MoonEP 昇腾后端安装指南](https://gitcode.com/Ascend/MoonEP/blob/4e6822632963d6666b239da4709e36acddbccf86/npu_patch/README.md)。
 
-### 安装 TileKernels
+### 安装 TileKernels（可选）
 
-执行以下命令，在本仓根目录安装 TileKernels 及配套的 TileLang，为视觉 RoPE 融合算子提供依赖。
-
-```bash
-cd "$ASCEND_REPO"
-python -m pip install -e ".[tilekernels]"
-```
+使用视觉 RoPE 融合算子时，按[可选依赖](../../INSTALL.md#可选依赖)安装 TileKernels 和 TileLang。
 
 ## 3. 数据集准备
 
-使用 TorchTitan 源码中的 `tests/assets/cc12m_test`，无需另外下载数据。
+使用 `tests/assets/cc12m_test`，无需下载。
 
-## 4. Tokenizer下载
+## 4. Tokenizer 准备
 
-使用 TorchTitan 自带的 `tests/assets/tokenizer`，无需下载生产模型 tokenizer。
+使用 `tests/assets/tokenizer`，无需下载。
 
 ## 5. 启动训练
 
-按[运行验证](../../INSTALL.md#运行验证)加载训练环境。FLA-NPU wheel 会在 Python 启动时注册算子路径。以下命令设置 `torch.compile` 编译后端。
+设置 `torch.compile` 编译后端。`fla-npu` 在 Python 启动时自动注册 `fla_npu_transformer` 算子路径。
 
 ```bash
 export TORCHINDUCTOR_NPU_BACKEND=triton_experimental
@@ -73,7 +61,6 @@ export TORCHNPU_PRECOMPILE_THREADS=1
 ### 5.1 单卡训练
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.kimi_k3 CONFIG=kimi_k3_debugmodel_npu \
     ./run_train.sh
@@ -87,9 +74,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 ### 5.2 多卡训练
 
-以**单机 8 卡纯 FSDP 配置**为示例。
-
-构建带有以下并行配置的配方，保存为 `$TORCHTITAN_SRC/kimi_k3_fsdp2_config.py`，修改命令配置 `MODULE` 和 `CONFIG` 以指向该配方。
+单机 8 卡纯 FSDP2 示例。将以下配方保存为 `kimi_k3_fsdp2_config.py`。
 
 ```python
 from torchtitan_ascend_recipes.models.kimi_k3 import kimi_k3_debugmodel_npu
@@ -109,7 +94,6 @@ def train_config():
 运行 8 卡训练。
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
     ENTRYPOINT=torchtitan_ascend.train \
     MODULE=kimi_k3_fsdp2_config CONFIG=train_config \
@@ -131,7 +115,6 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 已提供带有 MoonEP 功能的配方，修改命令配置 `MODULE` 和 `CONFIG` 以指向该配方。配方默认使用 EP2 / DP shard2 和 MTE 同步。
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0,1 NGPU=2 \
     ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.kimi_k3 \
@@ -160,10 +143,9 @@ def debug_cp2():
 
 KDA 可选 `ulysses`（默认）、`kcp`（AllGather 状态摘要）和 `kcp_p2p`（P2P 状态扫描）。P2P 使用 FSDPTurbo 的 `KdaCPContext`，在 Titan 已建立的 CP 通信组上交换前向状态和反向梯度摘要。两种 KCP 共用连续序列分片、打包文档边界、短卷积和本地 AscendC 算子。MLA 通过 `mla_cp_backend` 独立选择。
 
-选择 `kcp_p2p` 时，在已配置好 K3 训练依赖的 Python 环境中安装 FSDPTurbo。以下命令固定到本配方验证过的提交；`--no-deps` 保留训练环境中配套的 PyTorch 和 Ascend 依赖。
+选择 `kcp_p2p` 时，在已配置好 K3 训练依赖的环境中按[可选依赖](../../INSTALL.md#可选依赖)安装 FSDPTurbo，然后验证导入。
 
 ```bash
-python -m pip install --no-deps "fsdp-turbo @ git+https://gitcode.com/Ascend/FSDPTurbo.git@4a0350c4dcb7d6436d488ba1911e618fecc6c2e0"
 python -c "from fsdp_turbo.distributed.context_parallel.kda_hybrid.p2p import KdaCPContext"
 ```
 
@@ -246,21 +228,19 @@ def debug_ep8():
 
 `kimi_k3_debugmodel_w4a8_npu` 配方启用量化感知训练（QAT），让模型在训练时适应低精度计算带来的误差。量化范围仅包含各层路由专家的 `w13/w2` 投影；路由器、注意力、普通及共享前馈网络、LatentMoE 上下投影保持原实现。
 
-硬件仅支持 Ascend 950。在第 2 节环境基础上，使用以下固定依赖组合：
+仅支持 Ascend 950。通过 `quant` extra 安装 [`pyproject.toml`](../../pyproject.toml) 中指定的 TorchAO 与 TorchAO-Ascend。
 
-| 组件 | 版本 | 提交 |
-|---|---|---|
-| torchao | `0.18.0` | `5f2baf9d575cf732362594c998c399902942531f` |
-| torchao-ascend | `0.18.0` | [`45ec879f`](https://gitcode.com/Ascend/torchao-ascend/commit/45ec879f375ee43aad68ab20d67169b96878c6d1) |
+```bash
+uv pip install -c constraints.txt --override overrides.txt -e '.[quant]'
+```
 
-按插件的 W4A8 使用说明准备原生 CANN 算子，并安装与训练环境匹配的 `cann_ops_nn` Torch 扩展。权重格式转换使用扩展注册的 `torch.ops.cann_ops_nn.mx_to_block_mx_quant`。 [W4A8 使用说明](https://gitcode.com/Ascend/torchao-ascend/blob/45ec879f375ee43aad68ab20d67169b96878c6d1/docs/W4A8_QAT_usage.md) · [CANN Torch 扩展构建说明](https://gitcode.com/cann/ops-nn/tree/master/torch_extension)
+按插件的 [W4A8 使用说明](https://gitcode.com/Ascend/torchao-ascend/blob/torchao-ascend-1201/docs/W4A8_QAT_usage.md)准备原生 CANN 算子，并按 [CANN Torch 扩展构建说明](https://gitcode.com/cann/ops-nn/tree/master/torch_extension)安装与训练环境匹配的 `cann_ops_nn` Torch 扩展。权重格式转换使用扩展注册的 `torch.ops.cann_ops_nn.mx_to_block_mx_quant`。
 
 本仓通过插件公开接口 `torchao.w4a8.w4a8_grouped_mm` 执行专家分组矩阵乘法，无需另行调用插件的 `prepare/convert` 接口。缺少依赖或硬件不满足要求时直接报错，不自动回退到 BF16 或 CPU 模拟量化。
 
-完成第 5 节环境设置后，在 TorchTitan 源码目录启动：
+完成第 5 节的环境设置后启动训练。
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.kimi_k3 CONFIG=kimi_k3_debugmodel_w4a8_npu \
     ./run_train.sh

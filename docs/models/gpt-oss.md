@@ -27,29 +27,21 @@ debugmodel 为验收用迷你模型，具体参数见 [CONFIG 设置](../../torc
 
 ## 2. 环境安装
 
-参考[基础安装](../../INSTALL.md)完成环境搭建。启用激活重计算（如 PP 配置）依赖 `torch_npu` 的空指针占位 storage 支持，由基础安装中的 `storage.patch` 提供。
-
-将 `torchtitan-ascend` 和 `torchtitan` 的实际项目路径设为环境变量。
-
-```bash
-export ASCEND_REPO=/absolute/path/to/torchtitan-ascend
-export TORCHTITAN_SRC=/absolute/path/to/torchtitan
-```
+完成[基础安装](../../INSTALL.md)后，在 `torchtitan-ascend/` 根目录执行后续命令。启用激活重计算（如 PP 配置）依赖 `torch_npu` 的空指针占位 storage 支持，由基础安装中的 `storage.patch` 提供。
 
 ## 3. 数据集准备
 
-使用 TorchTitan 源码中的 `tests/assets/c4_test`，无需另外下载数据。
+使用 `tests/assets/c4_test`，无需下载。
 
-## 4. Tokenizer 下载
+## 4. Tokenizer 准备
 
-使用 TorchTitan 自带的 `tests/assets/tokenizer`，无需下载生产模型 tokenizer。
+使用 `tests/assets/tokenizer`，无需下载。
 
 ## 5. 启动训练
 
 ### 5.1 单卡训练
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=torchtitan_ascend_recipes.models.gpt_oss CONFIG=gpt_oss_debugmodel_npu \
     ./run_train.sh
@@ -59,9 +51,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 ### 5.2 多卡训练
 
-以**单机 8 卡纯 FSDP2 配置**为示例。
-
-构建带有以下并行配置的配方，修改命令配置 `MODULE` 和 `CONFIG` 以指向该配方。
+单机 8 卡纯 FSDP2 示例。将以下配方保存为 `gpt_oss_fsdp2_config.py`。
 
 ```python
 from torchtitan_ascend_recipes.models.gpt_oss import gpt_oss_debugmodel_npu
@@ -79,7 +69,6 @@ def train_config():
 运行 8 卡训练。
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
     ENTRYPOINT=torchtitan_ascend.train \
     MODULE=gpt_oss_fsdp2_config CONFIG=train_config \
@@ -97,7 +86,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 
 ### 5.3 上下文并行
 
-上下文并行要求 Ascend950/A5；`cp>1` 时配方自动改用 FlexAttention 的 AllGather-KV 后端，并关闭确定性训练（`debug` 使用默认配置，Ascend950 上该 CP 路径不支持确定性训练）。构建带有 `cp` 的配方，修改命令配置 `MODULE` 和 `CONFIG` 以指向该配方。
+上下文并行要求 Ascend950/A5；`cp>1` 时配方自动改用 FlexAttention 的 AllGather-KV 后端，并关闭确定性训练（`debug` 使用默认配置，Ascend950 上该 CP 路径不支持确定性训练）。将以下配方保存为 `gpt_oss_cp2_config.py`。
 
 ```python
 from torchtitan_ascend_recipes.models.gpt_oss import gpt_oss_debugmodel_npu
@@ -110,7 +99,6 @@ def train_config():
 运行 2 卡 CP=2 训练。
 
 ```bash
-cd "$TORCHTITAN_SRC"
 ASCEND_RT_VISIBLE_DEVICES=0,1 NGPU=2 ENTRYPOINT=torchtitan_ascend.train \
     MODULE=gpt_oss_cp2_config CONFIG=train_config \
     ./run_train.sh

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run from the pinned TorchTitan checkout with one visible NPU."""
+"""Run training with one visible NPU."""
 
 import math
 import socket

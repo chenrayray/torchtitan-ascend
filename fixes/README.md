@@ -4,28 +4,17 @@
 
 ## 应用补丁
 
-在包含各源码目录的工作目录中，于构建依赖前应用补丁：
-
-```bash
-git -C torch_npu apply ../torchtitan-ascend/fixes/torch_npu/storage.patch
-git -C triton-ascend apply \
-    ../torchtitan-ascend/fixes/triton-ascend/TA-3-cxx20-launcher.patch \
-    ../torchtitan-ascend/fixes/triton-ascend/zero-stride-store.patch
-```
-
-补丁应用后分别构建、安装 torch_npu 和 Triton-Ascend。
+基础安装与 NPU 镜像通过[后端构建脚本](../scripts/build-npu-wheels.sh)下载指定版本的源码，应用下表的 torch_npu 和 Triton-Ascend 补丁，并安装构建产物。
 
 ### HyperParallel FSDP2
 
-使用 DeepSeek V4.1 的 HyperParallel FSDP2 配方时，在同一工作目录准备 HyperParallel `4144bb242f1a696308e75bd609cb61c9143b3d8f` 和 TorchTitan `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` 的源码。应用以下补丁，再安装 HyperParallel。
+DeepSeek V4.1 的 HyperParallel FSDP2 配方需要为 HyperParallel 和 TorchTitan 打补丁。完成[基础安装](../INSTALL.md)后，将 HyperParallel `ec4a291d8590c581dd0fbc55b2eab2db883bb7e1` 和 TorchTitan `v0.4.0` 的源码分别放在 `../hyper-parallel/` 和 `../torchtitan/`。在 `torchtitan-ascend/` 根目录执行以下命令。
 
 ```bash
-git -C hyper-parallel apply \
-    ../torchtitan-ascend/fixes/hyper-parallel/hsdp_param_adapt.patch \
-    ../torchtitan-ascend/fixes/hyper-parallel/hsdp_utils_adapt.patch \
-    ../torchtitan-ascend/fixes/hyper-parallel/hsdp_scheduler_adapt.patch
-git -C torchtitan apply ../torchtitan-ascend/fixes/torchtitan/titan_adapt.patch
-uv pip install --no-deps -e ./hyper-parallel
+git -C ../hyper-parallel apply < fixes/hyper-parallel/hsdp_param_adapt.patch
+git -C ../hyper-parallel apply < fixes/hyper-parallel/hsdp_utils_adapt.patch
+git -C ../torchtitan apply < fixes/torchtitan/titan_adapt.patch
+uv pip install -c constraints.txt --override overrides.txt -e ../hyper-parallel -e ../torchtitan
 ```
 
 ## 补丁列表
@@ -36,8 +25,8 @@ uv pip install --no-deps -e ./hyper-parallel
 | Triton-Ascend `3.6.0` | [TA-3-cxx20-launcher.patch](triton-ascend/TA-3-cxx20-launcher.patch) | 使用 C++20 编译 launcher，与 PyTorch 头文件一致；跟踪 [#1919](https://github.com/triton-lang/triton-ascend/pull/1919)。 |
 | Triton-Ascend `3.6.0` | [zero-stride-store.patch](triton-ascend/zero-stride-store.patch) | 为 compiled BlockMask 的 store 保留零步长 pointer 轴和 mask，保持 pointer、value、mask 形状一致。跟踪 [#2783](https://github.com/triton-lang/triton-ascend/pull/2783)。 |
 | CANN ops-transformer `v9.2.0` | [sfag-query-heads.patch](ops-transformer/sfag-query-heads.patch) | Ascend 950 的 SFAG 在 1 个 KV 头时接受 1–128 个 Q 头，支持 Kimi K3.1 单次 96 头反向。取自 [#14709](https://gitcode.com/cann/ops-transformer/pull/14709)；见 [Kimi K3.1 安装步骤](../docs/models/kimi_k3_1.md#2-环境安装)。 |
-| HyperParallel `4144bb2` | [hsdp_param_adapt.patch](hyper-parallel/hsdp_param_adapt.patch)、[hsdp_utils_adapt.patch](hyper-parallel/hsdp_utils_adapt.patch)、[hsdp_scheduler_adapt.patch](hyper-parallel/hsdp_scheduler_adapt.patch) | 适配 Torch DeviceMesh 的轴大小和 Torch DTensor 的梯度分片，并在分块 loss 的反向前按状态解除分片。见 [#102](https://gitcode.com/Ascend/torchtitan-ascend/pull/102)。 |
-| TorchTitan `45e33cd4` | [titan_adapt.patch](torchtitan/titan_adapt.patch) | 在分块 loss 中识别 Hyper FSDP2 包装的语言模型头。见 [#102](https://gitcode.com/Ascend/torchtitan-ascend/pull/102)。 |
+| HyperParallel `ec4a291d` | [hsdp_param_adapt.patch](hyper-parallel/hsdp_param_adapt.patch)、[hsdp_utils_adapt.patch](hyper-parallel/hsdp_utils_adapt.patch) | 适配 Torch DeviceMesh 的轴大小和 Torch DTensor 的梯度分片。见 [#102](https://gitcode.com/Ascend/torchtitan-ascend/pull/102)。 |
+| TorchTitan `v0.4.0` | [titan_adapt.patch](torchtitan/titan_adapt.patch) | 在分块 loss 中识别 Hyper FSDP2 包装的语言模型头。见 [#102](https://gitcode.com/Ascend/torchtitan-ascend/pull/102)。 |
 
 ## 维护
 

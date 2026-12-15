@@ -163,10 +163,6 @@ def _run_training():
         or torch.npu.device_count() < NGPU
     ):
         pytest.skip(f"requires {NGPU} visible Ascend NPUs")
-    if not Path("run_train.sh").is_file() or not Path("torchtitan").is_dir():
-        pytest.fail(
-            "run this test from the pinned TorchTitan directory containing run_train.sh and torchtitan/"
-        )
     output = ROOT / "outputs/kimi_k3"
     output.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="fsdp2_", dir=output))

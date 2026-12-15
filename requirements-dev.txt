@@ -1,0 +1,6 @@
+expecttest>=0.2.0
+pytest
+pytest-cov
+transformers
+pre-commit>=4,<5
+numpy

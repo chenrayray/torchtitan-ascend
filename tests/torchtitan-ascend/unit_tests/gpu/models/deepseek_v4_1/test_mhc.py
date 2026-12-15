@@ -7,9 +7,7 @@ Covers the two override modules under
 - ``mhc_post``: the fused NPU operator vs a fp32 reference.
 - ``mhc_pre``: the fused ``HcPre`` module vs the eager V4.1 module.
 
-All cases require an Ascend NPU and are marked ``pytest.mark.npu``. Run
-inside the container from the upstream checkout root (see CONTRIBUTING.md)
-with ``--noconftest`` so the NPU-only ``tests/conftest.py`` stays unimported.
+All cases require an Ascend NPU and are marked ``pytest.mark.npu``.
 """
 
 import pytest

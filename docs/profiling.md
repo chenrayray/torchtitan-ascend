@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-1. 完成[安装与环境配置](../INSTALL.md)，准备对应[模型](../README.md#模型文档)的数据和运行条件。
+1. 完成[安装与环境配置](../INSTALL.md)，准备对应[模型](models/README.md)的数据和运行条件。
 2. 在现有 Python recipe 的原 `return config` 前，选择以下一种方式开启采集。示例沿用原配置变量名 `config`。
 
    **方式一：直接调用配置函数。** 导入 `npu_profiler`，将返回的 NPU profiler 配置赋给 `config.profiler`。
@@ -25,7 +25,7 @@
        )
    )
    ```
-3. 按对应模型文档加载环境，从 TorchTitan 源码目录使用原 `MODULE`、`CONFIG` 和训练启动命令运行。
+3. 在 `torchtitan-ascend/` 根目录按模型文档启动训练，沿用原来的 `MODULE` 和 `CONFIG`。
 
 ## 采集配置
 

@@ -4,7 +4,12 @@
 Call ``setup()`` before entering TorchTitan to apply registered runtime patches.
 """
 
-__version__ = "0.1.0.dev0"
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("torchtitan-ascend")
+except PackageNotFoundError:
+    __version__ = "0.0.0+unknown"
 
 __all__ = ["__version__", "setup"]
 
