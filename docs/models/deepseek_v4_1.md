@@ -27,7 +27,7 @@ mHC 的 AscendC 实现在模块构造时完成配置和设备检查，随后加�
 
 上述配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 与 `deepseek_v4_1_debugmodel_head512_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 DSv4 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
 
-DeepSeek V4.1 的 Hyper 配方当前支持 TP=EP=1。`deepseek_v4_1_debugmodel_npu` 应用 `npu_changes`，CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。`deepseek_v4_1_debugmodel_head512_npu` 应用 `npu_fused_changes`，在 `npu_changes` 之上叠加 `npu_csa_with_indexer_kl` 与 `npu_quant_lightning_indexer`，依赖 Ascend 侧的 CSA2 与量化 indexer 融合算子（见下文）。
+DeepSeek V4.1 的 Hyper 配方当前支持 TP=EP=1。`deepseek_v4_1_debugmodel_npu` 应用 `npu_changes`，CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。`deepseek_v4_1_debugmodel_head512_npu` 应用 `npu_fused_changes(config, fused_compressor=False)`，在 `npu_changes` 之上叠加 `npu_csa_with_indexer_kl` 与 `npu_quant_lightning_indexer`，依赖 Ascend 侧的 CSA2 与量化 indexer 融合算子（见下文）。
 
 ## 可选 CSA2 融合 override
 
@@ -51,6 +51,14 @@ for override_fn in (npu_csa_with_indexer_kl, npu_quant_lightning_indexer):
 `npu_quant_lightning_indexer` 在 FULL/普通选择中调用 QLI，在候选源层生成候选块，并在 REINDEX 消费候选时调用 QSLI。该路径要求 32x128 indexer、`index_topk=512`、PA page size 64 或 128，以及 `cannbot-dsl-ops` 打包的 `ops` 包提供的 QLI/QSLI 与 metadata 接口。MXFP4 只用于离散选择，student logits 仍由原精度 `_student_logits` 计算；packed 多文档按文档调用，候选块与现有布尔候选池之间显式转换。
 
 除 `deepseek_v4_1_debugmodel_head512_npu` 已启用外，这些实现均为显式 opt-in，缺失依赖或不满足几何条件时直接报错，不静默回退到 eager。
+
+## 可选 Compressor 融合
+
+`npu_fused_changes(config)` 默认启用 `npu_compressor`，并调整 RMSNorm/RoPE 的匹配范围，避免父子 override 冲突。现有 head512 debug 配方因 hidden=512 显式传入 `fused_compressor=False`；其余现有配方仍使用 `npu_changes`，不启用 Compressor 融合。满足尺寸条件的自定义配方可调用该融合入口。
+
+该路径要求 Ascend 910B/950，以及提供 Compressor 训练前后向的 `cann_ops_transformer`。输入要求 BF16/FP16、`head_dim=128/512`、hidden 为 1024～10240 内的 512 倍数，普通 debug 模型尺寸不满足约束。`compress_ratio > 1` 时，支持的压缩比由 CANN 根据设备和版本校验。缺失依赖或 kernel 执行失败时直接报错，不回退 eager。
+
+ratio=1 和共享 KV 复用层保留原行为，参数布局与 checkpoint 契约不变。融合投影将权重转为输入 dtype，与原 FP32 投影存在精度差异；A2 反向的部分 FP16 中间量还会限制小梯度精度。
 
 ## 数据准备
 

@@ -53,7 +53,7 @@ from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 
-from torchtitan_ascend.config.override_utils import add_override
+from torchtitan_ascend.config.override_utils import add_override, swap_override
 from torchtitan_ascend.extensions.hyper_parallel.fsdp.parallelism import (
     HyperParallelismConfig,
 )
@@ -91,8 +91,8 @@ def npu_changes(config: Trainer.Config) -> None:
         add_override(config, override_fn)
 
 
-def npu_fused_changes(config: Trainer.Config) -> None:
-    """Add the fused CSA2 attention and lightning indexer on top of ``npu_changes``."""
+def npu_fused_changes(config: Trainer.Config, *, fused_compressor: bool = True) -> None:
+    """Add fused CSA2, lightning indexer and Compressor to ``npu_changes``."""
     npu_changes(config)
     from torchtitan_ascend.overrides.deepseek_v4_1.csa import npu_csa_with_indexer_kl
     from torchtitan_ascend.overrides.deepseek_v4_1.indexer import (
@@ -104,6 +104,19 @@ def npu_fused_changes(config: Trainer.Config) -> None:
         npu_csa_with_indexer_kl,
     ):
         add_override(config, override_fn)
+
+    if fused_compressor:
+        from torchtitan_ascend.overrides.common.norm import npu_rmsnorm
+        from torchtitan_ascend.overrides.common.rope import npu_real_cache_rope
+        from torchtitan_ascend.overrides.deepseek_v4_1.compressor import (
+            npu_compressor,
+            npu_compressor_model_rmsnorm,
+            npu_compressor_model_rope,
+        )
+
+        swap_override(config, remove=npu_rmsnorm, add=npu_compressor_model_rmsnorm)
+        swap_override(config, remove=npu_real_cache_rope, add=npu_compressor_model_rope)
+        add_override(config, npu_compressor)
 
 
 def _owned_layout() -> ComputeLayout:
@@ -427,7 +440,8 @@ def deepseek_v4_1_debugmodel_head512_npu(
         parallelism_cls=ParallelismConfig,
         tp=tp,
         ep=ep,
-        changes=npu_fused_changes,
+        # hidden=512 is below the CANN Compressor minimum of 1024.
+        changes=lambda config: npu_fused_changes(config, fused_compressor=False),
         muon=True,
     )
 
