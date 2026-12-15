@@ -52,12 +52,12 @@
 | `inductor/` | [inductor_determinism.py](inductor/inductor_determinism.py) | 对确定性归约筛选配置并禁用计时选优缓存。 |
 | `inductor/` | [inductor_static_launch.py](inductor/inductor_static_launch.py) | AutoBlockify NPU 内核使用 Triton 标准启动器，保留编译及确定性配置，避免静态启动器直接发射逻辑网格。 |
 | `inductor/` | [sort_layout.py](inductor/sort_layout.py) | 为当前固定的 torch_npu 版本约束稳定排序 fallback 的输入布局，避免错误读取 BlockMask 反向索引。 |
+| `inductor/` | [split_with_sizes_copy.py](inductor/split_with_sizes_copy.py) | 在 GraphTrainer 终端 Inductor 编译（`regional`/`full`）期间移出 `aten.split_with_sizes_copy.{out,default}` 分解并通过 aten PrivateUse1 实现复用原生 out/SplitV，使用作用域缓存版本标记隔离旧产物，退出时恢复全部相关状态。普通 setup() 不安装该修改。后续移入 `torch_npu`。 |
 | `inductor/` | [flex_attention_determinism.py](inductor/flex_attention_determinism.py) | 启用严格确定性时，Flex 从首次调用尝试动态形状编译，并使用固定的缓存版本标记隔离修复前的图。 |
 | 根目录 | [storage.py](storage.py) | 使用 NPUStorageImpl 构造外部 storage，包括 remat 的空数据占位对象；依赖安装阶段的 storage 补丁。 |
 | 根目录 | [muse_grid_sample.py](muse_grid_sample.py) | NPU `F.grid_sample` 前向正确，活图反向会把位置表梯度放大至约 512 致非有限。补丁 wrap `_get_pos_emb`，前向仍走 aclnn，反向改为四邻格 `scatter_add`（NPU 基础算子）；对 grid 梯度置 0。非 bilinear 保留原实现。 |
 | `distributed/` | [dist_muon_scratch.py](distributed/dist_muon_scratch.py) | TorchTitan v0.4.0 的 DistMuon 在 Newton–Schulz 迭代中及时释放中间张量，在 `step()` 成功后释放设备端暂存，保留 CPU 缓冲区。依赖基线包含 [TorchTitan #5677](https://github.com/pytorch/torchtitan/pull/5677) 后移除。 |
 | `distributed/` | [fsdp_unit_gradient_sum.py](distributed/fsdp_unit_gradient_sum.py) | `torch==2.15.0+cpu` 基线随 `setup()` 加载。FSDP2 显式单位梯度除数的 FP32/BF16 路径直接选择 SUM，其他路径沿用上游。临时绕过 HCCL 在 `PREMUL_SUM(1)` 下对输入执行的乘一操作。HCCL 修复进入依赖基线并通过回归后移除。 |
-| `distributed/` | [causal_conv1d_spmd.py](distributed/causal_conv1d_spmd.py) | 延迟注册本地因果卷积的 SPMD 类型规则。 |
 | `distributed/` | [_hyper_parallel_fsdp.py](distributed/_hyper_parallel_fsdp.py) | 选择 HyperParallel FSDP2 后安装参数构造器分派。带有 Ascend 布局元数据的参数使用 Torch DTensor 存储，其他参数走 Hyper 原构造器。 |
 | `distributed/` | [dist_muon_placement.py](distributed/dist_muon_placement.py) | TorchTitan v0.4.0 的 DistMuon 按各 rank 已承担的矩阵计算量分配 Owned、Shard 和 BlockShard 区域，保留 Newton–Schulz 矩阵边界。基线包含 [#5468](https://github.com/pytorch/torchtitan/pull/5468) 或等价实现后可删除。 |
 | `distributed/` | [pipeline_parallel.py](distributed/pipeline_parallel.py) | 在 NPU 上复用上游分布式初始化，并在构造 PipelineStage 前关闭独立的 PP per-edge 通信组（`pipeline_per_edge_p2p`），使用共享 HCCL 通信组；其他设备和进程组已初始化路径沿用上游实现。1F1B、Interleaved1F1B 和 PP/FSDP 组合已在 NPU 上完成短程拉起验证。 |
@@ -69,6 +69,7 @@
 | `observability/` | [metrics.py](observability/metrics.py) | 910B 按子型号选 BF16 Cube 峰值，950 按 Cube 核数选档。为 [TorchTitan v0.4.0 的量化检测](https://github.com/pytorch/torchtitan/blob/45e33cd413b64cb37a7840cfd3c9765d3c639ae1/torchtitan/quantization/utils.py#L84)补充 Ascend MXFP8 和 W4A8 配置识别，同步更新 TrainingEngine 对检测函数的引用。子型号或核数未知、或启用量化时，终端显示 `mfu: N/A`，指标记录省略 `mfu(%)`，仍记录 TPS 和 TFLOPS。待所用 TorchTitan 基线支持外部量化配置检测后，移除这两处量化检测补丁。 |
 | `torchft/` | [torchft_c10d_restart_keys.py](torchft/torchft_c10d_restart_keys.py) | 在进程首个 `init_process_group` 前（facade 与 `distributed_c10d` 两个入口）按 torchrun 重启计数偏移 c10d 组名计数器，使本代全部 c10d 组落在全新 store 前缀；重启 worker 不再读到上一代的 HCCL rootInfo / Gloo 端点键（world 组 EI0015、checkpointer 拒连）。首次尝试保持上游行为。 |
 | `torchft/` | [dcp_gloo_plan.py](torchft/dcp_gloo_plan.py) | 同步 DCP 保存（`AsyncMode.DISABLED`）在 FT 检查点已建立 Gloo 组（`self.pg`）时传入 `process_group=self.pg`，把 plan 交换放到 CPU 张量上，避开 torch_npu 对象集合通信在 HCCL world 组上的设备侧 staging（恢复抖动下可读到垃圾尺寸并 OOM）。ASYNC 模式与 HF 导出保持上游行为。 |
+
 ### DistMuon update RMS
 
 `dist_muon_learning_rate.py` 在 `setup()` 时 wrap

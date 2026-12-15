@@ -12,16 +12,22 @@ from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.models.common.moe.token_dispatcher import AllToAllTokenDispatcher
 
-from torchtitan_ascend.device import get_device_name
-
+from torchtitan_ascend import device as _ascend_device
 from torchtitan_ascend.overrides.common.moe.mc2_gmm import (
     all2all_grouped_matmul,
     grouped_matmul_all2all,
+    init_mc2_process_group,
+    is_live_process_group,
+    is_mc2_graph_mode,
     MC2DispatchMetadata,
     prepare_mc2_metadata,
     RoutedInputReplay,
 )
 from torchtitan_ascend.overrides.common.moe.permute import permute, unpermute
+
+
+def get_device_name() -> str:
+    return _ascend_device.get_device_name()
 
 
 class AscendMC2RoutedExperts(RoutedExperts):
@@ -39,6 +45,8 @@ class AscendMC2RoutedExperts(RoutedExperts):
     and w2/combine segments follow the dispatcher remat policy as whole regions.
     The default policy retains both, including w13 fused with dispatch.
     """
+
+    isolate_process_group: bool = False
 
     output_postprocess: torch.nn.Module | None
     token_dispatcher: AllToAllTokenDispatcher
@@ -60,6 +68,8 @@ class AscendMC2RoutedExperts(RoutedExperts):
     class Config(RoutedExperts.Config):
         # Apply only on layers whose dispatch region is retained by torch_remat.
         recompute_routed_input: bool = False
+        # GraphTrainer must set isolate_process_group=True to avoid HCCL stream/precision issues.
+        isolate_process_group: bool = False
 
         def __post_init__(self) -> None:
             RoutedExperts.Config.__post_init__(self)
@@ -80,7 +90,37 @@ class AscendMC2RoutedExperts(RoutedExperts):
                 "MC2 requires BF16 expert weights; set training.dtype='bfloat16'."
             )
         self.recompute_routed_input = config.recompute_routed_input
+        self.isolate_process_group = config.isolate_process_group
         self.allow_mixed_dtype = get_device_name().startswith("Ascend950")
+
+    def _parallelize(self, parallelism_context):
+        super()._parallelize(parallelism_context)
+        if self.isolate_process_group:
+            ep_mesh = parallelism_context.get_optional_mesh("ep")
+            if ep_mesh is not None and ep_mesh.size() > 1:
+                self._mc2_source_group = ep_mesh.get_group()
+                self._mc2_process_group = init_mc2_process_group(self._mc2_source_group)
+
+    def _resolve_mc2_process_group(self, ep_group):
+        if not self.isolate_process_group:
+            return ep_group
+        group = getattr(self, "_mc2_process_group", None)
+        if group is None:
+            raise RuntimeError(
+                "Dedicated MC2 process group is not bound. "
+                "Parallelize the model before running MC2."
+            )
+        if self._mc2_source_group is not ep_group:
+            raise RuntimeError(
+                "The EP process group changed after MC2 initialization. "
+                "Rebuild and parallelize the model for the new EP group."
+            )
+        if not is_live_process_group(group):
+            raise RuntimeError(
+                "The dedicated MC2 process group is no longer active. "
+                "Rebuild and parallelize the model before running MC2."
+            )
+        return group
 
     def forward(
         self,
@@ -114,12 +154,29 @@ class AscendMC2RoutedExperts(RoutedExperts):
                 "MC2 does not support output_postprocess because w2 and return communication are fused."
             )
 
+        if is_mc2_graph_mode(
+            x_TD, topk_scores_TK, topk_expert_ids_TK, num_local_tokens_per_expert_E
+        ):
+            if not self.isolate_process_group:
+                raise ValueError(
+                    "AscendMC2RoutedExperts requires isolate_process_group=True when "
+                    "tracing/compiling a graph (e.g., GraphTrainer) so MC2 custom ops "
+                    "do not share an HCCL communicator with FSDP collectives."
+                )
+            if self.recompute_routed_input:
+                raise NotImplementedError(
+                    "recompute_routed_input is not yet supported under GraphTrainer."
+                )
+
         with maybe_set_sparse_mesh():
             metadata = remat.region(
                 prepare_mc2_metadata,
                 self.token_dispatcher.remat_region_name("metadata"),
                 recompute=False,
-            )(num_local_tokens_per_expert_E, group=ep_mesh.get_group())
+            )(
+                num_local_tokens_per_expert_E,
+                group=self._resolve_mc2_process_group(ep_mesh.get_group()),
+            )
         recompute_dispatch = self.token_dispatcher.remat_should_recompute("dispatch")
         gate_up_R2F, local_inverse_indices_N = remat.region(
             self._dispatch_w13,
@@ -161,7 +218,7 @@ class AscendMC2RoutedExperts(RoutedExperts):
         *,
         replay_routed_input: bool,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        ep_group = spmd_sparse_mesh()["ep"].get_group()
+        ep_group = self._resolve_mc2_process_group(spmd_sparse_mesh()["ep"].get_group())
         routed_input_ND, local_inverse_indices_N = permute(x_TD, topk_expert_ids_TK)
         replay = (
             RoutedInputReplay(x_TD, local_inverse_indices_N, topk_expert_ids_TK.size(1))
@@ -193,7 +250,7 @@ class AscendMC2RoutedExperts(RoutedExperts):
         local_inverse_indices_N: torch.Tensor,
         topk_scores_TK: torch.Tensor,
     ) -> torch.Tensor:
-        ep_group = spmd_sparse_mesh()["ep"].get_group()
+        ep_group = self._resolve_mc2_process_group(spmd_sparse_mesh()["ep"].get_group())
         with maybe_set_sparse_mesh():
             weight_eFD = weight_eDF.transpose(-2, -1)
             routed_output_ND = self.matmul_combine(
@@ -216,17 +273,22 @@ class AscendMC2RoutedExperts(RoutedExperts):
     description="Ascend MC2 routed experts with fused communication and grouped matmul",
 )
 def npu_mc2_routed_experts(
-    cfg: RoutedExperts.Config, *, recompute_routed_input: bool = False
+    cfg: RoutedExperts.Config,
+    *,
+    recompute_routed_input: bool = False,
+    isolate_process_group: bool = False,
 ) -> AscendMC2RoutedExperts.Config:
     """Replace the parent config while retaining its existing child configs.
 
     Activate this instead of the token-dispatcher override: TorchTitan rejects
     separate overrides claiming a parent and its descendant in the same tree.
     On layers that retain dispatch, recompute_routed_input replays token
-    exchange and reordering for w13 weight gradients.
+    exchange and reordering for w13 weight gradients. ``isolate_process_group``
+    defaults to ``False`` in Eager and must be set to ``True`` for GraphTrainer.
     """
     return derive(
         cfg,
         AscendMC2RoutedExperts.Config,
         recompute_routed_input=recompute_routed_input,
+        isolate_process_group=isolate_process_group,
     )

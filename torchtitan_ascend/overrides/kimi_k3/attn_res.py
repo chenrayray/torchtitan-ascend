@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Persistent Triton attention residual with online softmax.
-
-"""
+"""Persistent Triton attention residual with online softmax."""
 
 from __future__ import annotations
 
@@ -24,6 +22,7 @@ __all__ = [
 ]
 
 _eager_attention_residual = AttentionResidual(AttentionResidual.Config())
+_graph_registered = False
 
 
 @triton.jit
@@ -283,125 +282,311 @@ def _backward(
     tl.store(grad_w_partials_ptr + pid * H + cols, grad_w_local)
 
 
+def _launch_attn_res_fwd(
+    partial_block_TD: torch.Tensor | None,
+    block_residual_TND: torch.Tensor,
+    gamma: torch.Tensor,
+    project: torch.Tensor,
+    eps: float,
+    num_cores: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    blocks_TND = block_residual_TND.contiguous()
+    prefix_TD = partial_block_TD.contiguous() if partial_block_TD is not None else None
+    gamma, project = gamma.contiguous(), project.contiguous()
+    num_tokens, num_blocks, dim = blocks_TND.shape
+    has_prefix = prefix_TD is not None
+    num_streams = num_blocks + has_prefix
+    dtype = (
+        torch.promote_types(blocks_TND.dtype, prefix_TD.dtype)
+        if prefix_TD is not None
+        else blocks_TND.dtype
+    )
+    device = blocks_TND.device
+    output_TD = torch.empty((num_tokens, dim), device=device, dtype=dtype)
+    scores_TN = torch.empty(
+        (num_tokens, num_streams), device=device, dtype=torch.float32
+    )
+    rstd_TN = torch.empty_like(scores_TN)
+    max_score_T = torch.empty((num_tokens,), device=device, dtype=torch.float32)
+    sum_exp_T = torch.empty_like(max_score_T)
+
+    tokens_per_core = triton.cdiv(num_tokens, num_cores)
+    grid = (triton.cdiv(num_tokens, tokens_per_core),)
+    _forward[grid](
+        blocks_TND,
+        prefix_TD if has_prefix else blocks_TND,
+        gamma,
+        project,
+        output_TD,
+        scores_TN,
+        rstd_TN,
+        max_score_T,
+        sum_exp_T,
+        T=num_tokens,
+        H=dim,
+        N=num_blocks,
+        EPS=eps,
+        TOKENS_PER_CORE=tokens_per_core,
+        HAS_PREFIX=has_prefix,
+        SUB_BLOCK_SIZE=1,
+        multibuffer=True,
+    )
+    return output_TD, scores_TN, rstd_TN, max_score_T, sum_exp_T
+
+
+def _launch_attn_res_bwd(
+    partial_block_TD: torch.Tensor | None,
+    block_residual_TND: torch.Tensor,
+    gamma: torch.Tensor,
+    project: torch.Tensor,
+    scores_TN: torch.Tensor,
+    rstd_TN: torch.Tensor,
+    max_score_T: torch.Tensor,
+    sum_exp_T: torch.Tensor,
+    grad_out_TD: torch.Tensor,
+    tokens_per_core: int,
+) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor, torch.Tensor]:
+    blocks_TND = block_residual_TND.contiguous()
+    prefix_TD = partial_block_TD.contiguous() if partial_block_TD is not None else None
+    gamma, project = gamma.contiguous(), project.contiguous()
+    grad_out_TD = grad_out_TD.contiguous()
+    num_tokens, num_blocks, dim = blocks_TND.shape
+    has_prefix = prefix_TD is not None
+    num_programs = triton.cdiv(num_tokens, tokens_per_core)
+    grad_blocks_TND = torch.empty_like(blocks_TND)
+    grad_prefix_TD = torch.empty_like(prefix_TD) if has_prefix else None
+    grad_weight_CD = torch.empty(
+        (num_programs, dim), device=blocks_TND.device, dtype=torch.float32
+    )
+    # FP32 streams and single-token loops can exhaust the Ascend UB when
+    # double buffering is enabled.
+    use_multibuffer = grad_out_TD.dtype in (torch.bfloat16, torch.float16) and (
+        tokens_per_core > 1
+    )
+    _backward[(num_programs,)](
+        blocks_TND,
+        prefix_TD if has_prefix else blocks_TND,
+        gamma,
+        project,
+        grad_out_TD,
+        grad_blocks_TND,
+        grad_prefix_TD if has_prefix else grad_blocks_TND,
+        grad_weight_CD,
+        scores_TN.contiguous(),
+        rstd_TN.contiguous(),
+        max_score_T.contiguous(),
+        sum_exp_T.contiguous(),
+        T=num_tokens,
+        H=dim,
+        N=num_blocks,
+        TOKENS_PER_CORE=tokens_per_core,
+        HAS_PREFIX=has_prefix,
+        NB=max(triton.next_power_of_2(num_blocks + has_prefix), 8),
+        SUB_BLOCK_SIZE=1,
+        multibuffer=use_multibuffer,
+    )
+    # Each program writes a separate partial, so no floating-point atomics
+    # are needed for the weight gradient.
+    grad_weight_D = grad_weight_CD.sum(0)
+    return (
+        grad_prefix_TD,
+        grad_blocks_TND,
+        (grad_weight_D * project.float()).to(gamma.dtype),
+        (grad_weight_D * gamma.float()).to(project.dtype),
+    )
+
+
+def _attention_residual_forward(
+    ctx, launch, partial_block_TD, block_residual_TND, gamma, project, eps, num_cores
+):
+    blocks = block_residual_TND.contiguous()
+    prefix = partial_block_TD.contiguous() if partial_block_TD is not None else None
+    gamma, project = gamma.contiguous(), project.contiguous()
+    output, *stats = launch(prefix, blocks, gamma, project, float(eps), int(num_cores))
+    ctx.save_for_backward(prefix, blocks, gamma, project, *stats)
+    ctx.tokens_per_core = triton.cdiv(blocks.shape[0], num_cores)
+    return output
+
+
+def _attention_residual_backward(ctx, launch, grad_out_TD):
+    grads = launch(*ctx.saved_tensors, grad_out_TD, ctx.tokens_per_core)
+    return (*grads, None, None)
+
+
 class _AttentionResidual(torch.autograd.Function):
     @staticmethod
     def forward(
         ctx, partial_block_TD, block_residual_TND, gamma, project, eps, num_cores
     ):
-        blocks_TND = block_residual_TND.contiguous()
-        prefix_TD = (
-            partial_block_TD.contiguous() if partial_block_TD is not None else None
-        )
-        gamma, project = gamma.contiguous(), project.contiguous()
-        num_tokens, num_blocks, dim = blocks_TND.shape
-        has_prefix = prefix_TD is not None
-        num_streams = num_blocks + has_prefix
-        dtype = (
-            torch.promote_types(blocks_TND.dtype, prefix_TD.dtype)
-            if prefix_TD is not None
-            else blocks_TND.dtype
-        )
-        device = blocks_TND.device
-        output_TD = torch.empty((num_tokens, dim), device=device, dtype=dtype)
-        scores_TN = torch.empty(
-            (num_tokens, num_streams), device=device, dtype=torch.float32
-        )
-        rstd_TN = torch.empty_like(scores_TN)
-        max_score_T = torch.empty((num_tokens,), device=device, dtype=torch.float32)
-        sum_exp_T = torch.empty_like(max_score_T)
-
-        tokens_per_core = triton.cdiv(num_tokens, num_cores)
-        grid = (triton.cdiv(num_tokens, tokens_per_core),)
-        _forward[grid](
-            blocks_TND,
-            prefix_TD if has_prefix else blocks_TND,
+        return _attention_residual_forward(
+            ctx,
+            _launch_attn_res_fwd,
+            partial_block_TD,
+            block_residual_TND,
             gamma,
             project,
-            output_TD,
-            scores_TN,
-            rstd_TN,
-            max_score_T,
-            sum_exp_T,
-            T=num_tokens,
-            H=dim,
-            N=num_blocks,
-            EPS=eps,
-            TOKENS_PER_CORE=tokens_per_core,
-            HAS_PREFIX=has_prefix,
-            SUB_BLOCK_SIZE=1,
-            multibuffer=True,
+            eps,
+            num_cores,
         )
-        ctx.save_for_backward(
-            blocks_TND,
-            prefix_TD,
-            gamma,
-            project,
-            scores_TN,
-            rstd_TN,
-            max_score_T,
-            sum_exp_T,
-        )
-        ctx.tokens_per_core = tokens_per_core
-        return output_TD
 
     @staticmethod
     def backward(ctx, grad_out_TD):
-        (
-            blocks_TND,
-            prefix_TD,
+        return _attention_residual_backward(ctx, _launch_attn_res_bwd, grad_out_TD)
+
+
+class _GraphAttentionResidual(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx, partial_block_TD, block_residual_TND, gamma, project, eps, num_cores
+    ):
+        return _attention_residual_forward(
+            ctx,
+            torch.ops.torchtitan_ascend.attn_res_fwd.default,
+            partial_block_TD,
+            block_residual_TND,
             gamma,
             project,
-            scores_TN,
-            rstd_TN,
-            max_score_T,
-            sum_exp_T,
-        ) = ctx.saved_tensors
-        num_tokens, num_blocks, dim = blocks_TND.shape
-        has_prefix = prefix_TD is not None
-        num_programs = triton.cdiv(num_tokens, ctx.tokens_per_core)
-        grad_blocks_TND = torch.empty_like(blocks_TND)
-        grad_prefix_TD = torch.empty_like(prefix_TD) if has_prefix else None
-        grad_weight_CD = torch.empty(
-            (num_programs, dim), device=blocks_TND.device, dtype=torch.float32
+            eps,
+            num_cores,
         )
-        # FP32 streams and single-token loops can exhaust the Ascend UB when
-        # double buffering is enabled.
-        use_multibuffer = grad_out_TD.dtype in (torch.bfloat16, torch.float16) and (
-            ctx.tokens_per_core > 1
+
+    @staticmethod
+    def backward(ctx, grad_out_TD):
+        return _attention_residual_backward(
+            ctx, torch.ops.torchtitan_ascend.attn_res_bwd.default, grad_out_TD
         )
-        _backward[(num_programs,)](
-            blocks_TND,
-            prefix_TD if has_prefix else blocks_TND,
-            gamma,
-            project,
-            grad_out_TD.contiguous(),
-            grad_blocks_TND,
-            grad_prefix_TD if has_prefix else grad_blocks_TND,
-            grad_weight_CD,
-            scores_TN,
-            rstd_TN,
-            max_score_T,
-            sum_exp_T,
-            T=num_tokens,
-            H=dim,
-            N=num_blocks,
-            TOKENS_PER_CORE=ctx.tokens_per_core,
-            HAS_PREFIX=has_prefix,
-            NB=max(triton.next_power_of_2(num_blocks + has_prefix), 8),
-            SUB_BLOCK_SIZE=1,
-            multibuffer=use_multibuffer,
+
+
+def _register_graph_attn_res() -> None:
+    """Register graph operators during serial model construction in each worker."""
+    global _graph_registered
+    # The worker builds the model on one thread before tracing or executing it.
+    if _graph_registered:
+        return
+
+    import spmd_types as spmd
+
+    if not hasattr(torch.ops.torchtitan_ascend, "attn_res_fwd"):
+
+        @torch.library.custom_op(
+            "torchtitan_ascend::attn_res_fwd",
+            mutates_args=(),
+            schema=(
+                "(Tensor? partial_block_TD, Tensor block_residual_TND, Tensor gamma, "
+                "Tensor project, float eps, int num_cores) "
+                "-> (Tensor, Tensor, Tensor, Tensor, Tensor)"
+            ),
         )
-        # Each program writes a separate partial, so no floating-point atomics
-        # are needed for the weight gradient.
-        grad_weight_D = grad_weight_CD.sum(0)
-        return (
-            grad_prefix_TD,
-            grad_blocks_TND,
-            (grad_weight_D * project.float()).to(gamma.dtype),
-            (grad_weight_D * gamma.float()).to(project.dtype),
-            None,
-            None,
+        def _attn_res_fwd(
+            partial_block_TD: torch.Tensor | None,
+            block_residual_TND: torch.Tensor,
+            gamma: torch.Tensor,
+            project: torch.Tensor,
+            eps: float,
+            num_cores: int,
+        ) -> tuple[
+            torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
+        ]:
+            return _launch_attn_res_fwd(
+                partial_block_TD, block_residual_TND, gamma, project, eps, num_cores
+            )
+
+        @_attn_res_fwd.register_fake
+        def _attn_res_fwd_fake(
+            partial_block_TD: torch.Tensor | None,
+            block_residual_TND: torch.Tensor,
+            gamma: torch.Tensor,
+            project: torch.Tensor,
+            eps: float,
+            num_cores: int,
+        ) -> tuple[
+            torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
+        ]:
+            num_tokens, num_blocks, dim = block_residual_TND.shape
+            has_prefix = partial_block_TD is not None
+            num_streams = num_blocks + has_prefix
+            dtype = (
+                torch.promote_types(block_residual_TND.dtype, partial_block_TD.dtype)
+                if partial_block_TD is not None
+                else block_residual_TND.dtype
+            )
+            return (
+                block_residual_TND.new_empty((num_tokens, dim), dtype=dtype),
+                block_residual_TND.new_empty(
+                    (num_tokens, num_streams), dtype=torch.float32
+                ),
+                block_residual_TND.new_empty(
+                    (num_tokens, num_streams), dtype=torch.float32
+                ),
+                block_residual_TND.new_empty((num_tokens,), dtype=torch.float32),
+                block_residual_TND.new_empty((num_tokens,), dtype=torch.float32),
+            )
+
+    if not hasattr(torch.ops.torchtitan_ascend, "attn_res_bwd"):
+
+        @torch.library.custom_op(
+            "torchtitan_ascend::attn_res_bwd",
+            mutates_args=(),
+            schema=(
+                "(Tensor? partial_block_TD, Tensor block_residual_TND, Tensor gamma, "
+                "Tensor project, Tensor scores_TN, Tensor rstd_TN, Tensor max_score_T, "
+                "Tensor sum_exp_T, Tensor grad_out_TD, int tokens_per_core) "
+                "-> (Tensor?, Tensor, Tensor, Tensor)"
+            ),
         )
+        def _attn_res_bwd(
+            partial_block_TD: torch.Tensor | None,
+            block_residual_TND: torch.Tensor,
+            gamma: torch.Tensor,
+            project: torch.Tensor,
+            scores_TN: torch.Tensor,
+            rstd_TN: torch.Tensor,
+            max_score_T: torch.Tensor,
+            sum_exp_T: torch.Tensor,
+            grad_out_TD: torch.Tensor,
+            tokens_per_core: int,
+        ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor, torch.Tensor]:
+            return _launch_attn_res_bwd(
+                partial_block_TD,
+                block_residual_TND,
+                gamma,
+                project,
+                scores_TN,
+                rstd_TN,
+                max_score_T,
+                sum_exp_T,
+                grad_out_TD,
+                tokens_per_core,
+            )
+
+        @_attn_res_bwd.register_fake
+        def _attn_res_bwd_fake(
+            partial_block_TD: torch.Tensor | None,
+            block_residual_TND: torch.Tensor,
+            gamma: torch.Tensor,
+            project: torch.Tensor,
+            scores_TN: torch.Tensor,
+            rstd_TN: torch.Tensor,
+            max_score_T: torch.Tensor,
+            sum_exp_T: torch.Tensor,
+            grad_out_TD: torch.Tensor,
+            tokens_per_core: int,
+        ) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor, torch.Tensor]:
+            return (
+                torch.empty_like(
+                    partial_block_TD, memory_format=torch.contiguous_format
+                )
+                if partial_block_TD is not None
+                else None,
+                torch.empty_like(
+                    block_residual_TND, memory_format=torch.contiguous_format
+                ),
+                torch.empty_like(gamma, memory_format=torch.contiguous_format),
+                torch.empty_like(project, memory_format=torch.contiguous_format),
+            )
+
+    spmd.register_local_autograd_function(_GraphAttentionResidual)
+    _graph_registered = True
 
 
 def _num_attn_res_cores() -> int:
@@ -410,7 +595,13 @@ def _num_attn_res_cores() -> int:
 
 
 def attention_residual(
-    partial_block_TD, block_residual_TND, projection, norm, *, num_cores=None
+    partial_block_TD,
+    block_residual_TND,
+    projection,
+    norm,
+    *,
+    num_cores=None,
+    _apply=None,
 ):
     num_tokens, num_blocks, _ = block_residual_TND.shape
     if not num_tokens or (num_blocks == 0 and partial_block_TD is None):
@@ -421,7 +612,8 @@ def attention_residual(
         raise ValueError(
             "Attention residual requires weighted RMSNorm and explicit epsilon"
         )
-    return _AttentionResidual.apply(
+    apply = _AttentionResidual.apply if _apply is None else _apply
+    return apply(
         partial_block_TD,
         block_residual_TND,
         norm.weight,
@@ -434,11 +626,15 @@ def attention_residual(
 class TritonAttentionResidual(AttentionResidual):
     @dataclass(kw_only=True, slots=True)
     class Config(AttentionResidual.Config):
-        pass
+        graph_capture: bool = False
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self.num_cores = _num_attn_res_cores()
+        self._graph_apply = None
+        if config.graph_capture:
+            _register_graph_attn_res()
+            self._graph_apply = _GraphAttentionResidual.apply
 
     def __call__(self, partial_block_TD, block_residual_TND, projection, norm):
         return attention_residual(
@@ -447,6 +643,7 @@ class TritonAttentionResidual(AttentionResidual):
             projection,
             norm,
             num_cores=self.num_cores,
+            _apply=self._graph_apply,
         )
 
 
@@ -455,8 +652,8 @@ class TritonAttentionResidual(AttentionResidual):
     exact=True,
     description="Triton attention residual on Ascend",
 )
-def npu_attn_res(config):
-    return derive(config, TritonAttentionResidual.Config)
+def npu_attn_res(config, *, graph_capture: bool = False):
+    return derive(config, TritonAttentionResidual.Config, graph_capture=graph_capture)
 
 
 def attn_res_override_target():

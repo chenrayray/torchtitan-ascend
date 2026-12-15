@@ -5,6 +5,7 @@
 ## 目录职责
 
 - `models/<model>.py`：模型训练配方与共享配置，包括面向用户的最小运行和配置派生入口。
+- `graph_trainer/<model>.py`：对齐上游 `torchtitan_recipes/graph_trainer/` 的 GraphTrainer 训练配方与对照入口。
 - `tests/models/`：按实际需要添加的可复用测试专用配置；单个集成测试专用配置仍随测试定义维护。
 - `__init__.py`：包声明，不聚合导入各模型配方。
 
@@ -27,3 +28,15 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 原 `torchtitan_ascend.recipes.<model>` 已迁至 `torchtitan_ascend_recipes.models.<model>`，适用于 `qwen3`、`qwen3_5`、`qwen3_8`、`kimi_k3`、`kimi_k3_1`、`deepseek_v3` 和 `deepseek_v4_1`。请更新启动脚本中的 `MODULE` 和自定义配方的 Python 导入；旧路径不提供转发。
 
 函数名、参数、默认配置以及 `ENTRYPOINT=torchtitan_ascend.train` 保持不变。新包随同一个 `torchtitan-ascend` 发行包安装；更新已有安装时按安装指南重新安装本项目，以确保新包可被导入。
+
+## GraphTrainer 编译缓存
+
+如需让同一作业的各 rank 共用 Triton 缓存，在启动 Python 或分布式 launcher 前配置：
+
+```bash
+export TORCHINDUCTOR_CACHE_DIR=/path/to/cache/kimi-k3-full
+export TRITON_CACHE_DIR="$TORCHINDUCTOR_CACHE_DIR/triton/shared"
+export TORCHINDUCTOR_BUNDLE_TRITON_INTO_FX_GRAPH_CACHE=0
+```
+
+所有 worker 应继承同一配置；多节点若要共用缓存，目录须对相关节点可见并可写。最后一项只关闭向 FX 图缓存打包 Triton 产物，FX 图缓存仍可用。未配置时沿用 PyTorch 和 Triton 的默认缓存行为。
