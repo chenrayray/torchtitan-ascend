@@ -15,8 +15,8 @@ with ``--noconftest`` so the NPU-only ``tests/conftest.py`` stays unimported.
 import pytest
 import torch
 
-from torchtitan_ascend.models.deepseek_v4_1.mhc import HcPre as V41HcPre
-from torchtitan_ascend.overrides.deepseek_v4_1.mhc_post import _MhcPost
+from torchtitan_ascend.models.deepseek_v4_1.mhc import HcPost, HcPre as V41HcPre
+from torchtitan_ascend.overrides.deepseek_v4_1.mhc_post import ascendc_mhc_post
 from torchtitan_ascend.overrides.deepseek_v4_1.mhc_pre import (
     ascendc_mhc_pre,
     AscendHcPre,
@@ -43,7 +43,7 @@ def _post_mix_reference(x, residual, post, comb):
     """fp32 post-mixing reference: ``y[s] = post[s] * x + sum_r comb[r, s] * residual[r]``.
 
     ``comb`` is indexed [input stream, output stream], matching both the
-    upstream ``HcPost`` module and ``_MhcPost``. Shapes: ``x`` [T, D],
+    upstream ``HcPost`` module and ``AscendHcPost``. Shapes: ``x`` [T, D],
     ``residual`` [T, S, D], ``post`` [T, S], ``comb`` [T, S, S]; the result is
     [T, S, D].
     """
@@ -58,6 +58,7 @@ def test_mhc_post_npu_operator_matches_reference():
 
     if not get_device_name().startswith("Ascend950"):
         pytest.skip("requires Ascend950 MHC operators")
+    fused = ascendc_mhc_post(HcPost.Config()).build()
     # The fused mHC post kernels read launch-time state that any other
     # NPU compute kernel invalidates -- and that is uninitialized at
     # process start, so the first call is affected too. A call is clean
@@ -73,9 +74,7 @@ def test_mhc_post_npu_operator_matches_reference():
     inputs = (x, residual, post, comb)
 
     def run_pair():
-        out = _MhcPost.apply(
-            residual.view(tokens, 1, streams, dim), comb, x, post
-        ).flatten(2)
+        out = fused(x, residual.view(tokens, 1, streams, dim), post, comb).flatten(2)
         grads = torch.autograd.grad(out, inputs, grad_out)
         return out, grads
 

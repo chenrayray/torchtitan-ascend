@@ -23,6 +23,8 @@ MXFP8 配方使用纯 AdamW（`muon=False`）；stripped 配方通过 `seq_len` 
 
 默认使用 BF16 混合精度和 eager 执行，并启用 Ascend RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
 
+mHC 的 AscendC 实现在模块构造时完成配置和设备检查，随后加载 `cann_ops_transformer`。仅导入 override 或生成配方配置不会触发 mHC 算子加载。
+
 上述配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 与 `deepseek_v4_1_debugmodel_head512_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 DSv4 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
 
 DeepSeek V4.1 的 Hyper 配方当前支持 TP=EP=1。`deepseek_v4_1_debugmodel_npu` 应用 `npu_changes`，CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。`deepseek_v4_1_debugmodel_head512_npu` 应用 `npu_fused_changes`，在 `npu_changes` 之上叠加 `npu_csa_with_indexer_kl` 与 `npu_quant_lightning_indexer`，依赖 Ascend 侧的 CSA2 与量化 indexer 融合算子（见下文）。
