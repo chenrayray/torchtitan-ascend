@@ -41,6 +41,7 @@
 <td valign="top" width="50%">
 
 **分布式并行**
+
 - FSDP2、HSDP 和 DDP
 - Tensor Parallel 和 Sequence Parallel
 - FSDP/DDP 与 TP、CP 的组合
@@ -48,12 +49,14 @@
 - Expert Parallel 与 FSDP、TP 的组合
 
 **显存与性能优化**
+
 - FlexAttention 和 varlen attention
 - Activation Checkpointing：Full、Selective 和 Regional
 - Regional `torch.compile`（RoPE 区域）
 - BF16 optimizer states
 
 **训练能力**
+
 - Grain data pipeline：packing、weighted mixing 和 checkpointable state
 - Pretraining、SFT（多轮对话 loss mask）和 LoRA
 - DistMuon、EMA 和 DeepSeek V3 Multi-token Prediction
@@ -63,12 +66,14 @@
 <td valign="top" width="50%">
 
 **Checkpoint**
+
 - Distributed Checkpoint 保存与同拓扑恢复
 - 跨拓扑 model-only 恢复和异步保存
 - Hugging Face safetensors 直接加载与保存
 - HF 与 DCP 双向转换
 
 **调试与观测**
+
 - Metrics：loss、memory、throughput、TFLOPs 和 MFU
 - TensorBoard 和 W&B
 - Ascend Profiler 和 Memory Snapshot
@@ -77,6 +82,7 @@
 - SDC Replay
 
 **扩展机制**
+
 - Python recipes
 - Component Overrides
 - GraphTrainer
