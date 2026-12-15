@@ -58,6 +58,11 @@ from torchtitan_ascend.extensions.hyper_parallel.fsdp.parallelism import (
     HyperParallelismConfig,
 )
 from torchtitan_ascend.models.deepseek_v4_1 import build_model_config
+from torchtitan_ascend.overrides.quantization import (
+    HIF8Config,
+    HIF8Transform,
+    MXFP8Transform,
+)
 
 _NS_STAGE_A = (3.4445, -4.7750, 2.0315)
 _NS_STAGE_B = (2.0, -1.5, 0.5)
@@ -458,31 +463,32 @@ def deepseek_v4_1_stripped_npu(
     )
 
 
-def _deepseek_v4_1_mxfp8(
-    config: Trainer.Config, *, experts_in_mxfp8: bool
+def _deepseek_v4_1_quantized(
+    config: Trainer.Config,
+    *,
+    quantization_transform: MXFP8Transform | HIF8Transform,
+    quantize_experts: bool,
 ) -> Trainer.Config:
     from torchtitan.config.transform import apply_transforms
 
-    from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8Transform
-
     # wo_a reads its weight directly in an einsum; replacing its Linear
     # compute would not quantize that projection. Keep selection paths BF16.
-    dense = frozenset(
+    quantization_transform.dense = frozenset(
         f"layers.{index}.attention.{projection}"
         for index in range(len(config.model.layers))
         for projection in ("wq_a", "wq_b", "wkv", "wo_b")
     )
-    grouped = (
+    quantization_transform.grouped = (
         frozenset(
             f"layers.{index}.feed_forward.routed_experts.{projection}"
             for index in range(len(config.model.layers))
             for projection in ("w13", "w2")
         )
-        if experts_in_mxfp8
+        if quantize_experts
         else frozenset()
     )
-    config = apply_transforms(config, [MXFP8Transform(dense=dense, grouped=grouped)])
-    if not experts_in_mxfp8:
+    config = apply_transforms(config, [quantization_transform])
+    if not quantize_experts:
         from torchtitan_ascend.overrides.common.linear.grouped_linear import (
             npu_grouped_linear,
         )
@@ -496,9 +502,10 @@ def deepseek_v4_1_debugmodel_npu_mxfp8(
 ) -> Trainer.Config:
     """Use MXFP8 attention projections and optionally routed experts."""
     # MXFP8 recipes keep AdamW: the DistMuon combination is not validated.
-    return _deepseek_v4_1_mxfp8(
+    return _deepseek_v4_1_quantized(
         deepseek_v4_1_debugmodel_npu(tp=tp, ep=ep, muon=False),
-        experts_in_mxfp8=experts_in_mxfp8,
+        quantization_transform=MXFP8Transform(),
+        quantize_experts=experts_in_mxfp8,
     )
 
 
@@ -510,7 +517,40 @@ def deepseek_v4_1_stripped_npu_mxfp8(
     experts_in_mxfp8: bool = True,
 ) -> Trainer.Config:
     """Use MXFP8 on the three-layer full-width recipe with TorchTitan's C4 test data."""
-    return _deepseek_v4_1_mxfp8(
+    return _deepseek_v4_1_quantized(
         deepseek_v4_1_stripped_npu(tp=tp, ep=ep, seq_len=seq_len, muon=False),
-        experts_in_mxfp8=experts_in_mxfp8,
+        quantization_transform=MXFP8Transform(),
+        quantize_experts=experts_in_mxfp8,
+    )
+
+
+def deepseek_v4_1_debugmodel_npu_hif8(
+    *,
+    tp: int = 1,
+    ep: int = 1,
+    experts_in_hif8: bool = True,
+    quantization: HIF8Config = HIF8Config(),
+) -> Trainer.Config:
+    """Use per-tensor HIF8 attention projections and optionally routed experts."""
+    # HIF8 recipes keep AdamW: the DistMuon combination is not validated.
+    return _deepseek_v4_1_quantized(
+        deepseek_v4_1_debugmodel_npu(tp=tp, ep=ep, muon=False),
+        quantization_transform=HIF8Transform(quantization=quantization),
+        quantize_experts=experts_in_hif8,
+    )
+
+
+def deepseek_v4_1_stripped_npu_hif8(
+    *,
+    tp: int = 1,
+    ep: int = 1,
+    seq_len: int = 4096,
+    experts_in_hif8: bool = True,
+    quantization: HIF8Config = HIF8Config(),
+) -> Trainer.Config:
+    """Use HIF8 on the three-layer full-width recipe with TorchTitan's C4 test data."""
+    return _deepseek_v4_1_quantized(
+        deepseek_v4_1_stripped_npu(tp=tp, ep=ep, seq_len=seq_len, muon=False),
+        quantization_transform=HIF8Transform(quantization=quantization),
+        quantize_experts=experts_in_hif8,
     )

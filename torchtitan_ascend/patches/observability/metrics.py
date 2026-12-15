@@ -84,6 +84,10 @@ def detect_ascend_quantization(original):
         from torchtitan.models.base.module import Module
 
         from torchtitan_ascend.overrides.quantization import W4A8GroupedLinear
+        from torchtitan_ascend.overrides.quantization.hif8 import (
+            AscendHIF8GroupedLinear,
+            AscendHIF8Linear,
+        )
 
         from torchtitan_ascend.overrides.quantization.mxfp8_grouped import (
             AscendMXFP8GroupedLinear,
@@ -95,6 +99,8 @@ def detect_ascend_quantization(original):
         quantized_configs = (
             AscendMXFP8Linear.Config,
             AscendMXFP8GroupedLinear.Config,
+            AscendHIF8Linear.Config,
+            AscendHIF8GroupedLinear.Config,
             W4A8GroupedLinear.Config,
         )
         return any(
