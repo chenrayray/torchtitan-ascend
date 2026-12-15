@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check the public KDA wrapper's autograd calling convention on CPU."""
 
+import pytest
 import torch
 
 from torchtitan_ascend.overrides.common.attention.kda import (
@@ -31,3 +32,17 @@ def test_kda_autograd_flags_are_positional(monkeypatch):
     assert state is None
     assert len(calls[0]) == 19
     assert calls[0][-2:] == (True, True)
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"allow_neg_eigval": True}, "allow_neg_eigval"),
+        ({"cp_context": object()}, "cp_context"),
+        ({"unexpected": True}, "unsupported arguments: unexpected"),
+    ],
+)
+def test_kda_rejects_unsupported_arguments(kwargs, match):
+    q = torch.randn(1, 4, 2, 128)
+    with pytest.raises(ValueError, match=match):
+        chunk_kda(q, q, q, q, q[..., 0], **kwargs)

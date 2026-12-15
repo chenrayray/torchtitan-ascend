@@ -297,6 +297,16 @@ def chunk_kda(
 
     Without cu_seqlens, all tokens belong to one packed sequence.
     """
+    if allow_neg_eigval:
+        raise ValueError("NPU KDA backend does not support allow_neg_eigval=True.")
+    if cp_context is not None:
+        raise ValueError("NPU KDA backend does not support cp_context.")
+    A_log = kwargs.pop("A_log", None)
+    dt_bias = kwargs.pop("dt_bias", None)
+    if kwargs:
+        raise ValueError(
+            f"NPU KDA backend got unsupported arguments: {', '.join(sorted(kwargs))}."
+        )
     if q.ndim != 4 or q.shape[0] != 1:
         raise ValueError("NPU KDA expects packed inputs with shape [1, T, H, D].")
     if q.shape[-1] != 128:
@@ -305,8 +315,6 @@ def chunk_kda(
         )
     if initial_state is not None or output_final_state:
         raise ValueError("KDA training does not support initial or final states.")
-    A_log = kwargs.pop("A_log", None)
-    dt_bias = kwargs.pop("dt_bias", None)
     if disable_recompute is not False:
         raise ValueError("NPU KDA backend always disables recompute.")
     if return_intermediate_states:

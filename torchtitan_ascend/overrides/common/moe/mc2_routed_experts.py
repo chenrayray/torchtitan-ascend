@@ -32,6 +32,7 @@ class AscendMC2RoutedExperts(RoutedExperts):
     Local token permute/unpermute and activation remain separate.
     Read inherited weights directly, preserving native parameter layouts,
     and use custom autograd instead of the GroupedLinear forward path.
+    Weights and activations must be BF16.
 
     With no EP or EP size 1, use the native forward. The MC2 path does not
     support output_postprocess or SPMD typing yet. The fused dispatch/w13
@@ -69,8 +70,15 @@ class AscendMC2RoutedExperts(RoutedExperts):
             ):
                 raise ValueError("MC2 requires plain GroupedLinear experts")
 
-    def __init__(self, config: Config):
+    def __init__(self, config: Config) -> None:
         super().__init__(config)
+        if (
+            self.w13.weight.dtype is not torch.bfloat16
+            or self.w2.weight.dtype is not torch.bfloat16
+        ):
+            raise ValueError(
+                "MC2 requires BF16 expert weights; set training.dtype='bfloat16'."
+            )
         self.recompute_routed_input = config.recompute_routed_input
         self.allow_mixed_dtype = get_device_name().startswith("Ascend950")
 
@@ -88,6 +96,8 @@ class AscendMC2RoutedExperts(RoutedExperts):
         Padding rows participate in communication and expert computation, as
         in upstream RoutedExperts; the mask does not remove physical rows.
         """
+        if x_TD.dtype is not torch.bfloat16:
+            raise ValueError("MC2 requires BF16 activations.")
         sparse_mesh = spmd_sparse_mesh()
         ep_mesh = None if sparse_mesh is None else sparse_mesh["ep"]
         if ep_mesh is None or ep_mesh.size() == 1:
@@ -164,8 +174,8 @@ class AscendMC2RoutedExperts(RoutedExperts):
             gate_up_R2F = cast(
                 torch.Tensor,
                 self.dispatch_matmul(
-                    inputs=routed_input_ND.bfloat16(),
-                    weights=weight_eD2F.bfloat16().contiguous(),
+                    inputs=routed_input_ND,
+                    weights=weight_eD2F.contiguous(),
                     group=ep_group,
                     metadata=metadata,
                     replay_routed_input=replay,
@@ -188,7 +198,7 @@ class AscendMC2RoutedExperts(RoutedExperts):
             weight_eFD = weight_eDF.transpose(-2, -1)
             routed_output_ND = self.matmul_combine(
                 inputs=hidden_RF,
-                weights=weight_eFD.bfloat16().contiguous(),
+                weights=weight_eFD.contiguous(),
                 group=ep_group,
                 metadata=metadata,
             )

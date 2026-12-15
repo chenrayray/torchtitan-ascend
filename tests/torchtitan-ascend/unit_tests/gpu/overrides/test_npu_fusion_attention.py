@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fusion-attention NPU operator seams, mocked through torch_npu."""
+"""Fusion-attention NPU operator seams and NPU numerical references."""
 
 from types import SimpleNamespace
 
@@ -136,3 +136,31 @@ def test_offload_not_used_without_gradients(monkeypatch):
     q = torch.randn(7, 2, 8, requires_grad=True)
     with torch.no_grad():
         assert MODULE.fusion_attention(q, q, q, metadata).shape == q.shape
+
+
+@pytest.mark.npu
+def test_fusion_attention_npu_matches_reference():
+    import torch_npu  # noqa: F401
+
+    if not torch.npu.is_available():
+        pytest.skip("requires an Ascend NPU")
+    torch.npu.set_device(0)
+    torch.manual_seed(42)
+    inputs = [
+        torch.randn(7, 2, 8, dtype=torch.bfloat16, device="npu").requires_grad_()
+        for _ in range(3)
+    ]
+    references = [x.detach().cpu().requires_grad_() for x in inputs]
+    metadata = SimpleNamespace(mask_mod=lambda b, h, q, k: q >= k)
+    actual = MODULE.fusion_attention(*inputs, metadata, cpu_offload=False)
+    q, k, v = [x.transpose(0, 1).unsqueeze(0) for x in references]
+    visible = torch.arange(7)[:, None] >= torch.arange(7)[None, :]
+    expected = F.scaled_dot_product_attention(q, k, v, attn_mask=visible)
+    expected = expected.squeeze(0).transpose(0, 1)
+    assert_close(actual.cpu(), expected, rtol=0.02, atol=0.02)
+    grad = torch.randn_like(actual)
+    for got, want in zip(
+        torch.autograd.grad(actual, inputs, grad),
+        torch.autograd.grad(expected, references, grad.cpu()),
+    ):
+        assert_close(got.cpu(), want, rtol=0.02, atol=0.02)

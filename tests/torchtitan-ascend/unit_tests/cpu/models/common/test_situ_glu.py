@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """CPU contracts; these tests do not establish NPU accuracy."""
 
+import importlib
+import sys
+from types import ModuleType
+
 import pytest
 import torch
 from torch.testing import assert_close
@@ -75,4 +79,93 @@ def test_situ_accepts_packed_gate_up(monkeypatch, offsets):
     assert_close(
         torch.autograd.grad(actual.sum(), packed)[0],
         torch.autograd.grad(expected.sum(), packed)[0],
+    )
+
+
+def test_fusion_composes_with_moonep_without_early_override():
+    from torchtitan.config import apply_overrides
+
+    from torchtitan_ascend.overrides.moonep.experts import MoonEPRoutedExperts
+    from torchtitan_ascend_recipes.models.kimi_k3 import (
+        apply_npu_fusion,
+        kimi_k3_7b_moonep,
+    )
+
+    config = kimi_k3_7b_moonep()
+    apply_npu_fusion(config)
+    apply_overrides(config.override, config)
+    experts = list(config.model.traverse(MoonEPRoutedExperts.Config))
+    assert experts
+    assert all(
+        type(expert.activation_fn) is MODULE.AscendSiTUGLU.Config
+        for _, expert, *_ in experts
+    )
+
+
+@pytest.fixture
+def mc2_override():
+    """Import the MC2 override with a stub backend; CPU hosts have no torch_npu."""
+    package = importlib.import_module("torchtitan_ascend.overrides.common.moe")
+    registry = importlib.import_module("torchtitan.config.override")._REGISTRY
+    module = f"{package.__name__}.mc2_routed_experts"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(sys.modules, "torch_npu", ModuleType("torch_npu"))
+        for name in ("mc2_gmm", "permute", "mc2_routed_experts"):
+            qualified = f"{package.__name__}.{name}"
+            mp.setitem(sys.modules, qualified, None)
+            del sys.modules[qualified]
+            mp.setattr(package, name, None, raising=False)
+        # Drop the registration made by the stubbed copy, so a later import of
+        # the purged modules re-runs their decorators instead of failing.
+        target = f"{module}.npu_mc2_routed_experts"
+        mp.delitem(registry, target, raising=False)
+        try:
+            yield importlib.import_module(module)
+        finally:
+            registry.pop(target, None)
+
+
+def test_fusion_composes_with_mc2_without_early_override(mc2_override):
+    from torchtitan.config import apply_overrides
+
+    from torchtitan_ascend.config.override_utils import add_override
+    from torchtitan_ascend_recipes.models.kimi_k3 import (
+        apply_npu_fusion,
+        kimi_k3_debugmodel_npu,
+    )
+
+    config = kimi_k3_debugmodel_npu()
+    add_override(config, mc2_override.npu_mc2_routed_experts)
+    apply_npu_fusion(config)
+    apply_overrides(config.override, config)
+    experts = list(config.model.traverse(mc2_override.AscendMC2RoutedExperts.Config))
+    assert experts
+    assert all(
+        type(expert.activation_fn) is MODULE.AscendSiTUGLU.Config
+        for _, expert, *_ in experts
+    )
+
+
+def test_kimi_k31_fusion_owns_routed_projection_and_activation_configs():
+    from torchtitan.config import apply_overrides
+    from torchtitan.models.common.moe import RoutedExperts
+
+    from torchtitan_ascend.overrides.common.linear.grouped_linear import (
+        AscendGroupedLinear,
+    )
+    from torchtitan_ascend_recipes.models.kimi_k3_1 import (
+        apply_npu_fusion,
+        kimi_k3_1_23B_npu,
+    )
+
+    config = kimi_k3_1_23B_npu()
+    apply_npu_fusion(config)
+    apply_overrides(config.override, config)
+    experts = list(config.model.traverse(RoutedExperts.Config))
+    assert experts
+    assert all(
+        type(expert.activation_fn) is MODULE.AscendSiTUGLU.Config
+        and type(expert.w13) is AscendGroupedLinear.Config
+        and type(expert.w2) is AscendGroupedLinear.Config
+        for _, expert, *_ in experts
     )

@@ -24,7 +24,10 @@ from torchtitan.config import apply_overrides, OverrideConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.config.transform import apply_transforms
 from torchtitan.distributed.activation_remat import DefaultActivationRematConfig
+from torchtitan.models.common.activation import SiTUGLU
 from torchtitan.models.common.config_utils import decoder_vocab_size
+from torchtitan.models.common.linear import GroupedLinear
+from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.models.kimi_k3 import KIMI_K3_SPECIAL_TOKENS
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
@@ -72,18 +75,18 @@ def apply_npu_fusion(config: Trainer.Config) -> None:
     )
     from torchtitan_ascend.overrides.tile_rotary_mul import TileVisionRoPE
 
-    # Apply child overrides before a routed-expert override claims their parent.
-    apply_overrides(
-        OverrideConfig(
-            imports=[
-                override_target(npu_situ_glu),
-                override_target(npu_grouped_linear),
-            ]
-        ),
-        config,
-    )
+    # A routed-expert parent override owns its projection and activation subtree.
+    for _, experts, *_ in config.model.traverse(RoutedExperts.Config):
+        if type(experts.activation_fn) is SiTUGLU.Config:
+            experts.activation_fn = npu_situ_glu(experts.activation_fn)
+        if type(experts.w13) is GroupedLinear.Config:
+            experts.w13 = npu_grouped_linear(experts.w13)
+        if type(experts.w2) is GroupedLinear.Config:
+            experts.w2 = npu_grouped_linear(experts.w2)
     config.override.imports = [
         *config.override.imports,
+        override_target(npu_situ_glu),
+        override_target(npu_grouped_linear),
         override_target(npu_rmsnorm),
         override_target(npu_gated_rmsnorm),
         override_target(npu_attn_res),

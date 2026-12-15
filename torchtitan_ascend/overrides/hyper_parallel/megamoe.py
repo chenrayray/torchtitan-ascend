@@ -88,7 +88,8 @@ class MegaMoeRoutedExperts(Module):
 
     W13 retains ``[E, 2, F, D]`` and W2 retains ``[E, D, F]``. MegaMoE's
     external-parameter EOI interface consumes views of contiguous BF16 weights.
-    Router scores already include the model's normalization and scaling.
+    Weights and activations must be BF16. Router scores already include the
+    model's normalization and scaling.
     """
 
     remat_region_name: Callable[[str], str]
@@ -142,6 +143,14 @@ class MegaMoeRoutedExperts(Module):
         )
         self.w13 = config.w13.build()
         self.w2 = config.w2.build()
+        if (
+            self.w13.weight.dtype is not torch.bfloat16
+            or self.w2.weight.dtype is not torch.bfloat16
+        ):
+            raise ValueError(
+                "Hyper MegaMoE requires BF16 expert weights; "
+                "set training.dtype='bfloat16'."
+            )
         self.top_k = config.top_k
         self.dispatch_mode = config.dispatch_mode
         self.situ_beta = config.situ_beta
@@ -219,6 +228,8 @@ class MegaMoeRoutedExperts(Module):
         executor = self._executor
         if executor is None:
             raise RuntimeError("Parallelize the MegaMoE adapter before forward")
+        if x_TD.dtype is not torch.bfloat16:
+            raise ValueError("Hyper MegaMoE requires BF16 activations.")
         if self._execution_group is not None:
             self._execution_group.prepare()
         # EP ranks replay the fused call in the same block order as forward.
@@ -251,12 +262,12 @@ class MegaMoeRoutedExperts(Module):
         # The enclosing routed-expert boundary checks SPMD placements.
         with spmd.no_typecheck():
             return executor(
-                x_TD.bfloat16().contiguous(),
+                x_TD.contiguous(),
                 topk_ids=topk_expert_ids_TK.contiguous(),
                 topk_weights=topk_scores_TK.float().contiguous(),
                 expert_weights=(
-                    weight_gate_up_E2FD.bfloat16().flatten(1, 2).contiguous(),
-                    weight_down_EDF.bfloat16().contiguous(),
+                    weight_gate_up_E2FD.flatten(1, 2).contiguous(),
+                    weight_down_EDF.contiguous(),
                 ),
             ).to(x_TD.dtype)
 

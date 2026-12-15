@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""FP32 interleaved RoPE NPU operator seam, mocked through torch_npu."""
+"""FP32 interleaved RoPE NPU operator seam and NPU numerical references."""
 
 import pytest
 import torch
@@ -45,3 +45,29 @@ def test_interleaved_rope_and_gradients(monkeypatch, dtype):
         assert_close(a, b, rtol=0, atol=0)
     assert all(c[0] == torch.float32 and c[3] == "interleave" for c in calls)
     assert all(c[1].shape == (7, 1, 8) for c in calls)
+
+
+@pytest.mark.npu
+def test_vision_rope_npu_matches_reference():
+    import torch_npu  # noqa: F401
+
+    if not torch.npu.is_available():
+        pytest.skip("requires an Ascend NPU")
+    torch.npu.set_device(0)
+    torch.manual_seed(42)
+    cache = torch.polar(torch.ones(7, 1, 4), torch.randn(7, 1, 4))
+    inputs = [
+        torch.randn(7, heads, 8, dtype=torch.bfloat16, device="npu").requires_grad_()
+        for heads in (4, 2)
+    ]
+    references = [x.detach().cpu().requires_grad_() for x in inputs]
+    actual = MODULE.rotary_mul(inputs[0], inputs[1], cache.to("npu"))
+    expected = ComplexRoPE.apply_rotary_emb(*references, cache)
+    for got, want in zip(actual, expected):
+        assert_close(got.cpu(), want, rtol=0.02, atol=0.02)
+    grads = [torch.randn_like(x) for x in actual]
+    for got, want in zip(
+        torch.autograd.grad(actual, inputs, grads),
+        torch.autograd.grad(expected, references, [x.cpu() for x in grads]),
+    ):
+        assert_close(got.cpu(), want, rtol=0.02, atol=0.02)

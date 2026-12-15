@@ -167,23 +167,21 @@ class AscendFlexInnerAttention(FlexInnerAttention):
         out_transform=None,
         **kwargs,
     ):
-        # Score modifiers and differentiable LSE epilogues retain Flex semantics.
-        if (
-            q_THK.dtype not in (torch.float16, torch.bfloat16)
-            or score_mod is not None
-            or out_transform is not None
-            or v_THV.shape[-1] > q_THK.shape[-1]
+        if any(
+            tensor.dtype not in (torch.float16, torch.bfloat16)
+            or tensor.dtype is not q_THK.dtype
+            for tensor in (q_THK, k_THK, v_THV)
         ):
-            return super().forward(
-                q_THK,
-                k_THK,
-                v_THV,
-                attention_metadata=attention_metadata,
-                score_mod=score_mod,
-                scale=scale,
-                enable_gqa=enable_gqa,
-                out_transform=out_transform,
-                **kwargs,
+            raise ValueError(
+                "Ascend FusionAttention requires matching FP16 or BF16 Q/K/V dtypes."
+            )
+        if score_mod is not None:
+            raise ValueError("Ascend FusionAttention does not support score_mod.")
+        if out_transform is not None:
+            raise ValueError("Ascend FusionAttention does not support out_transform.")
+        if v_THV.shape[-1] > q_THK.shape[-1]:
+            raise ValueError(
+                "Ascend FusionAttention requires value_dim <= query_head_dim."
             )
         return fusion_attention(q_THK, k_THK, v_THV, attention_metadata, scale)
 

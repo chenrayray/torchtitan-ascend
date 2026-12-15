@@ -106,15 +106,12 @@ def test_attn_res_npu_matches_reference(dim, partial):
             assert_close(got, want, rtol=5e-5, atol=5e-5)
 
 
-def test_recipe_registers_residual_override_without_rebinding(monkeypatch):
-    from torchtitan.models.kimi_k2_7 import vision_encoder
-
+def test_recipe_registers_residual_override_without_rebinding():
     from torchtitan_ascend_recipes.models.kimi_k3 import (
         apply_npu_fusion,
         kimi_k3_debugmodel_npu,
     )
 
-    monkeypatch.setattr(vision_encoder, "ComplexRoPE", vision_encoder.ComplexRoPE)
     original = MODULE.AttentionResidual.__call__
     config = kimi_k3_debugmodel_npu()
     apply_npu_fusion(config)

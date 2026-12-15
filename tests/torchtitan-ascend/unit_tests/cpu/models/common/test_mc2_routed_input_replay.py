@@ -14,7 +14,7 @@ def test_mc2_replay_rebuilds_expert_major_rows(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch_npu", ModuleType("torch_npu"))
     spec.loader.exec_module(mc2)
 
-    tokens_TD = torch.arange(8, dtype=torch.float32).view(4, 2)
+    tokens_TD = torch.arange(8, dtype=torch.bfloat16).view(4, 2)
     inverse_indices_N = torch.tensor([3, 0, 5, 1, 4, 2, 7, 6], dtype=torch.int32)
     counts_Pe = torch.tensor([[2, 1, 0], [1, 0, 3]])
     group = object()
@@ -25,7 +25,7 @@ def test_mc2_replay_rebuilds_expert_major_rows(monkeypatch):
         all_to_all_calls.append(group)
         assert output_split_sizes == [3, 4]
         assert input_split_sizes == [3, 5]
-        expected_send = tokens_TD[[0, 1, 2, 0, 2, 1, 3, 3]].bfloat16()
+        expected_send = tokens_TD[[0, 1, 2, 0, 2, 1, 3, 3]]
         torch.testing.assert_close(inputs, expected_send, rtol=0, atol=0)
         output.copy_(torch.cat((inputs[:3], recv_from_peer)))
 
@@ -36,9 +36,9 @@ def test_mc2_replay_rebuilds_expert_major_rows(monkeypatch):
     assert all_to_all_calls == [group]
     expected_rows = torch.cat(
         (
-            tokens_TD[:2].bfloat16(),
+            tokens_TD[:2],
             recv_from_peer[:1],
-            tokens_TD[2:3].bfloat16(),
+            tokens_TD[2:3],
             recv_from_peer[1:],
         )
     )

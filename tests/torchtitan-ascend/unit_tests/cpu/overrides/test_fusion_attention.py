@@ -3,50 +3,43 @@
 
 from types import SimpleNamespace
 
+import pytest
 import torch
-from torch.nn.attention.flex_attention import create_block_mask, create_mask
+from torch.nn.attention.flex_attention import create_block_mask
 
 import torchtitan_ascend.overrides.common.attention.fusion_attention as MODULE
 
 
-def test_cpu_fallback_with_score_mod_and_lse(monkeypatch):
-    def cpu_attention(
-        q, k, v, *, score_mod, block_mask, scale, enable_gqa, return_aux, kernel_options
-    ):
-        assert score_mod is kwargs["score_mod"]
-        assert block_mask is metadata
-        assert not enable_gqa
-        assert return_aux.lse
-        scores = (q @ k.transpose(-2, -1)) * (
-            q.shape[-1] ** -0.5 if scale is None else scale
-        )
-        b, h, qi, ki = torch.meshgrid(
-            *[torch.arange(size) for size in scores.shape], indexing="ij"
-        )
-        scores = score_mod(scores, b, h, qi, ki)
-        visible = create_mask(
-            block_mask.mask_mod, *scores.shape[:2], *scores.shape[2:], device="cpu"
-        )
-        scores = scores.masked_fill(~visible, -float("inf"))
-        return scores.softmax(-1) @ v, SimpleNamespace(lse=scores.logsumexp(-1))
+@pytest.mark.parametrize(
+    "unsupported", ["dtype", "score_mod", "out_transform", "value_dim"]
+)
+def test_unsupported_flex_features_are_rejected_without_fallback(
+    monkeypatch, unsupported
+):
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("Unsupported inputs must not fall back to FlexAttention")
 
-    monkeypatch.setattr(MODULE.FlexInnerAttention, "_compiled_flex_attn", cpu_attention)
-    base = MODULE.FlexInnerAttention(MODULE.FlexInnerAttention.Config())
+    monkeypatch.setattr(MODULE.FlexInnerAttention, "forward", unexpected_fallback)
     fused = MODULE.AscendFlexInnerAttention(MODULE.AscendFlexInnerAttention.Config())
-    metadata = create_block_mask(lambda b, h, q, k: q >= k, 1, None, 7, 7, device="cpu")
-    inputs = [torch.randn(7, 2, 8, requires_grad=True) for _ in range(3)]
-    kwargs = dict(
-        attention_metadata=metadata,
-        score_mod=lambda score, b, h, q, k: score * 0.5,
-        out_transform=lambda out, lse: out * lse.sigmoid().unsqueeze(-1),
-    )
-    actual, expected = fused(*inputs, **kwargs), base(*inputs, **kwargs)
-    assert torch.equal(actual, expected)
-    for a, b in zip(
-        torch.autograd.grad(actual.sum(), inputs),
-        torch.autograd.grad(expected.sum(), inputs),
-    ):
-        assert torch.equal(a, b)
+    inputs = [torch.randn(7, 2, 8, dtype=torch.bfloat16) for _ in range(3)]
+    kwargs = {"attention_metadata": SimpleNamespace(mask_mod=lambda b, h, q, k: q >= k)}
+    expected_error = {
+        "dtype": "matching FP16 or BF16",
+        "score_mod": "score_mod",
+        "out_transform": "out_transform",
+        "value_dim": "value_dim",
+    }[unsupported]
+    if unsupported == "dtype":
+        inputs = [x.float() for x in inputs]
+    elif unsupported == "score_mod":
+        kwargs["score_mod"] = lambda score, b, h, q, k: score
+    elif unsupported == "out_transform":
+        kwargs["out_transform"] = lambda out, lse: out
+    else:
+        inputs[2] = torch.randn(7, 2, 16, dtype=torch.bfloat16)
+
+    with pytest.raises(ValueError, match=expected_error):
+        fused(*inputs, **kwargs)
 
 
 def test_mask_cache_separates_documents_and_shapes(monkeypatch):

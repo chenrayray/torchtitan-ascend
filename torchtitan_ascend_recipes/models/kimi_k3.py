@@ -9,9 +9,10 @@ from typing import Literal
 
 from torchtitan.components.data.multimodal.mm_datasets import MMSamplePackingConfig
 
-from torchtitan.config import apply_overrides, derive, OverrideConfig
+from torchtitan.config import derive
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.config.transform import apply_transforms, ContextParallelTransform
+from torchtitan.models.common.activation import SiTUGLU
 from torchtitan.models.common.attention.cp_kda import ContextParallelInnerKDA
 from torchtitan.models.common.attention.cp_mla import (
     AllGatherKVMLAFlexAttention,
@@ -19,6 +20,7 @@ from torchtitan.models.common.attention.cp_mla import (
 )
 from torchtitan.models.common.attention.kda import InnerKDA, KDA
 from torchtitan.models.common.attention.mla import MLAAttention
+from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 from torchtitan_recipes.tests.models.kimi_k3 import (
@@ -73,11 +75,13 @@ def apply_npu_fusion(config: Trainer.Config) -> None:
     )
     from torchtitan_ascend.overrides.tile_rotary_mul import TileVisionRoPE
 
-    # Apply child activations before a routed-expert override can claim them.
-    activation_target = override_target(npu_situ_glu)
-    apply_overrides(OverrideConfig(imports=[activation_target]), config)
+    # Parent overrides own their subtrees; exact child overrides skip these configs.
+    for _, experts, *_ in config.model.traverse(RoutedExperts.Config):
+        if type(experts.activation_fn) is SiTUGLU.Config:
+            experts.activation_fn = npu_situ_glu(experts.activation_fn)
     config.override.imports = [
         *config.override.imports,
+        override_target(npu_situ_glu),
         override_target(npu_fusion_attention),
         override_target(npu_rmsnorm),
         override_target(npu_gated_rmsnorm),

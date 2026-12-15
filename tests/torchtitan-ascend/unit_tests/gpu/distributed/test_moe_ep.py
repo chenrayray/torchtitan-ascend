@@ -82,6 +82,36 @@ def _assert_gradient(tensor):
     assert torch.count_nonzero(tensor.grad) > 0
 
 
+def test_mc2_requires_bf16_weights_and_activations(monkeypatch):
+    import torchtitan_ascend.overrides.common.moe.mc2_routed_experts as mc2_module
+
+    monkeypatch.setattr(mc2_module, "get_device_name", lambda: "Ascend950DT")
+    config = RoutedExperts.Config(
+        w13=GroupedLinear.Config(
+            group_size=4, in_features=DIM, out_features=HIDDEN, num_linears=2
+        ),
+        w2=GroupedLinear.Config(group_size=4, in_features=HIDDEN, out_features=DIM),
+        token_dispatcher=AllToAllTokenDispatcher.Config(num_experts=4, top_k=TOP_K),
+        activation_fn=SiTUGLU.Config(beta=4.0, linear_beta=25.0),
+    )
+    with pytest.raises(ValueError, match="BF16 expert weights"):
+        npu_mc2_routed_experts(config).build()
+
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        model = npu_mc2_routed_experts(config).build()
+    finally:
+        torch.set_default_dtype(previous_dtype)
+    with pytest.raises(ValueError, match="BF16 activations"):
+        model(
+            torch.randn(2, DIM),
+            torch.rand(2, TOP_K),
+            torch.tensor([[0, 1], [2, 3]], dtype=torch.int32),
+            torch.tensor([1, 1, 1, 1]),
+        )
+
+
 def test_alltoall_dispatcher_ep(ep_runtime):
     """Dispatch then combine unchanged expert rows to recover the input."""
     rank, world_size, device = ep_runtime
@@ -107,31 +137,39 @@ def test_alltoall_dispatcher_ep(ep_runtime):
 
 def _build_mc2_model(rank, world_size, device, *, recompute_routed_input=False):
     experts = world_size * EXPERTS_PER_RANK
-    model = npu_mc2_routed_experts(
-        RoutedExperts.Config(
-            w13=GroupedLinear.Config(
-                group_size=experts, in_features=DIM, out_features=HIDDEN, num_linears=2
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        model = npu_mc2_routed_experts(
+            RoutedExperts.Config(
+                w13=GroupedLinear.Config(
+                    group_size=experts,
+                    in_features=DIM,
+                    out_features=HIDDEN,
+                    num_linears=2,
+                ),
+                w2=GroupedLinear.Config(
+                    group_size=experts, in_features=HIDDEN, out_features=DIM
+                ),
+                token_dispatcher=AllToAllTokenDispatcher.Config(
+                    num_experts=experts, top_k=TOP_K
+                ),
+                activation_fn=SiTUGLU.Config(beta=4.0, linear_beta=25.0),
             ),
-            w2=GroupedLinear.Config(
-                group_size=experts, in_features=HIDDEN, out_features=DIM
-            ),
-            token_dispatcher=AllToAllTokenDispatcher.Config(
-                num_experts=experts, top_k=TOP_K
-            ),
-            activation_fn=SiTUGLU.Config(beta=4.0, linear_beta=25.0),
-        ),
-        recompute_routed_input=recompute_routed_input,
-    ).build()
+            recompute_routed_input=recompute_routed_input,
+        ).build()
+    finally:
+        torch.set_default_dtype(previous_dtype)
     generator = torch.Generator().manual_seed(100 + rank)
     # Place only this rank's expert weights on its NPU, without FSDP setup.
     model.w13.weight = torch.nn.Parameter(
         (torch.randn(EXPERTS_PER_RANK, 2, HIDDEN, DIM, generator=generator) * 0.02).to(
-            device
+            device=device, dtype=torch.bfloat16
         )
     )
     model.w2.weight = torch.nn.Parameter(
         (torch.randn(EXPERTS_PER_RANK, DIM, HIDDEN, generator=generator) * 0.02).to(
-            device
+            device=device, dtype=torch.bfloat16
         )
     )
     model.w13.group_size = model.w2.group_size = EXPERTS_PER_RANK
@@ -257,14 +295,21 @@ def test_mc2_combine_remat_ep(
         enable_ep=True,
     )
     config.activation_fn = SiTUGLU.Config(beta=4.0, linear_beta=25.0)
-    model = npu_mc2_routed_experts(
-        config, recompute_routed_input=recompute_routed_input
-    ).build()
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        model = npu_mc2_routed_experts(
+            config, recompute_routed_input=recompute_routed_input
+        ).build()
+    finally:
+        torch.set_default_dtype(previous_dtype)
     generator = torch.Generator().manual_seed(100 + rank)
     for linear in (model.w13, model.w2):
         shape = (EXPERTS_PER_RANK, *linear.weight.shape[1:])
         linear.weight = torch.nn.Parameter(
-            (torch.randn(shape, generator=generator) * 0.02).to(device)
+            (torch.randn(shape, generator=generator) * 0.02).to(
+                device=device, dtype=torch.bfloat16
+            )
         )
         linear.group_size = EXPERTS_PER_RANK
     assert model.allow_mixed_dtype

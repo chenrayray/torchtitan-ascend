@@ -6,13 +6,10 @@ from __future__ import annotations
 import spmd_types as spmd
 import torch
 
-from torchtitan.models.kimi_k2_7 import vision_encoder
-
 __all__ = [
     "apply_prepared_vision_rope",
     "prepare_vision_rope",
     "rotary_mul",
-    "enable_vision_rotary_mul",
 ]
 
 # T = packed tokens, H = heads, K = head dim.
@@ -131,15 +128,3 @@ def rotary_mul(q_THK, k_THK, rope_cache, *, inverse=False, allow_fused=False):
     cos_T1K = rope_cache.real.repeat_interleave(2, dim=-1).contiguous()
     sin_T1K = rope_cache.imag.repeat_interleave(2, dim=-1).contiguous()
     return _rotary_mul_from_cos_sin(q_THK, k_THK, cos_T1K=cos_T1K, sin_T1K=sin_T1K)
-
-
-class _VisionRoPE:
-    @staticmethod
-    def apply_rotary_emb(query, key, rope_cache, *, inverse=False):
-        return rotary_mul(query, key, rope_cache, inverse=inverse)
-
-
-def enable_vision_rotary_mul():
-    # Vision RoPE is called through a module lookup, without a Config node.
-    # Rebind that lookup for this process, leaving shared ComplexRoPE unchanged.
-    vision_encoder.ComplexRoPE = _VisionRoPE

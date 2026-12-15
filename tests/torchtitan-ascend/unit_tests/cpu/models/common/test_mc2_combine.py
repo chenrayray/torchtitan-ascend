@@ -114,9 +114,14 @@ def test_mc2_combine_region(
     config = make_routed_experts_config(
         dim=2, hidden_dim=2, num_experts=2, top_k=2, param_init={}, enable_ep=True
     )
-    experts = mc2.npu_mc2_routed_experts(
-        config, recompute_routed_input=recompute_routed_input
-    ).build()
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        experts = mc2.npu_mc2_routed_experts(
+            config, recompute_routed_input=recompute_routed_input
+        ).build()
+    finally:
+        torch.set_default_dtype(previous_dtype)
     experts.w13.weight, experts.w2.weight = w13, w2
     monkeypatch.setattr(experts, "_dispatch_w13", dispatch)
     monkeypatch.setattr(experts, "matmul_combine", return_routed_tokens)

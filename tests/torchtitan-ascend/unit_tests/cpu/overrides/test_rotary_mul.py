@@ -1,37 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """CPU contracts for the vision-only FP32 interleaved RoPE route."""
 
-import pytest
-import torch
 
-from torchtitan.models.common.rope import ComplexRoPE
+def test_fusion_selects_packed_vision_rope_without_global_rebinding():
+    from torchtitan.config import apply_overrides
+    from torchtitan.models.kimi_k2_7 import vision_encoder
 
-import torchtitan_ascend.overrides.rotary_mul as MODULE
-
-
-@pytest.mark.parametrize("inverse", [False, True])
-@pytest.mark.parametrize("with_key", [False, True])
-def test_vision_dispatch(monkeypatch, inverse, with_key):
-    calls = []
-
-    def rotary(query, key, cache, *, inverse):
-        calls.append(inverse)
-        return ComplexRoPE.apply_rotary_emb(query, key, cache, inverse=inverse)
-
-    monkeypatch.setattr(MODULE, "rotary_mul", rotary)
-    monkeypatch.setattr(MODULE.vision_encoder, "ComplexRoPE", ComplexRoPE)
-    MODULE.enable_vision_rotary_mul()
-    MODULE.enable_vision_rotary_mul()
-    query = torch.randn(7, 2, 8, requires_grad=True)
-    key = torch.randn_like(query, requires_grad=True) if with_key else None
-    cache = torch.polar(torch.ones(7, 1, 4), torch.randn(7, 1, 4))
-    actual = MODULE.vision_encoder.ComplexRoPE.apply_rotary_emb(
-        query, key, cache, inverse=inverse
+    from torchtitan_ascend.overrides.kimi_k3 import packed_vision_attention as packed
+    from torchtitan_ascend.overrides.tile_rotary_mul import TileVisionRoPE
+    from torchtitan_ascend_recipes.models.kimi_k3 import (
+        apply_npu_fusion,
+        kimi_k3_debugmodel_npu,
     )
-    expected = ComplexRoPE.apply_rotary_emb(query, key, cache, inverse=inverse)
-    if with_key:
-        assert all(torch.equal(a, b) for a, b in zip(actual, expected))
-    else:
-        assert torch.equal(actual, expected)
 
-    assert calls == [inverse]
+    original = vision_encoder.ComplexRoPE
+    config = kimi_k3_debugmodel_npu()
+    original_encoder = config.model.vision_encoder
+    apply_npu_fusion(config)
+    assert vision_encoder.ComplexRoPE is original
+    apply_overrides(config.override, config)
+    encoder = config.model.vision_encoder
+    assert isinstance(encoder, packed.AscendPackedKimiVisionEncoder.Config)
+    assert encoder.fused_rope_apply is TileVisionRoPE.apply_rotary_emb
+    assert original_encoder is not encoder
+    assert vision_encoder.ComplexRoPE is original

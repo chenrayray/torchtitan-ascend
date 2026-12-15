@@ -72,7 +72,7 @@ def _replay_routed_input(
     gather_N = torch.empty_like(rows_N).scatter_(
         0, inverse_indices_N.long(), rows_N // top_k
     )
-    send_ND = tokens_TD.index_select(0, gather_N).bfloat16()
+    send_ND = tokens_TD.index_select(0, gather_N)
     recv_RD = send_ND.new_empty((sum(recv_splits), send_ND.size(1)))
     dist.all_to_all_single(recv_RD, send_ND, recv_splits, send_splits, group=group)
     del send_ND

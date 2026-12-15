@@ -62,7 +62,41 @@ def source_config():
     )
 
 
+def build_megamoe(config):
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
+            return npu_megamoe(config).build()
+    finally:
+        torch.set_default_dtype(previous_dtype)
+
+
 class TestMegaMoeOverride(unittest.TestCase):
+    def test_bf16_contract(self):
+        previous_dtype = torch.get_default_dtype()
+        torch.set_default_dtype(torch.float32)
+        try:
+            with patch(
+                "torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"
+            ):
+                with self.assertRaisesRegex(ValueError, "BF16 expert weights"):
+                    npu_megamoe(source_config()).build()
+        finally:
+            torch.set_default_dtype(previous_dtype)
+
+        module = build_megamoe(source_config())
+        module._executor = ReferenceExecutor()
+        with self.assertRaisesRegex(ValueError, "BF16 activations"):
+            module(
+                torch.randn(5, 8),
+                torch.rand(5, 2),
+                torch.tensor([[0, 1], [1, 2], [2, 3], [3, 0], [0, 2]]),
+                torch.bincount(
+                    torch.tensor([0, 1, 1, 2, 2, 3, 3, 0, 0, 2]), minlength=4
+                ),
+            )
+
     def test_situglu_parameters_are_preserved_without_model_specific_code(self):
         config = replace(
             source_config(), activation_fn=SiTUGLU.Config(beta=4.0, linear_beta=25.0)
@@ -105,22 +139,26 @@ class TestMegaMoeOverride(unittest.TestCase):
                 self.assertIs(result.w2, fused.w2)
 
     def test_supported_devices_keep_910b_and_add_a5(self):
-        for name in ("Ascend910B2", "Ascend950DT_9582"):
-            with self.subTest(device=name):
-                with patch(
-                    "torchtitan_ascend.device.get_device_name", return_value=name
-                ):
-                    module = npu_megamoe(source_config()).build()
-                self.assertIsNone(module._executor)
-        with patch(
-            "torchtitan_ascend.device.get_device_name", return_value="Ascend310P"
-        ):
-            with self.assertRaisesRegex(RuntimeError, "Ascend910B or Ascend950"):
-                npu_megamoe(source_config()).build()
+        previous_dtype = torch.get_default_dtype()
+        torch.set_default_dtype(torch.bfloat16)
+        try:
+            for name in ("Ascend910B2", "Ascend950DT_9582"):
+                with self.subTest(device=name):
+                    with patch(
+                        "torchtitan_ascend.device.get_device_name", return_value=name
+                    ):
+                        module = npu_megamoe(source_config()).build()
+                    self.assertIsNone(module._executor)
+            with patch(
+                "torchtitan_ascend.device.get_device_name", return_value="Ascend310P"
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Ascend910B or Ascend950"):
+                    npu_megamoe(source_config()).build()
+        finally:
+            torch.set_default_dtype(previous_dtype)
 
     def test_workspace_sharing_rejects_unconfigured_layers(self):
-        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
-            module = npu_megamoe(source_config()).build()
+        module = build_megamoe(source_config())
         group = _ExecutionGroup.register(module, SimpleNamespace())
         with self.assertRaisesRegex(RuntimeError, "Configure all MegaMoE"):
             group.prepare()
@@ -156,8 +194,7 @@ class TestMegaMoeOverride(unittest.TestCase):
         source = replace(
             source_config(), activation_fn=SiTUGLU.Config(beta=4.0, linear_beta=25.0)
         )
-        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
-            module = npu_megamoe(source).build()
+        module = build_megamoe(source)
         group = Mock()
         group.size.return_value = 2
         mesh = Mock()
@@ -189,10 +226,7 @@ class TestMegaMoeOverride(unittest.TestCase):
     def test_execution_group_collects_layers_without_model_hooks(self):
         from torchtitan.models.base.module import Module
 
-        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
-            first, second, late = [
-                npu_megamoe(source_config()).build() for _ in range(3)
-            ]
+        first, second, late = [build_megamoe(source_config()) for _ in range(3)]
         modules = (first, second)
         ep_group = Mock()
         mesh = Mock()
@@ -267,8 +301,7 @@ class TestMegaMoeOverride(unittest.TestCase):
         self.assertIs(type(mega.model)._owner, DeepSeekV41Model)
 
     def test_close_is_idempotent_and_preserves_parameter_identity(self):
-        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
-            module = npu_megamoe(source_config()).build()
+        module = build_megamoe(source_config())
         parameters = dict(module.named_parameters())
         executor = ReferenceExecutor()
         module._executor = executor
@@ -289,8 +322,7 @@ class TestMegaMoeOverride(unittest.TestCase):
 
     def test_weight_layout_and_gradients_keep_original_parameters(self):
         torch.manual_seed(7)
-        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
-            module = npu_megamoe(source_config()).build()
+        module = build_megamoe(source_config())
         module._executor = ReferenceExecutor()
         for parameter in module.parameters():
             torch.nn.init.normal_(parameter, std=0.1)
@@ -332,8 +364,7 @@ class TestMegaMoeOverride(unittest.TestCase):
             )
 
     def test_activation_remat_replays_only_when_policy_requests_it(self):
-        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
-            module = npu_megamoe(source_config()).build()
+        module = build_megamoe(source_config())
         module._executor = ReferenceExecutor()
         for parameter in module.parameters():
             torch.nn.init.normal_(parameter, std=0.1)
@@ -373,8 +404,7 @@ class TestMegaMoeOverride(unittest.TestCase):
             npu_megamoe(replace(config, activation_fn=Sigmoid.Config()))
         with self.assertRaisesRegex(ValueError, "postprocessing"):
             npu_megamoe(replace(config, output_postprocess=config.w2))
-        with patch("torchtitan_ascend.overrides.hyper_parallel.megamoe.require_device"):
-            module = npu_megamoe(config).build()
+        module = build_megamoe(config)
         for tp, cp, pp, ep in [(2, 1, 1, 8), (1, 2, 1, 8), (1, 1, 2, 8), (1, 1, 1, 1)]:
             with self.subTest(tp=tp, cp=cp, pp=pp, ep=ep):
                 with self.assertRaisesRegex(ValueError, "TP=CP=PP=1 and EP>1"):
