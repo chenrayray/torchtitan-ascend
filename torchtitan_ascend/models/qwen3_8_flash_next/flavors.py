@@ -169,10 +169,11 @@ def _ple_config(
     vocab_base,
     split_parts,
     enable_sp,
+    table_multiple=128,
 ):
     layout = replicated_activation_placement()
     sizes = ngram_vocab_sizes(vocab_base, heads_per_ngram * 2, ple_layer_index=0)
-    table_rows = ((sum(sizes) + 127) // 128) * 128
+    table_rows = ((sum(sizes) + table_multiple - 1) // table_multiple) * table_multiple
 
     def linear(out_features):
         return Linear.Config(
@@ -277,7 +278,7 @@ def _qsa_config(
     index_head_dim,
     rope,
     layer_id,
-    debug,
+    qsa_token_budget,
     enable_sp,
     indexer_loss,
 ):
@@ -360,7 +361,7 @@ def _qsa_config(
             num_heads=4,
             head_dim=index_head_dim,
             rotary_dim=rotary_dim,
-            token_budget=16 if debug else 2048,
+            token_budget=qsa_token_budget,
             compress_ratio=4,
             index_qk_proj=Linear.Config(
                 in_features=dim,
@@ -381,37 +382,46 @@ def _qsa_config(
 
 def _config(
     *,
-    debug,
+    dim,
+    num_layers,
+    num_experts,
+    top_k,
+    hidden_dim,
+    hc_rank,
+    num_qsa_heads,
+    n_key_heads,
+    n_value_heads,
+    head_dim,
+    rotary_dim,
+    index_head_dim,
+    vocab_size,
+    eos_token_id,
+    mrope_section,
+    heads_per_ngram,
+    vocab_base,
+    split_parts,
+    ple_table_multiple,
+    qsa_token_budget,
+    vision_dim,
+    vision_ffn_dim,
+    vision_layers,
+    vision_heads,
+    vision_position_embeddings,
     multimodal,
     seq_len,
     parallelism,
     indexer_loss,
-    heads_per_ngram: int,
-    vocab_base: int,
-    split_parts: int,
 ):
-    dim = 256 if debug else 2560
-    head_dim = 64 if debug else 256
-    rotary_dim = 16 if debug else 64
-    index_head_dim = 64 if debug else 128
     num_streams = 4
-    rank = 32 if debug else 320
-    vocab_size = 2048 if debug else 248320
-    eos_token_id = 2003 if debug else 248044
-    num_experts = 8 if debug else 512
-    top_k = 2 if debug else 10
-    hidden_dim = 128 if debug else 640
     enable_sp = parallelism.enable_sequence_parallel
     rope = MRoPE.Config(
         dim=rotary_dim,  # pyrefly: ignore[unexpected-keyword]
         max_context_length=seq_len,  # pyrefly: ignore[unexpected-keyword]
         theta=10_000_000,  # pyrefly: ignore[unexpected-keyword]
-        mrope_section=[3, 3, 2]  # pyrefly: ignore[unexpected-keyword]
-        if debug
-        else [11, 11, 10],
+        mrope_section=mrope_section,  # pyrefly: ignore[unexpected-keyword]
     )
     layers = []
-    for layer_id in range(8 if debug else 48):
+    for layer_id in range(num_layers):
         router = FlashNextRouter.Config(
             num_experts=num_experts,  # pyrefly: ignore[unexpected-keyword]
             top_k=top_k,  # pyrefly: ignore[unexpected-keyword]
@@ -450,21 +460,21 @@ def _config(
         if (layer_id + 1) % 4 == 0:
             attention = _qsa_config(
                 dim=dim,
-                num_heads=4 if debug else 24,
+                num_heads=num_qsa_heads,
                 head_dim=head_dim,
                 rotary_dim=rotary_dim,
                 index_head_dim=index_head_dim,
                 rope=rope,
                 layer_id=layer_id,
-                debug=debug,
+                qsa_token_budget=qsa_token_budget,
                 enable_sp=enable_sp,
                 indexer_loss=indexer_loss,
             )
         else:
             attention = _qwen35_deltanet_config(
                 dim=dim,
-                n_key_heads=2 if debug else 16,
-                n_value_heads=4 if debug else 48,
+                n_key_heads=n_key_heads,
+                n_value_heads=n_value_heads,
                 key_head_dim=128,
                 value_head_dim=128,
                 layer_id=layer_id,
@@ -489,10 +499,10 @@ def _config(
                 attention_norm=Identity.Config(),  # pyrefly: ignore[unexpected-keyword]
                 ffn_norm=Identity.Config(),  # pyrefly: ignore[unexpected-keyword]
                 attn_hyper_connection=_gated_residual(
-                    dim=dim, num_streams=num_streams, rank=rank, enable_sp=enable_sp
+                    dim=dim, num_streams=num_streams, rank=hc_rank, enable_sp=enable_sp
                 ),
                 mlp_hyper_connection=_gated_residual(
-                    dim=dim, num_streams=num_streams, rank=rank, enable_sp=enable_sp
+                    dim=dim, num_streams=num_streams, rank=hc_rank, enable_sp=enable_sp
                 ),
                 ple=_ple_config(
                     dim=dim,
@@ -504,6 +514,7 @@ def _config(
                     vocab_base=vocab_base,
                     split_parts=split_parts,
                     enable_sp=enable_sp,
+                    table_multiple=ple_table_multiple,
                 )
                 if layer_id == 1
                 else None,
@@ -522,7 +533,7 @@ def _config(
         hyper_connection_mixer=_gated_residual(
             dim=dim,
             num_streams=num_streams,
-            rank=rank,
+            rank=hc_rank,
             enable_sp=enable_sp,
             use_combine=False,
         ),
@@ -551,15 +562,15 @@ def _config(
     if not multimodal:
         return Qwen38FlashNextModel.Config(**decoder_fields)
     vision_encoder = _qwen35_vision_encoder_config(
-        dim=128 if debug else 1152,
-        ffn_dim=256 if debug else 4304,
-        num_layers=2 if debug else 27,
-        num_heads=4 if debug else 16,
+        dim=vision_dim,
+        ffn_dim=vision_ffn_dim,
+        num_layers=vision_layers,
+        num_heads=vision_heads,
         patch_size=16,
         temporal_patch_size=2,
         spatial_merge_size=2,
         out_hidden_size=dim,
-        num_position_embeddings=1024 if debug else 2304,
+        num_position_embeddings=vision_position_embeddings,
     )
     vision_encoder.merger.act_fn = GELU.Config(approximate="none")
     return Qwen38FlashNextMultimodalModel.Config(
@@ -568,40 +579,78 @@ def _config(
     )
 
 
+def _debugmodel(*, multimodal, seq_len, parallelism, indexer_loss):
+    return _config(
+        dim=256,
+        num_layers=8,
+        num_experts=8,
+        top_k=2,
+        hidden_dim=128,
+        hc_rank=32,
+        num_qsa_heads=4,
+        n_key_heads=2,
+        n_value_heads=4,
+        head_dim=64,
+        rotary_dim=16,
+        index_head_dim=64,
+        vocab_size=2048,
+        eos_token_id=2003,
+        mrope_section=[3, 3, 2],
+        heads_per_ngram=2,
+        vocab_base=257,
+        split_parts=4,
+        ple_table_multiple=128,
+        qsa_token_budget=16,
+        vision_dim=128,
+        vision_ffn_dim=256,
+        vision_layers=2,
+        vision_heads=4,
+        vision_position_embeddings=1024,
+        multimodal=multimodal,
+        seq_len=seq_len,
+        parallelism=parallelism,
+        indexer_loss=indexer_loss,
+    )
+
+
+def _125b_a6b(*, multimodal, seq_len, parallelism, indexer_loss):
+    return _config(
+        dim=2560,
+        num_layers=48,
+        num_experts=512,
+        top_k=10,
+        hidden_dim=640,
+        hc_rank=320,
+        num_qsa_heads=24,
+        n_key_heads=16,
+        n_value_heads=48,
+        head_dim=256,
+        rotary_dim=64,
+        index_head_dim=128,
+        vocab_size=248320,
+        eos_token_id=248044,
+        mrope_section=[11, 11, 10],
+        heads_per_ngram=8,
+        vocab_base=20_000_000,
+        split_parts=128,
+        ple_table_multiple=128,
+        qsa_token_budget=2048,
+        vision_dim=1152,
+        vision_ffn_dim=4304,
+        vision_layers=27,
+        vision_heads=16,
+        vision_position_embeddings=2304,
+        multimodal=multimodal,
+        seq_len=seq_len,
+        parallelism=parallelism,
+        indexer_loss=indexer_loss,
+    )
+
+
 MODEL_FLAVORS = {
-    "debugmodel": (
-        partial(
-            _config,
-            debug=True,
-            multimodal=False,
-            heads_per_ngram=2,
-            vocab_base=257,
-            split_parts=4,
-        ),
-        4096,
-    ),
-    "debugmodel_mm": (
-        partial(
-            _config,
-            debug=True,
-            multimodal=True,
-            heads_per_ngram=2,
-            vocab_base=257,
-            split_parts=4,
-        ),
-        4096,
-    ),
-    "125B-A6B": (
-        partial(
-            _config,
-            debug=False,
-            multimodal=True,
-            heads_per_ngram=8,
-            vocab_base=20_000_000,
-            split_parts=128,
-        ),
-        262144,
-    ),
+    "debugmodel": (partial(_debugmodel, multimodal=False), 4096),
+    "debugmodel_mm": (partial(_debugmodel, multimodal=True), 4096),
+    "125B-A6B": (partial(_125b_a6b, multimodal=True), 262144),
 }
 
 

@@ -430,6 +430,17 @@ class QSAInnerAttention(InnerAttention):
         indexer_loss: QSAIndexerLoss.Config | None = None
         # Limit the temporary gathered keys and logits to one query chunk.
         chunk_size: int = 512
+        # Upper bound for one reference gather call; keeps the [T, J] slots small.
+        attention_chunk_size: int = 512
+        # "reference" runs the selected-token gather; "fusion" runs the full-KV
+        # npu_fusion_attention with a block mask. Recipes opt in explicitly.
+        attention_impl: str = "reference"
+        # Fusion materializes a [T, T] bool mask over the packed tokens: 64 MiB
+        # at T=8K, 256 MiB at T=16K. Cap at 16K so the 8192 tokens/rank
+        # baseline keeps fusion, while longer packing falls back to the
+        # chunked reference gather. (The reference implementation's own 4K
+        # boundary is per sample, this limit is per packed call.)
+        fusion_max_tokens: int = 16384
 
         @property
         def is_full_attention(self) -> bool:
@@ -452,6 +463,15 @@ class QSAInnerAttention(InnerAttention):
         super().__init__()
         self.compress_ratio = config.compress_ratio
         self.chunk_size = config.chunk_size
+        self.attention_chunk_size = config.attention_chunk_size
+        if self.attention_chunk_size <= 0:
+            raise ValueError("attention_chunk_size must be positive")
+        self.attention_impl = config.attention_impl
+        if self.attention_impl not in ("reference", "fusion"):
+            raise ValueError("attention_impl must be 'reference' or 'fusion'")
+        self.fusion_max_tokens = config.fusion_max_tokens
+        if self.fusion_max_tokens <= 0:
+            raise ValueError("fusion_max_tokens must be positive")
         self.indexer_loss = (
             config.indexer_loss.build() if config.indexer_loss is not None else None
         )
@@ -514,6 +534,56 @@ class QSAInnerAttention(InnerAttention):
             )
         return torch.cat(teacher_blocks)
 
+    def _fusion_attention(
+        self,
+        query_THK: torch.Tensor,
+        key_THK: torch.Tensor,
+        value_THV: torch.Tensor,
+        selected_indices_TJ: torch.Tensor,
+        *,
+        scale: float,
+    ) -> torch.Tensor:
+        """Attend over the full KV with a block mask on npu_fusion_attention."""
+        if query_THK.device.type != "npu":
+            raise RuntimeError("QSA fusion attention is implemented for Ascend NPUs")
+        import torch_npu
+
+        num_tokens, num_heads = query_THK.shape[:2]
+        allowed = torch.zeros(
+            (num_tokens, num_tokens), dtype=torch.bool, device=query_THK.device
+        )
+        valid = selected_indices_TJ >= 0
+        rows = torch.arange(num_tokens, device=query_THK.device)[:, None].expand_as(
+            selected_indices_TJ
+        )
+        allowed[rows[valid], selected_indices_TJ[valid]] = True
+        # Selection is causal by construction; the tril keeps padding rows safe.
+        allowed.tril_()
+        empty = ~allowed.any(dim=1)
+        if bool(empty.any()):
+            # Keep one unmasked slot so the softmax is well defined; the
+            # output of these rows is zeroed below, matching the reference.
+            allowed[empty, 0] = True
+        # Reuse the same buffer for the mask: the kernel wants True = masked.
+        allowed.logical_not_()
+        blocked = allowed
+        output = torch_npu.npu_fusion_attention(
+            query_THK.transpose(0, 1).unsqueeze(0).contiguous(),
+            key_THK.transpose(0, 1).unsqueeze(0).contiguous(),
+            value_THV.transpose(0, 1).unsqueeze(0).contiguous(),
+            num_heads,
+            "BNSD",
+            atten_mask=blocked.contiguous(),
+            scale=scale,
+            keep_prob=1.0,
+            sparse_mode=0,
+            inner_precise=2,
+        )[0]
+        output = output.squeeze(0).transpose(0, 1)
+        if bool(empty.any()):
+            output = output.masked_fill(empty[:, None, None], 0)
+        return output
+
     def forward(
         self,
         query_THK: torch.Tensor,
@@ -531,16 +601,43 @@ class QSAInnerAttention(InnerAttention):
                 "QSA training requires the step-global auxiliary-loss denominator"
             )
         with spmd.no_typecheck():
-            # gather_attn takes [B, H, T, K]; query head h reads KV head
-            # h // (H / H_kv). Padded query rows have no selections and return 0.
-            output_1HTV = _reference_gather_attn_sparse_v(
-                query_THK.transpose(0, 1).unsqueeze(0),
-                key_THK.transpose(0, 1).unsqueeze(0),
-                selected_indices_TJ.unsqueeze(0),
-                scale=scale,
-                sparse_v=value_THV.transpose(0, 1).unsqueeze(0),
-            )
-            output_THV = output_1HTV.squeeze(0).transpose(0, 1)
+            if (
+                self.attention_impl == "fusion"
+                and query_THK.shape[0] <= self.fusion_max_tokens
+            ):
+                output_THV = self._fusion_attention(
+                    query_THK,
+                    key_THK,
+                    value_THV,
+                    selected_indices_TJ,
+                    scale=scale,
+                )
+            else:
+                # gather_attn takes [B, H, T, K]; query head h reads KV head
+                # h // (H / H_kv). Padded query rows have no selections and return 0.
+                query_1HTK = query_THK.transpose(0, 1).unsqueeze(0)
+                key_1HTK = key_THK.transpose(0, 1).unsqueeze(0)
+                value_1HTV = value_THV.transpose(0, 1).unsqueeze(0)
+                # Chunk queries so the reference gather's [T, J] slots stay small.
+                # Each query's softmax is independent, so the math is unchanged.
+                output_chunks = []
+                for start in range(0, query_THK.shape[0], self.attention_chunk_size):
+                    stop = min(start + self.attention_chunk_size, query_THK.shape[0])
+                    output_chunks.append(
+                        _reference_gather_attn_sparse_v(
+                            query_1HTK[:, :, start:stop],
+                            key_1HTK,
+                            selected_indices_TJ[start:stop].unsqueeze(0),
+                            scale=scale,
+                            sparse_v=value_1HTV,
+                        )
+                    )
+                output_1HTV = (
+                    output_chunks[0]
+                    if len(output_chunks) == 1
+                    else torch.cat(output_chunks, dim=2)
+                )
+                output_THV = output_1HTV.squeeze(0).transpose(0, 1)
         # Kernel output is opaque to SPMD typechecking; it keeps the query layout.
         if spmd.is_type_checking():
             spmd.assert_type(

@@ -36,6 +36,37 @@ class Qwen38FlashNextStateDictAdapter(Qwen35StateDictAdapter):
     def __init__(self, model_config: Any, hf_assets_path: str | None):
         super().__init__(model_config, hf_assets_path)
         self.flash_config = model_config
+        # A text-only flavor can still load a multimodal checkpoint, whose
+        # decoder is nested under ``model.language_model``. Read the layout
+        # from the checkpoint index when the adapter has one.
+        has_vision_encoder = model_config.vision_encoder is not None
+        index_mapping = getattr(self, "fqn_to_index_mapping", None)
+        if index_mapping:
+            multimodal_checkpoint = any(
+                key.startswith("model.language_model.") for key in index_mapping
+            )
+        else:
+            # Without an index, assume the checkpoint matches the model flavor.
+            multimodal_checkpoint = has_vision_encoder
+        self.hf_language_model_prefix = (
+            "model.language_model"
+            if has_vision_encoder or multimodal_checkpoint
+            else "model"
+        )
+        if not has_vision_encoder and multimodal_checkpoint:
+            # The base class rewrote the map to the text-only ``model.`` layout
+            # because this flavor has no vision encoder; retarget it to the
+            # multimodal checkpoint layout. A multimodal flavor already keeps
+            # ``model.language_model.*`` and ``model.visual.*`` in the map, so
+            # prefixing it again would double the namespace.
+            self.from_hf_map = {
+                (
+                    f"model.language_model.{key[len('model.'):]}"
+                    if key.startswith("model.")
+                    else key
+                ): value
+                for key, value in self.from_hf_map.items()
+            }
         self._ngram_weight_layouts: dict[int, DTensor] = {}
         self._split_projection_layouts: dict[str, tuple[int, int, int]] = {}
         for layer_id, layer in enumerate(model_config.layers):
