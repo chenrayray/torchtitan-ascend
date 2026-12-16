@@ -14,6 +14,9 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch_remat as remat
+from torchtitan.config import TrainingConfig
+from torchtitan.config.parallelism import ParallelismConfig
+from torchtitan.distributed.parallelism_context import ParallelismContext
 from torchtitan.models.common import Linear, RMSNorm
 from torchtitan.models.common.attention import AttentionMetadata
 from torchtitan.models.common.aux_loss import register_aux_loss_zero_hook
@@ -155,6 +158,34 @@ class KimiK31Model(KimiK3Model):
                         6 * indexer.num_index_heads * indexer.index_head_dim * seq_len
                     )
             return nparams, flops
+
+    def _apply_fsdp(
+        self,
+        *,
+        parallelism_context: ParallelismContext,
+        training: TrainingConfig,
+        parallelism: ParallelismConfig,
+    ) -> None:
+        """Select FSDP without changing the model's computation."""
+        backend = getattr(parallelism, "fsdp_backend", "torch")
+        if backend == "torch":
+            super()._apply_fsdp(
+                parallelism_context=parallelism_context,
+                training=training,
+                parallelism=parallelism,
+            )
+            return
+        if backend != "hyper_parallel":
+            raise ValueError(f"Unsupported FSDP backend: {backend}")
+        # Keep HyperParallel optional for the native FSDP path.
+        from .hp_fsdp import apply_hyper_parallel_fsdp
+
+        apply_hyper_parallel_fsdp(
+            self,
+            parallelism_context=parallelism_context,
+            training=training,
+            parallelism=parallelism,
+        )
 
     @classmethod
     def _register_optimizer_hooks(

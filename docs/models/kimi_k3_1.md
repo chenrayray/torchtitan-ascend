@@ -265,3 +265,18 @@ def k31_23b_optimizer_swap():
     apply_hyper_parallel_optimizers(config)
     return config
 ```
+
+#### 5.3.7 HyperParallel FSDP2
+
+自定义配方使用 `HyperParallelismConfig(fsdp_backend="hyper_parallel")` 选择 HyperParallel FSDP2。
+安装依赖后，可用 `kimi_k3_1_pro_1node_hyper_npu` 启动单机 8 卡训练。 [HyperParallel 安装步骤](../../fixes/README.md#hyperparallel-fsdp2)
+
+启用 CP 时，沿用 [Context Parallel 配方](#531-上下文并行context-parallel) 的 `apply_cp_transform`。
+解码器的稠密参数在 `dp_shard × cp` 轴上分片，视觉编码器沿 `dp_shard` 分片，路由专家使用专家数据并行 mesh。
+如需在 CP2 下给每个 CP rank 分配 4096 个 token，将 `num_tokens_per_microbatch_per_dp_rank` 设为 8192。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 TASK_QUEUE_ENABLE=2 \
+    ENTRYPOINT=torchtitan_ascend.train MODULE=torchtitan_ascend_recipes.models.kimi_k3_1 \
+    CONFIG=kimi_k3_1_pro_1node_hyper_npu ./run_train.sh
+```

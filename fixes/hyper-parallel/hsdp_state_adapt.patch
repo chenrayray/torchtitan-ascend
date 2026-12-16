@@ -1,0 +1,42 @@
+diff --git a/hyper_parallel/core/fully_shard/hsdp_state.py b/hyper_parallel/core/fully_shard/hsdp_state.py
+index 3e0ee08f..89437a1d 100755
+--- a/hyper_parallel/core/fully_shard/hsdp_state.py
++++ b/hyper_parallel/core/fully_shard/hsdp_state.py
+@@ -575,23 +575,28 @@ class HSDPStateV2:
+         self.is_shard = True
+ 
+     def unshard(self, async_op: bool = False) -> None:
+-        """change parameters to unsharded state"""
++        """Unshard parameters and refresh the gradient dtype on synchronous calls."""
+         logger.debug(
+             "action=unshard module=%s async_op=%s params=%s",
+             self,
+             async_op,
+             self.hsdp_params,
+         )
+-        if not self.is_shard:
++        if self.is_shard:
++            if self.comm_fusion_policy.enable_comm_fusion and self.param_group is not None:
++                self.param_group.unshard(async_op)
++            else:
++                for param in self.hsdp_params:
++                    param.unshard(async_op)
++            if not async_op:
++                self.wait_for_unshard()
++
++        if async_op:
+             return
+ 
+-        if self.comm_fusion_policy.enable_comm_fusion and self.param_group is not None:
+-            self.param_group.unshard(async_op)
+-        else:
+-            for param in self.hsdp_params:
+-                param.unshard(async_op)
+-        if not async_op:
+-            self.wait_for_unshard()
++        # Chunked loss can change gradient sync while keeping parameters unsharded.
++        for param in self.hsdp_params:
++            param.set_unsharded_grad_dtype(self.reduce_grads)
+ 
+     def prefetch(self) -> None:
+         """prefetch unsharded parameters"""

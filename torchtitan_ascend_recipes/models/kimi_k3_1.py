@@ -23,7 +23,10 @@ from torchtitan.components.tokenizer import MultiModalTokenizer
 from torchtitan.config import apply_overrides, OverrideConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.config.transform import apply_transforms
-from torchtitan.distributed.activation_remat import DefaultActivationRematConfig
+from torchtitan.distributed.activation_remat import (
+    DefaultActivationRematConfig,
+    FullActivationRematConfig,
+)
 from torchtitan.models.common.activation import SiTUGLU
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.common.linear import GroupedLinear
@@ -38,6 +41,9 @@ from torchtitan_recipes.tests.models.kimi_k3 import (
 )
 
 from torchtitan_ascend.config import override_target
+from torchtitan_ascend.extensions.hyper_parallel.fsdp.parallelism import (
+    HyperParallelismConfig,
+)
 from torchtitan_ascend.models.kimi_k3_1 import build_model_config
 
 from torchtitan_ascend_recipes.models import kimi_k3
@@ -245,6 +251,41 @@ def kimi_k3_1_pro_npu(
         activation_remat=None,
     )
     apply_npu_adapter(config)
+    return config
+
+
+def kimi_k3_1_pro_1node_hyper_npu(
+    *,
+    hf_assets_path: str = "./tests/assets/tokenizer",
+    seq_len: int = 4096,
+    parallelism: HyperParallelismConfig | None = None,
+) -> Trainer.Config:
+    """Build a full-width 20-layer, 24-expert recipe with HyperParallel FSDP2."""
+    if parallelism is None:
+        parallelism = HyperParallelismConfig()
+        parallelism.enable_sequence_parallel = False
+    elif (
+        not isinstance(parallelism, HyperParallelismConfig)
+        or parallelism.fsdp_backend != "hyper_parallel"
+    ):
+        raise ValueError("The Hyper recipe requires the hyper_parallel FSDP backend")
+    config = kimi_k3_1_pro_npu(
+        hf_assets_path=hf_assets_path, seq_len=seq_len, parallelism=parallelism
+    )
+    config.model.layers = config.model.layers[:20]
+    num_experts = 24
+    for layer in config.model.layers[1:]:
+        moe = layer.feed_forward
+        moe.num_experts = num_experts
+        moe.router.num_experts = num_experts
+        moe.router.gate.out_features = num_experts
+        moe.routed_experts.w13.group_size = num_experts
+        moe.routed_experts.w2.group_size = num_experts
+        moe.routed_experts.token_dispatcher.num_experts = num_experts
+    config.training.dtype = "float32"
+    config.training.mixed_precision_param = "bfloat16"
+    config.training.mixed_precision_reduce = "float32"
+    config.activation_remat = FullActivationRematConfig()
     return config
 
 

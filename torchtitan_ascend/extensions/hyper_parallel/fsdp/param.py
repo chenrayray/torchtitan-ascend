@@ -16,6 +16,7 @@
 """Torch DTensor storage and compute metadata for HyperParallel parameters."""
 
 from dataclasses import dataclass, replace
+from math import prod
 
 import torch
 
@@ -31,6 +32,7 @@ from hyper_parallel.core.fully_shard.utils import SourceShardMetaInfo
 from torch import nn
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.tensor import DTensor, Placement, Shard
+from torch.distributed.tensor.placement_types import _StridedShard
 
 from .dtensor import DTensorBuildAdapter
 from .mp_policy import HPMixedPrecisionPolicy
@@ -90,34 +92,33 @@ class HSDPParamAdapter(HSDPParamV2):
 
     def _build_sharding_spec(self, source_param, source_local_tensor):
         mesh = self.compute_mesh
-        source_indices = [
-            i for i, name in enumerate(mesh.mesh_dim_names) if name not in self.dp_names
-        ]
-        dp_indices = [
-            i for i, name in enumerate(mesh.mesh_dim_names) if name in self.dp_names
-        ]
+        source_placements = self.spmd_types_adapter.placements
+        placements = list(source_placements)
         shape = list(source_local_tensor.shape)
-        for i in source_indices:
-            placement = self.spmd_types_adapter.placements[i]
-            if placement.is_shard():
-                shape[placement.dim] *= mesh.size(i)
-        order = source_indices + dp_indices
-        placements = tuple(
-            Shard(self._spmd_placements[i].dim)
-            if self._spmd_placements[i].is_shard()
-            else self.spmd_types_adapter.placements[i]
-            for i in order
-        )
-        if order != list(range(mesh.ndim)):
-            mesh = DeviceMesh.from_group(
-                [mesh.get_group(i) for i in order],
-                device_type=mesh.device_type,
-                mesh=mesh.mesh.permute(order),
-                mesh_dim_names=tuple(mesh.mesh_dim_names[i] for i in order),
-            )
+        for axis, name in enumerate(mesh.mesh_dim_names):
+            source_placement = source_placements[axis]
+            if name not in self.dp_names:
+                if source_placement.is_shard():
+                    shape[source_placement.dim] *= mesh.size(axis)
+                continue
+            storage_placement = self._spmd_placements[axis]
+            if storage_placement.is_shard():
+                dim = storage_placement.dim
+                # Native FSDP expresses EP-before-FSDP with a strided shard
+                # on the original mesh. DTensor RNG depends on that mesh order.
+                split_factor = prod(
+                    mesh.size(other)
+                    for other in range(axis + 1, mesh.ndim)
+                    if source_placements[other].is_shard(dim)
+                )
+                placements[axis] = (
+                    _StridedShard(dim, split_factor=split_factor)
+                    if split_factor > 1
+                    else Shard(dim)
+                )
         shape = torch.Size(shape)
         return DTensorBuildAdapter(
-            mesh, placements, shape, make_contiguous_strides_for(shape)
+            mesh, tuple(placements), shape, make_contiguous_strides_for(shape)
         )
 
     def to_sharded_dtensor(self, tensor):
@@ -186,6 +187,14 @@ class HSDPParamAdapter(HSDPParamV2):
             mp_policy = replace(mp_policy, param_dtype=self.param_dtype_override)
         super().init_dtype_attrs(mp_policy)
         self.reduce_dtype = mp_policy.reduce_dtype or self.orig_dtype
+        compute_dtype = self.param_dtype or self.orig_dtype
+        # Keep the wider leaf gradient when a non-DP reduction reads it.
+        self._can_cast_grad_on_reduce = (
+            not self.spmd_types_adapter.gradient_groups
+            and compute_dtype.is_floating_point
+            and self.reduce_dtype.is_floating_point
+            and self.reduce_dtype.itemsize > compute_dtype.itemsize
+        )
 
     def reduce_scatter_grad(self, *args, **kwargs):
         """Reduce non-DP Partial contributions before Hyper's DP communication."""
@@ -194,23 +203,35 @@ class HSDPParamAdapter(HSDPParamV2):
             gradient = self.unsharded_grad_data
         self.spmd_types_adapter.reduce_gradient(gradient)
         super().reduce_scatter_grad(*args, **kwargs)
+        if self._can_cast_grad_on_reduce:
+            self.unsharded_param.grad_dtype = self.reduce_dtype
 
     def init_unsharded_param(self):
         """Restore compute annotations and the leaf gradient accumulation dtype."""
         super().init_unsharded_param()
-        # Tensor.grad_dtype (introduced in PyTorch 2.10) lets autograd receive
-        # and accumulate wider gradients directly on the compute leaf.
-        self.unsharded_param.grad_dtype = self.reduce_dtype or self.orig_dtype
-        self.spmd_types_adapter.restore(self.unsharded_param)
+        leaf = self.unsharded_param
+        # A deferred gradient may still be pending reduction across an unshard.
+        if leaf.grad is None:
+            leaf.grad_dtype = self.reduce_dtype or self.orig_dtype
+        self.spmd_types_adapter.restore(leaf)
+
+    def set_unsharded_grad_dtype(self, reduce_grads: bool) -> None:
+        """Use autograd's dtype when reducing now or adding to an existing grad."""
+        leaf = self.unsharded_param
+        if self._can_cast_grad_on_reduce and leaf.requires_grad:
+            leaf.grad_dtype = (
+                None if reduce_grads or leaf.grad is not None else self.reduce_dtype
+            )
 
     def to_accumulated_grad_if_needed(self) -> None:
-        """Keep accumulation on the leaf now that grad_dtype controls its precision.
-
-        The side buffer was needed when gradient dtype followed parameter dtype.
-        Moving and clearing .grad here would hide the running gradient from
-        Titan Linear's in-place WGRAD accumulation in later chunks. Reduction
-        consumes and clears the leaf gradient through the original storage path.
-        """
+        """Keep no-sync gradients on the leaf in the accumulation dtype."""
+        leaf = getattr(self, "_unsharded_param", None)
+        if leaf is None or not self._can_cast_grad_on_reduce:
+            return
+        grad = leaf.grad
+        if grad is not None and grad.dtype != self.reduce_dtype:
+            leaf.grad = grad.to(self.reduce_dtype)
+        leaf.grad_dtype = self.reduce_dtype
 
     def accumulate_unsharded_grad_if_needed(self) -> None:
         """Let autograd accumulate in grad_dtype without a second side-buffer add."""

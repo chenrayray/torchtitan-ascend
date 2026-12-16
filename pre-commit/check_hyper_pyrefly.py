@@ -45,13 +45,10 @@ def main():
             site_packages / "hyper_parallel", temporary_root / "hyper_parallel"
         )
         patch_dir = root / "fixes/hyper-parallel"
-        for name in (
-            "hsdp_param_adapt.patch",
-            "hsdp_utils_adapt.patch",
-        ):
-            subprocess.run(
-                ["git", "apply", str(patch_dir / name)], cwd=temporary_root, check=True
-            )
+        patches = sorted(patch_dir.glob("*.patch"))
+        subprocess.run(
+            ["git", "apply", *map(str, patches)], cwd=temporary_root, check=True
+        )
         config_path = temporary_root / "pyrefly.toml"
         config = f'python-version = {json.dumps(base["python-version"])}\n'
         config += f"replace-imports-with-any = {json.dumps(imports)}\n"

@@ -1,6 +1,8 @@
+diff --git a/hyper_parallel/core/fully_shard/hsdp_param.py b/hyper_parallel/core/fully_shard/hsdp_param.py
+index 72b1f126..61bf5715 100755
 --- a/hyper_parallel/core/fully_shard/hsdp_param.py
 +++ b/hyper_parallel/core/fully_shard/hsdp_param.py
-@@ -330,7 +330,7 @@
+@@ -350,7 +350,7 @@ class HSDPParamV2:
                  if mesh_idx == self._spmd_shard_mesh_dim:
                      continue
                  if placement.is_shard(shard_placement.dim):
@@ -9,3 +11,13 @@
              placements[self._spmd_shard_mesh_dim] = (
                  StridedShard(shard_placement.dim, split_factor=split_factor)
                  if split_factor > 1
+@@ -818,6 +818,9 @@ class HSDPParamV2:
+             shape=self._sharding_spec.tensor_shape,
+         )
+ 
++    def set_unsharded_grad_dtype(self, reduce_grads: bool) -> None:
++        """Select the leaf gradient dtype for the upcoming backward if needed."""
++
+     def to_accumulated_grad_if_needed(self) -> None:
+         """Move the current unsharded gradient into the accumulation buffer."""
+         if not hasattr(self, "_unsharded_param") or self._unsharded_param.grad is None:
