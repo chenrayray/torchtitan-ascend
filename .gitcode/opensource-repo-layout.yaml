@@ -1,0 +1,45 @@
+project: Ascend/torchtitan-ascend
+
+directories:
+  - path: "./.gitcode/"
+    type: build
+  - path: "./assets/"
+    type: packaging
+  - path: "./ci/"
+    type: build
+  - path: "./docs/"
+    type: docs
+  - path: "./fixes/"
+    type: build
+  - path: "./pre-commit/"
+    type: scripts
+  - path: "./scripts/"
+    type: scripts
+  - path: "./tests/"
+    type: test
+  - path: "./tests/torchtitan/"
+    type: upstream
+  - path: "./torchtitan_ascend/"
+    type: source
+  - path: "./torchtitan_ascend_recipes/"
+    type: source
+
+files:
+  - path: "./LICENSE"
+    type: license
+  - path: "./Third_Party_Open_Source_Software_Notice"
+    type: notice
+  - path: "./README.md"
+    type: readme
+  - path: "./CONTRIBUTING.md"
+    type: contributing
+  - path: "./pyproject.toml"
+    type: build-manifest
+  - path: "./requirements.txt"
+    type: build-manifest
+  - path: "./requirements-dev.txt"
+    type: build-manifest
+  - path: "./constraints.txt"
+    type: build-manifest
+  - path: "./overrides.txt"
+    type: build-manifest
