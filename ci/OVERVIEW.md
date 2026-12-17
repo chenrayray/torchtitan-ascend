@@ -66,13 +66,13 @@ bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-2card
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
-The script installs code from its repository, copies adapted tests, and runs the corresponding list together with the repository-specific cases collected from `tests/torchtitan-ascend/` by device layer. The A2 test runner loads CANN and the other runtime environments automatically, including when invoked through `docker exec`; no manual entrypoint invocation is required.
+The script installs code from its repository, copies adapted tests, and delegates execution of the corresponding list and repository-specific cases under `tests/torchtitan-ascend/` to [`ci/run_testlist.py`](run_testlist.py). The A2 test runner loads CANN and the other runtime environments automatically, including when invoked through `docker exec`; no manual entrypoint invocation is required.
 
 ### Test-Specific Dependencies
 
 CPU and NPU images both install TorchAO from the `ci` dependency group. CPU images also install Triton and Dist-MoE from `ci-cpu` and HyperParallel from the project extra. The pins are in [pyproject.toml](../pyproject.toml). CI installs these packages with `--no-deps` to avoid pulling in accelerator runtimes.
 
-In GitCode's CPU and two-card A2 jobs, [`ci/run-testlist.sh`](run-testlist.sh) installs the test dependencies declared in the PR. Local runs use the packages in the image.
+In GitCode's CPU and two-card A2 jobs, [`ci/run-testlist.sh`](run-testlist.sh) refreshes the test dependencies declared in the PR when dependency pins change or packages are missing, and reuses the preinstalled image packages otherwise. Local runs use the packages in the image.
 
 ### Local CPU Validation
 
@@ -109,13 +109,25 @@ BATCH=100 bash ci/run-testlist.sh cpu --collect-only
 | Argument | Meaning | Default |
 | ------ | ------ | ------ |
 | `cpu` / `a2-1card` / `a2-2card` / `a2-8card` | Run the corresponding list; allocate devices for the group | `cpu` |
-| `BATCH` | Entries per batch; must be a positive integer | `150` |
+| `BATCH` | Positive target number of entries per worker batch. A single file group can exceed it | `250` |
+| `JOBS` | Parallel pytest worker count (each with an isolated cold compiler cache) | Auto-scaled by CPU affinity for `cpu` (up to `8`) and `a2-1card` (up to `6`); `1` otherwise or with custom pytest arguments |
+| `SHARD` | Shard slice `INDEX/TOTAL` (positive integers with `INDEX <= TOTAL`) | `1/1` |
 | `WORKDIR` | TorchTitan test working directory | `/opt/torchtitan` |
+| `TESTLIST` | Custom upstream list, relative to the invocation directory | `ci/testlists/<target>.txt` |
 | pytest arguments | Passed to each pytest invocation, such as `--collect-only` | None |
 
-The list runner skips blank lines and comments. Each batch runs once, and the runner continues with later batches after a failure. Pytest prints details as each batch runs. The final summary lists failed batches and pytest's failure and error messages. If pytest cannot find a listed test, the summary marks that batch as unexecuted.
+`cpu` and `a2-1card` run all repository unit test files under `tests/torchtitan-ascend/unit_tests/` for their device layer; `a2-2card` and `a2-8card` only select repository cases marked with `@pytest.mark.multi_gpu` so single-card compiled suites are not repeated.
 
-Filters such as `-k` can deselect an entire batch. The runner returns `0` on success, `1` if any batch fails or the filter matches no tests across all batches, and `2` for invalid runner arguments or a missing or empty list. Use pytest's `skipped` summary to identify skipped tests.
+The runner skips blank lines and comments. Parallel CPU jobs collect repository tests before distributing pytest node IDs. Upstream CPU tests sharing a fixed port and single-card A2 tests stay together by file across shards, workers and batches. Register new CPU suites sharing a fixed port in `FIXED_PORT_FILES` in [run_testlist.py](run_testlist.py).
+
+Parallel workers use private compiler caches, pytest caches and temporary directories. To keep local `--lf` history, use `JOBS=1` from the first run. Passing pytest arguments or setting a nonempty `PYTEST_ADDOPTS` selects serial execution. An explicit `JOBS>1` then fails before installation. Each source and batch runs a separate pytest session. Options such as `--junitxml` that write to a shared path leave only the last report. Run pytest directly on the intended cases in one session for a single report.
+
+### Reading the Actions Log
+
+- `START` shows the target, worker count and shard. `RUN` and `DONE` identify the source, worker and batch (e.g. `ascend/w2/b1`). Every 30 seconds `LIVE` shows the completed case count and longest waiting worker. Search for full node IDs to find individual pytest outcomes.
+- `FAIL` identifies the stage and error. `REPRO` gives a single-case command for the same environment. Failed batches print their pytest output. Later batches still run. Failed CPU pre-collection stops the repository phase.
+- The summary separates upstream and repository results. Collection skips and deselections are counted separately. Check the skip reasons and device requirements for any source marked `ALL_SKIPPED`. The `multi_gpu` marker only selects cases. Tests requiring `torchrun` still need the specified launcher.
+- The exit code is `1` for any failed batch or no matches across the run, `2` for invalid runner arguments or a missing or empty list, and `0` otherwise. Skipping an entire source produces a warning. Collection-only runs print a `Collection Summary`.
 
 ## Add Upstream Tests
 

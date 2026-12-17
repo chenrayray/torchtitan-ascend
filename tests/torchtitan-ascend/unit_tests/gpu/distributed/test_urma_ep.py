@@ -28,6 +28,7 @@ def ep_group():
 
 
 @pytest.mark.npu
+@pytest.mark.multi_gpu
 def test_urma_projection_gradients(ep_group):
     from importlib.util import find_spec
 

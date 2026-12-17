@@ -18,7 +18,7 @@ from torch.testing._internal.distributed._tensor.common_dtensor import (
     with_comms,
 )
 
-pytestmark = pytest.mark.npu
+pytestmark = [pytest.mark.npu, pytest.mark.multi_gpu]
 
 
 def _fused_config(*, cp, heads, aux):

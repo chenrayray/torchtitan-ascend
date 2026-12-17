@@ -20,7 +20,7 @@ from torchtitan.components.loss import cross_entropy_loss
 from torchtitan.distributed.local_compile import apply_local_compile
 from torchtitan.distributed.spmd_types import set_current_spmd_mesh
 
-pytestmark = pytest.mark.npu
+pytestmark = [pytest.mark.npu, pytest.mark.multi_gpu]
 
 TOKENS = 64
 IGNORE_INDEX = -100

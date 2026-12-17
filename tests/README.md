@@ -92,7 +92,9 @@ CI 通过 `ci/run-testlist.sh` 执行用例，两类来源的收集方式不同�
   清单条目 tests/unit_tests/cpu/models/common/test_dist_moe.py
   ```
 
-- `tests/torchtitan-ascend/` 本仓新增用例：**无需登记清单**，CI 直接从本仓收集目标设备对应的全部单元测试。
+- `tests/torchtitan-ascend/` 本仓新增用例：**无需登记清单**，CI 直接从本仓收集目标设备对应的单元测试（多卡 NPU 用例需标记 `@pytest.mark.multi_gpu`，以便双卡和八卡目标按标记筛选）。
+
+查看 [CI 清单脚本参数与结果](../ci/OVERVIEW.zh.md#脚本参数与结果)了解并行分组、重跑和 Actions 日志。需要 `torchrun` 的用例按用例要求单独启动。核对本仓实际执行数量及 `ALL_SKIPPED` 提示。
 
 修改 `tests/torchtitan/` 适配用例的登记时同步清理失效条目；提交前用 `python -m py_compile` 检查，CPU 用例本地跑通后再登记。
 

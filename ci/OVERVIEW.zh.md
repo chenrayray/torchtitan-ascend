@@ -66,13 +66,13 @@ bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-2card
 bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
-脚本安装所在仓库的代码、复制适配用例，并执行对应清单与 `tests/torchtitan-ascend/` 下按目标设备层收集的本仓新增用例。A2 用例脚本自动加载 CANN 等运行环境，通过 `docker exec` 执行时也无需手动执行入口脚本。
+脚本安装所在仓库的代码、复制适配用例，并通过 [`ci/run_testlist.py`](run_testlist.py) 执行对应清单与 `tests/torchtitan-ascend/` 下按目标设备层收集的本仓新增用例。A2 用例脚本自动加载 CANN 等运行环境，通过 `docker exec` 执行时也无需手动执行入口脚本。
 
 ### 单测专用依赖
 
 CPU 和 NPU 镜像均安装 `ci` 依赖组中的 TorchAO。CPU 镜像还安装 `ci-cpu` 组中的 Triton、Dist-MoE 和项目可选依赖 HyperParallel。版本统一在 [pyproject.toml](../pyproject.toml) 声明，安装使用 `--no-deps` 跳过加速器运行时依赖。
 
-在 GitCode 的 CPU 和 A2 双卡任务中，[`ci/run-testlist.sh`](run-testlist.sh) 按 PR 声明的版本安装测试依赖。本地运行清单直接使用镜像中的依赖。
+在 GitCode 的 CPU 和 A2 双卡任务中，当 PR 修改了依赖声明或镜像尚未预装对应包时，[`ci/run-testlist.sh`](run-testlist.sh) 按 PR 声明的版本刷新测试依赖；版本未变化且包已就绪时直接复用镜像内环境。本地运行清单直接使用镜像中的依赖。
 
 ### 本地验证 CPU
 
@@ -109,13 +109,25 @@ BATCH=100 bash ci/run-testlist.sh cpu --collect-only
 | 参数 | 含义 | 默认值 |
 | ------ | ------ | ------ |
 | `cpu` / `a2-1card` / `a2-2card` / `a2-8card` | 执行对应清单；按组分配设备 | `cpu` |
-| `BATCH` | 每批条目数，必须为正整数 | `150` |
+| `BATCH` | 每个 worker 单批条目数，必须为正整数。不可拆分的文件组可超过该值 | `250` |
+| `JOBS` | 并发 pytest 进程数（每个进程使用独立冷编译缓存） | `cpu` / `a2-1card` 按可用核数自动选择（上限分别为 `8` / `6`），其余目标或传入 pytest 参数时为 `1` |
+| `SHARD` | 分片编号 `INDEX/TOTAL`（正整数且 `INDEX <= TOTAL`） | `1/1` |
 | `WORKDIR` | TorchTitan 测试工作目录 | `/opt/torchtitan` |
+| `TESTLIST` | 自定义上游清单，相对路径以调用目录为准 | `ci/testlists/<target>.txt` |
 | pytest 参数 | 透传给每次 pytest，例如 `--collect-only` | 无 |
 
-清单脚本跳过空行和注释。每批只执行一次，失败后继续执行后续批次。pytest 输出各批的详细日志，脚本在末尾汇总失败批次和 pytest 的失败或错误信息。如果 pytest 找不到清单中的某个用例，汇总会标明该批未执行。
+`cpu` 和 `a2-1card` 会执行 `tests/torchtitan-ascend/unit_tests/` 下对应设备层的全部文件；`a2-2card` 和 `a2-8card` 仅筛选其中标记了 `@pytest.mark.multi_gpu` 的多卡用例，避免重复运行单卡编译用例。
 
-使用 `-k` 等条件筛选时，允许单个批次没有匹配项。全部通过时脚本返回 `0`，任一批失败或整轮没有匹配项时返回 `1`，参数无效或清单缺失、为空时返回 `2`。跳过的用例以 pytest 的 `skipped` 统计为准。
+清单忽略空行和注释。CPU 并行时先收集本仓用例，再按 pytest 节点分配。上游 CPU 清单中共用固定端口的测试和 A2 单卡测试按文件分组，分片、分配和分批时保持同组。添加共用固定端口的 CPU 测试时，在 [run_testlist.py](run_testlist.py) 的 `FIXED_PORT_FILES` 中登记。
+
+并行 worker 只使用本次创建的编译缓存、pytest 缓存和临时目录，不更新本地 `--lf` 记录。需要保留重跑记录时从首轮开始使用 `JOBS=1`。命令行传入 pytest 参数或设置非空 `PYTEST_ADDOPTS` 时，脚本使用串行模式，显式指定 `JOBS>1` 会在安装前报错。每个来源和批次独立启动 pytest，共用同一输出文件的参数（如 `--junitxml`）只保留最后一次写入。需要单份报告时对目标用例直接执行一次 pytest。
+
+### 查看 Actions 日志
+
+- `START` 列出目标、并发数和分片。`RUN` 和 `DONE` 标明来源、worker 和批次，如 `ascend/w2/b1`。每 30 秒的 `LIVE` 显示已完成用例数和等待最久的 worker。逐例保留完整节点名和 pytest 状态，方便检索。
+- `FAIL` 显示错误阶段和诊断，`REPRO` 给出在同一环境中复跑单例的命令。失败批次保留 pytest 原始输出，后续批次继续执行。CPU 预收集失败时停止本仓阶段。
+- 末尾表格分列上游和本仓结果。收集期间跳过的模块和筛掉的用例单独统计。`ALL_SKIPPED` 表示该来源全部跳过，需核对跳过原因和设备条件。`multi_gpu` 只负责筛选，需要 `torchrun` 的用例仍需按用例要求启动。
+- 任一批失败或整轮无匹配时返回 `1`，参数无效或清单缺失、为空时返回 `2`，其余返回 `0`。单个来源全部跳过时保留告警。仅收集时显示 `Collection Summary`。
 
 ## 新增上游用例
 

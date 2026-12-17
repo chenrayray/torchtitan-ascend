@@ -161,6 +161,7 @@ def test_lig_kl_loss_gradients_scaling_and_teacher_detach(heads, tokens, empty):
             ).abs().max() <= 0.01 * expected.abs().max() + 1e-10
 
 
+@pytest.mark.multi_gpu
 @pytest.mark.skipif(
     torch.npu.device_count() < 2, reason="requires two visible Ascend NPUs"
 )

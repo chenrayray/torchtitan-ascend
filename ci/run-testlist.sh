@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Run only the entries listed in ci/testlists/<target>.txt.
+# Prepare the runtime environment and execute ci/testlists/<target>.txt via run_testlist.py.
 set -euo pipefail
 
 usage() {
     echo "Usage: $0 [cpu|a2-1card|a2-2card|a2-8card] [extra pytest arguments...]"
-    echo 'Environment: WORKDIR (default /opt/torchtitan), BATCH (default 150)'
+    echo 'Environment: WORKDIR (default /opt/torchtitan), BATCH (default 250)'
+    echo '             JOBS (parallel pytest workers; default: auto for cpu/a2-1card, 1 otherwise)'
+    echo '             Extra pytest arguments or PYTEST_ADDOPTS require JOBS=1.'
+    echo '             SHARD (optional INDEX/TOTAL slice, default 1/1)'
     echo '             TESTLIST (default ci/testlists/<target>.txt; relative to the invocation directory)'
 }
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
@@ -21,47 +24,50 @@ case "$TARGET" in
     cpu|a2-1card|a2-2card|a2-8card) ;;
     *) usage >&2; exit 2 ;;
 esac
-BATCH="${BATCH:-150}"
-if [[ ! "$BATCH" =~ ^[1-9][0-9]*$ ]]; then
-    echo 'ERROR: BATCH must be a positive integer' >&2
-    exit 2
+
+export PYTHONUNBUFFERED=1
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source_dir="$(cd "$HERE/.." && pwd)"
+WORKDIR="${WORKDIR:-/opt/torchtitan}"
+LIST="${TESTLIST:-$HERE/testlists/$TARGET.txt}"
+if [[ -f "$LIST" ]]; then
+    LIST="$(cd "$(dirname "$LIST")" && pwd)/$(basename "$LIST")"
 fi
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# All CI testlist targets run single-node process groups on localhost; binding Gloo
+# to loopback avoids multi-NIC hostname resolution timeouts in containerized runners.
+if [[ -d /sys/class/net/lo ]]; then
+    export GLOO_SOCKET_IFNAME="${GLOO_SOCKET_IFNAME:-lo}"
+fi
 if [[ "$TARGET" == a2* ]]; then
     # docker exec does not inherit environment changes made by the entrypoint.
     # shellcheck source=ci/npu-env.sh
     source "$HERE/npu-env.sh"
-    # TODO: Remove this exclusion when the CI Compressor accepts grad_enabled=True.
-    # Keep all eight cases available for direct pytest runs on training-capable CANN.
-    set -- --deselect=tests/torchtitan-ascend/unit_tests/gpu/models/deepseek_v4_1/test_compressor.py:: "$@"
 fi
 
-LIST="${TESTLIST:-$HERE/testlists/$TARGET.txt}"
-if [[ ! -f "$LIST" ]]; then
-    echo "ERROR: test list not found: $LIST" >&2
-    exit 2
-fi
+runner=( "$HERE/run_testlist.py" --target "$TARGET" --source-dir "$source_dir"
+    --workdir "$WORKDIR" --testlist "$LIST" )
+# Validate options, testlist, and workdir before modifying installed packages.
+TORCH_DEVICE_BACKEND_AUTOLOAD=0 python "${runner[@]}" --validate-only -- "$@"
 
-CASES="$(mktemp)"
-PARTS_DIR="$(mktemp -d)"
-trap 'rm -rf "$CASES" "$PARTS_DIR"' EXIT
-sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$LIST" > "$CASES"
-COUNT=$(wc -l < "$CASES")
-if [[ "$COUNT" -eq 0 ]]; then
-    echo "ERROR: no test cases in $LIST" >&2
-    exit 2
-fi
-echo "[run-testlist] target=$TARGET entries=$COUNT"
+echo "[run-testlist] preparing environment for target=$TARGET (workdir=$WORKDIR) ..."
+image_repo=/opt/torchtitan-ascend
+deps_ready() {
+    [[ -d "$image_repo" ]] || return 1
+    cmp -s "$source_dir/pyproject.toml" "$image_repo/pyproject.toml" || return 1
+    cmp -s "$source_dir/constraints.txt" "$image_repo/constraints.txt" || return 1
+    cmp -s "$source_dir/overrides.txt" "$image_repo/overrides.txt" || return 1
+    case "$TARGET" in
+        cpu) TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import dist_moe, hyper_parallel, torchao, triton' >/dev/null 2>&1 ;;
+        a2-2card) TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import torchao' >/dev/null 2>&1 ;;
+        *) return 0 ;;
+    esac
+}
 
-WORKDIR="${WORKDIR:-/opt/torchtitan}"
-cd "$WORKDIR" || { echo "ERROR: workdir $WORKDIR not found" >&2; exit 2; }
-
-source_dir="$(cd "$HERE/.." && pwd)"
 # GitCode runs the workflow from main against a prebuilt image.
-# Refresh the PR's test dependencies there and keep local image runs offline.
+# Refresh the PR's test dependencies when dependency pins change and keep matching image runs offline.
 test_deps=()
-if [[ -n "${ATOMGIT_WORKSPACE:-}" ]]; then
+if [[ -n "${ATOMGIT_WORKSPACE:-}" ]] && ! deps_ready; then
     case "$TARGET" in
         cpu) test_deps=(--group ci-cpu -r pyproject.toml --extra hyper-parallel --excludes requirements.txt) ;;
         a2-2card) test_deps=(--group ci) ;;
@@ -75,85 +81,12 @@ if [[ "$TARGET" == a2* ]]; then
     # run directly from the repository checkout instead of being copied, so
     # repository files never shadow upstream ones and integration assets stay at
     # their repository-relative paths (see tests/README.md).
-    cp -a "$source_dir/tests/torchtitan/." ./tests/
-    device=gpu
+    cp -a "$source_dir/tests/torchtitan/." "$WORKDIR/tests/"
 else
-    cp -a "$source_dir/tests/torchtitan/unit_tests/cpu/." ./tests/unit_tests/cpu/
-    device=cpu
+    cp -a "$source_dir/tests/torchtitan/unit_tests/cpu/." "$WORKDIR/tests/unit_tests/cpu/"
 fi
-cp "$source_dir/tests/conftest.py" ./tests/
+cp "$source_dir/tests/conftest.py" "$WORKDIR/tests/"
 
-# Run one source of test cases in batches.
-run_batched() {
-    local cases="$1"
-    shift
-    local workdir="$1"
-    shift
-    if [[ ! -s "$cases" ]]; then
-        return 0
-    fi
-    (
-        cd "$workdir" || exit 2
-        local parts_dir batch_status
-        parts_dir="$(mktemp -d)"
-        split -l "$BATCH" "$cases" "$parts_dir/part."
-        local num_batches=0
-        for part in "$parts_dir"/part.*; do
-            num_batches=$((num_batches + 1))
-            local batch=()
-            while IFS= read -r one; do
-                batch+=("$one")
-            done < "$part"
-            echo "[run-testlist] batch $num_batches: running ${#batch[@]} entries"
-            if python -m pytest "$@" -vv -rfEs --color=no "${batch[@]}" 2>&1 | tee "$batch_log"; then
-                touch "$PARTS_DIR/selected"
-            else
-                batch_status=$?
-                # A pytest filter can deselect an entire batch.
-                if [[ $batch_status == 5 ]] && grep -q 'deselected' "$batch_log"; then
-                    continue
-                fi
-                printf '\nBatch %s (%s entries), exit code %s\n' \
-                    "$num_batches" "${#batch[@]}" "$batch_status" >> "$failure_summary"
-                # Pytest can print a usage error on the same line as its collection status.
-                awk -v status="$batch_status" '
-                    { sub(/^collecting \.\.\. /, "") }
-                    /^ERROR: / { print }
-                    /^ERROR: (not found:|file or directory not found:)/ { missing_entry = 1 }
-                    /^=+ short test summary info =+$/ { in_summary = 1; next }
-                    /^=+/ { in_summary = 0 }
-                    in_summary && /^(FAILED|ERROR) / { print }
-                    END {
-                        if (status == 4 && missing_entry)
-                            print "Batch not executed because a listed test could not be found."
-                    }
-                ' "$batch_log" >> "$failure_summary"
-            fi
-        done
-        rm -rf "$parts_dir"
-    )
-}
-
-failure_summary="$PARTS_DIR/failures.log"
-batch_log="$PARTS_DIR/batch.log"
-: > "$failure_summary"
-
-run_batched "$CASES" "$WORKDIR" "$@"
-(cd "$source_dir" && find "tests/torchtitan-ascend/unit_tests/$device" -name 'test_*.py' | sort) \
-    > "$PARTS_DIR/ascend-cases.txt"
-run_batched "$PARTS_DIR/ascend-cases.txt" "$source_dir" "$@"
-
-ASCEND_COUNT="$(wc -l < "$PARTS_DIR/ascend-cases.txt")"
-
-if [[ -s "$failure_summary" ]]; then
-    echo
-    echo '[run-testlist] ===== failed batches (full pytest output above) ====='
-    cat "$failure_summary"
-    exit 1
-fi
-if [[ ! -f "$PARTS_DIR/selected" ]]; then
-    echo "ERROR: no tests selected" >&2
-    exit 1
-fi
-
-echo "[run-testlist] completed $COUNT list entries and $ASCEND_COUNT ascend test files without pytest failures; check pytest summaries for skips"
+revision="$(git -C "$source_dir" rev-parse --verify HEAD 2>/dev/null || echo unknown)"
+echo "[run-testlist] checkout=$revision"
+exec python "${runner[@]}" -- "$@"

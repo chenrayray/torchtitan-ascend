@@ -23,7 +23,7 @@ from torchtitan_ascend.overrides.common.attention import (
 )
 from torchtitan_ascend.overrides.common.attention.kda import npu_kda
 
-pytestmark = pytest.mark.npu
+pytestmark = [pytest.mark.npu, pytest.mark.multi_gpu]
 
 
 @pytest.fixture(scope="module")

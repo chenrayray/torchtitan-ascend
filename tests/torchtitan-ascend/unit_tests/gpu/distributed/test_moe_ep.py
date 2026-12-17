@@ -112,6 +112,7 @@ def test_mc2_requires_bf16_weights_and_activations(monkeypatch):
         )
 
 
+@pytest.mark.multi_gpu
 def test_alltoall_dispatcher_ep(ep_runtime):
     """Dispatch then combine unchanged expert rows to recover the input."""
     rank, world_size, device = ep_runtime
@@ -176,6 +177,7 @@ def _build_mc2_model(rank, world_size, device, *, recompute_routed_input=False):
     return model
 
 
+@pytest.mark.multi_gpu
 def test_mc2_routed_experts_ep(ep_runtime):
     """Run fused dispatch, expert computation and combine, then backward."""
     rank, world_size, device = ep_runtime
@@ -191,6 +193,7 @@ def test_mc2_routed_experts_ep(ep_runtime):
         _assert_gradient(tensor)
 
 
+@pytest.mark.multi_gpu
 def test_mc2_routed_input_replay_ep(ep_runtime):
     """Compare forward and gradients under the same saved-dispatch policy."""
     rank, world_size, device = ep_runtime
@@ -222,6 +225,7 @@ def test_mc2_routed_input_replay_ep(ep_runtime):
         torch.testing.assert_close(candidate, reference, rtol=0.015625, atol=3e-4)
 
 
+@pytest.mark.multi_gpu
 def test_deepep_dispatcher_ep(ep_runtime):
     """Dispatch and combine through the real DeepEP-Ascend EPBuffer."""
     from importlib.util import find_spec
@@ -264,6 +268,7 @@ def test_deepep_dispatcher_ep(ep_runtime):
         destroy_all_buffers()
 
 
+@pytest.mark.multi_gpu
 @pytest.mark.parametrize(
     "saved_regions",
     [
