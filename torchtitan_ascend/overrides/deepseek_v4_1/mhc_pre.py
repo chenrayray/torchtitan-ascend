@@ -29,7 +29,7 @@ class AscendHcPre(HcPre):
                 f"sinkhorn_iters={self.sinkhorn.sinkhorn_iters}."
             )
         require_device("Ascend", feature="AscendC mHC pre mixing")
-        from ._mhc_ops import mhc_pre_sinkhorn
+        from .ops._mhc_ops import mhc_pre_sinkhorn
 
         self._mhc_pre_sinkhorn = mhc_pre_sinkhorn
 

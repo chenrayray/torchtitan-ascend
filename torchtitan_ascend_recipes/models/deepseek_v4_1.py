@@ -75,13 +75,15 @@ def npu_changes(config: Trainer.Config) -> None:
         npu_shared_expert_swiglu,
     )
     from torchtitan_ascend.overrides.common.norm import npu_rmsnorm
-    from torchtitan_ascend.overrides.common.rope import npu_real_cache_rope
     from torchtitan_ascend.overrides.deepseek_v4_1.mhc_post import ascendc_mhc_post
     from torchtitan_ascend.overrides.deepseek_v4_1.mhc_pre import ascendc_mhc_pre
+    from torchtitan_ascend.overrides.deepseek_v4_1.partial_rotary import (
+        npu_partial_rotary_rope,
+    )
     from torchtitan_ascend.overrides.dist_muon import npu_dist_muon
 
     for override_fn in (
-        npu_real_cache_rope,
+        npu_partial_rotary_rope,
         npu_rmsnorm,
         npu_shared_expert_swiglu,
         ascendc_mhc_post,
@@ -98,24 +100,33 @@ def npu_fused_changes(config: Trainer.Config, *, fused_compressor: bool = True) 
     from torchtitan_ascend.overrides.deepseek_v4_1.indexer import (
         npu_quant_lightning_indexer,
     )
+    from torchtitan_ascend.overrides.deepseek_v4_1.swa import (
+        npu_sliding_window_attention,
+    )
 
     for override_fn in (
         npu_quant_lightning_indexer,
         npu_csa_with_indexer_kl,
+        npu_sliding_window_attention,
     ):
         add_override(config, override_fn)
 
     if fused_compressor:
         from torchtitan_ascend.overrides.common.norm import npu_rmsnorm
-        from torchtitan_ascend.overrides.common.rope import npu_real_cache_rope
         from torchtitan_ascend.overrides.deepseek_v4_1.compressor import (
             npu_compressor,
             npu_compressor_model_rmsnorm,
             npu_compressor_model_rope,
         )
+        from torchtitan_ascend.overrides.deepseek_v4_1.partial_rotary import (
+            npu_partial_rotary_rope,
+        )
 
+        # The fused Compressor owns its own RoPE, which partial rotary claims too.
         swap_override(config, remove=npu_rmsnorm, add=npu_compressor_model_rmsnorm)
-        swap_override(config, remove=npu_real_cache_rope, add=npu_compressor_model_rope)
+        swap_override(
+            config, remove=npu_partial_rotary_rope, add=npu_compressor_model_rope
+        )
         add_override(config, npu_compressor)
 
 

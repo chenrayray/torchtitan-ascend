@@ -23,7 +23,7 @@ class AscendHcPost(HcPost):
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         require_device("Ascend", feature="AscendC fused mHC post mixing")
-        from ._mhc_ops import _MhcPost
+        from .ops._mhc_ops import _MhcPost
 
         # SPMD type checking may replace Function.apply after construction.
         self._mhc_post = _MhcPost

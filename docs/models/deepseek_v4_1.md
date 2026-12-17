@@ -21,7 +21,7 @@
 
 MXFP8 配方使用纯 AdamW（`muon=False`）；stripped 配方通过 `seq_len` 调整上下文长度。
 
-默认使用 BF16 混合精度和 eager 执行，并启用 Ascend RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
+默认使用 BF16 混合精度和 eager 执行，并启用 Ascend partial rotary RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
 
 mHC 的 AscendC 实现在模块构造时完成配置和设备检查，随后加载 `cann_ops_transformer`。仅导入 override 或生成配方配置不会触发 mHC 算子加载。
 
@@ -46,9 +46,13 @@ for override_fn in (npu_csa_with_indexer_kl, npu_quant_lightning_indexer):
 
 该路径需要 `cann_ops_transformer` 提供 `sparse_flash_mla`、`sparse_flash_mla_softmax_l1_norm` 及对应 metadata/grad 接口，并要求 `head_dim=512`、每个 TP rank 1 到 128 个 query head、Top-K 不超过 1024、BF16 或 FP16 的 Q/KV，以及带非空压缩池的 packed varlen 输入；不满足条件时直接报错，不回退到参考实现。`deepseek_v4_1_debugmodel_npu` 的 `head_dim=64` 不满足，只应用 `npu_changes`；override 只替换 CSA2 内部计算，参数布局与 checkpoint 契约不变。
 
+## 可选 SWA 融合 override
+
+`npu_sliding_window_attention` 把 ratio-0 层的 `SlidingWindowAttention` 替换为 `AscendSlidingWindowAttention`：上游实现在非 CUDA 设备上走 Attention Gym 参考实现（每 token 一次 batched head GEMM），该 override 以 `sparse_flash_mla` 的 ori-only 形态（kernel 契约要求 `cmp_ratio=1`）+ `ori_mask_mode=4` band 掩码（`ori_win_left=window-1`、`ori_win_right=0`）一次前向、一次反向完成因果窗口与 attention sink 计算；sink 强制转 fp32（kernel 要求），文档最大长度直接取 `attention_metadata.max_q` 并在反向复用。它已包含在 `npu_fused_changes` 中，要求 `cann_ops_transformer` 提供 `sparse_flash_mla`/`sparse_flash_mla_grad` 及对应 metadata 接口，缺失时直接报错。
+
 ## 可选融合 indexer override
 
-`npu_quant_lightning_indexer` 在 FULL/普通选择中调用 QLI，在候选源层生成候选块，并在 REINDEX 消费候选时调用 QSLI。该路径要求 32x128 indexer、`index_topk=512`、PA page size 64 或 128，以及 `cannbot-dsl-ops` 打包的 `ops` 包提供的 QLI/QSLI 与 metadata 接口。MXFP4 只用于离散选择，student logits 仍由原精度 `_student_logits` 计算；packed 多文档按文档调用，候选块与现有布尔候选池之间显式转换。
+`npu_quant_lightning_indexer` 在 FULL/普通选择中调用 QLI，在候选源层生成候选块，并在 REINDEX 消费候选时调用 QSLI。该路径要求 32x128 indexer、`index_topk=512`、PA page size 64 或 128，以及 `cannbot-dsl-ops`（0.3.0）打包的 `ops` 包提供的 QLI/QSLI 与 metadata 接口。MXFP4 只用于离散选择，student logits 仍由原精度 `_student_logits` 计算；packed 多文档按文档调用，候选块与现有布尔候选池之间需显式转换。
 
 除 `deepseek_v4_1_debugmodel_head512_npu` 已启用外，这些实现均为显式 opt-in，缺失依赖或不满足几何条件时直接报错，不静默回退到 eager。
 
@@ -59,6 +63,26 @@ for override_fn in (npu_csa_with_indexer_kl, npu_quant_lightning_indexer):
 该路径要求 Ascend 910B/950，以及提供 Compressor 训练前后向的 `cann_ops_transformer`。输入要求 BF16/FP16、`head_dim=128/512`、hidden 为 1024～10240 内的 512 倍数，普通 debug 模型尺寸不满足约束。`compress_ratio > 1` 时，支持的压缩比由 CANN 根据设备和版本校验。缺失依赖或 kernel 执行失败时直接报错，不回退 eager。
 
 ratio=1 和共享 KV 复用层保留原行为，参数布局与 checkpoint 契约不变。融合投影将权重转为输入 dtype，与原 FP32 投影存在精度差异；A2 反向的部分 FP16 中间量还会限制小梯度精度。
+
+## 可选 partial rotary RoPE override
+
+`npu_partial_rotary_rope` 把每层的 `ComplexRoPE.Config`（`attention.rope`、compressor 与 indexer 的 `rope`）派生为 `AscendPartialRotaryRoPE`。该类继承 `AscendComplexRoPE`：前向旋转（q/kv、compressor、indexer）仍走 `npu_rotary_mul`，只有 `Attention` 对输出 `o` 的逆旋转改用 `cann_ops_transformer.ops.inplace_partial_rotary_mul`，在 `o_rope` 的连续副本（`[1, T, H, rope_head_dim]`，`partial_slice=[0, rope_head_dim]`）上计算，反向调用 `inplace_partial_rotary_mul_backward`。
+
+`npu_changes` 已默认启用该入口，无需再叠加 `npu_real_cache_rope`。两者命中同一批节点，自定义配方中只能启用一个；已调用 `npu_real_cache_rope` 的配方需先替换：
+
+```python
+from torchtitan_ascend.config.override_utils import swap_override
+from torchtitan_ascend.overrides.common.rope import npu_real_cache_rope
+from torchtitan_ascend.overrides.deepseek_v4_1.partial_rotary import npu_partial_rotary_rope
+
+swap_override(config, remove=npu_real_cache_rope, add=npu_partial_rotary_rope)
+```
+
+该入口可与 `npu_rmsnorm`、`npu_csa_with_indexer_kl`、`npu_quant_lightning_indexer` 叠加。不能改为覆盖 `Attention.Config` 来接管该路径：上游拒绝一个 override 声明另一个 override 所声明节点的祖先，而 `Attention.Config` 是 rope、CSA2、indexer 与 norm 节点的祖先，与其中任一 override 同时启用都会报错。
+
+启用 Compressor 融合（`npu_fused_changes(..., fused_compressor=True)`）时，Compressor 子树由 `npu_compressor` 接管，attention 与 indexer 的 RoPE 改由 `npu_compressor_model_rope` 承接，该入口不再生效；`fused_compressor=False` 时保持启用。
+
+数值上该逆旋转由 eager fp32 计算改为按输入精度计算（系数按输入精度转换）；精度与耗时对照用例见 `tests/torchtitan-ascend/unit_tests/gpu/models/deepseek_v4_1/test_partial_rotary.py`。
 
 ## 数据准备
 

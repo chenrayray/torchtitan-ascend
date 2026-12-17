@@ -8,7 +8,9 @@ import pytest
 
 def test_mhc_loads_cann_only_when_building_a_valid_module(monkeypatch):
     monkeypatch.delitem(
-        sys.modules, "torchtitan_ascend.overrides.deepseek_v4_1._mhc_ops", raising=False
+        sys.modules,
+        "torchtitan_ascend.overrides.deepseek_v4_1.ops._mhc_ops",
+        raising=False,
     )
     monkeypatch.setitem(sys.modules, "cann_ops_transformer", None)
 
