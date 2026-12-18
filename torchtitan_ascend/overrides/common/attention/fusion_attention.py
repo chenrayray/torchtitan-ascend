@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Opt-in Ascend C attention using torch_npu's forward and backward."""
 
 from __future__ import annotations

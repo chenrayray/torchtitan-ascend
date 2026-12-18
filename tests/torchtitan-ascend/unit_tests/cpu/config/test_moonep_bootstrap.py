@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Keep automatic SHMEM bootstrap scoped to each EP subgroup."""
 
 import socket

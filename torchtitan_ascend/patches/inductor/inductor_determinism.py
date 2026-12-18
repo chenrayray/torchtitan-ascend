@@ -1,4 +1,7 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026, Huawei Technologies Co., Ltd
+# SPDX-License-Identifier: BSD-3-Clause
+# Compatibility wrapper for the deterministic reduction fix in Ascend/pytorch !48601.
+
 """Keep experimental NPU reduction grouping stable in deterministic mode."""
 
 from functools import wraps

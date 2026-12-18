@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Dispatch the upstream fused SwiGLU Triton kernels on PrivateUse1."""
 
 import sys

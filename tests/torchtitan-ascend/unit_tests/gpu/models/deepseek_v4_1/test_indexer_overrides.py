@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """DeepSeek V4.1 fused indexer numerics on NPU.
 
 The candidate block conversion, override derivation and validation are checked

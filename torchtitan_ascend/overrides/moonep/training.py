@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Bind MoonEP initialization and teardown to the existing training lifecycle."""
 
 from dataclasses import dataclass, field, replace

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Real NPU Compressor output/gradient and scratch-lifetime checks.
 
 Run with ``pytest --noconftest`` on

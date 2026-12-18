@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # This source code is licensed under the BSD-style license found in the
-# LICENSE-BSD-3-Clause file in the root directory of this source tree.
+# LICENSE file in the root directory of this source tree.
 
 """Kimi K3.1 gated sparse attention for packed training."""
 

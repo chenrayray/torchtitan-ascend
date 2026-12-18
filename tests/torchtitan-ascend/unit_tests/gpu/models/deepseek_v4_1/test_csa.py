@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """SparseFlashMla CSA2 numerics on NPU against the dense attention reference.
 
 The kernel call ABI, validation and override derivation are checked on CPU in

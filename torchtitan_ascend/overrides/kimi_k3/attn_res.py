@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Persistent Triton attention residual with online softmax."""
 
 from __future__ import annotations

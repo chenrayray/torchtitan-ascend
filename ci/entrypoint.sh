@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 set -euo pipefail
 
 if [[ "$CI_DEVICE" == a2 || "$CI_DEVICE" == a5 ]]; then

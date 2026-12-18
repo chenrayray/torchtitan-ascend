@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Temporary NPU varlen_attn bridge (NPU-1 / Ascend/pytorch #4439).
 
 Upstream implementation: https://gitcode.com/Ascend/op-plugin/merge_requests/6079

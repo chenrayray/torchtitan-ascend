@@ -5,7 +5,7 @@
 **TorchTitan training extension for Ascend NPU**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-BSD--3--Clause-blue.svg)](LICENSE)
 ![Status](https://img.shields.io/badge/Status-Alpha-E34F26)
 
 [Quick Start](#quick-start) · [Features](#features) · [Models and Recipes](#models-and-recipes) · [Documentation](#documentation) · [Community](#community) · [Contributing](#contributing) · [Issues](https://gitcode.com/Ascend/torchtitan-ascend/issues)
@@ -143,4 +143,4 @@ To update or delete the description of your model or dataset in this project, co
 
 ## License
 
-This project uses the [Apache-2.0](LICENSE) license. For the third-party component attributions, see [Third_Party_Open_Source_Software_Notice](Third_Party_Open_Source_Software_Notice).
+This project uses the [BSD 3-Clause License](LICENSE). See [NOTICE](NOTICE), the [third-party notice](Third_Party_Open_Source_Software_Notice) and individual files for copyright and attribution details. The [installation patches](fixes/README.md#补丁许可与来源) retain their upstream terms.

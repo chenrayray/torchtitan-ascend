@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Ascend grouped GEMMs in the stored expert [group, out, in] orientation."""
 
 import torch

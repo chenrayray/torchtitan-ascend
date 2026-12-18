@@ -205,4 +205,4 @@ After the complete list passes, commit the test files, matching list, and requir
 
 ## License
 
-This repository is released under Apache License 2.0. See [LICENSE](../LICENSE). Third-party licenses are provided in [LICENSE-BSD-3-Clause](../LICENSE-BSD-3-Clause) and [Third_Party_Open_Source_Software_Notice](../Third_Party_Open_Source_Software_Notice).
+This project uses the [BSD 3-Clause License](../LICENSE). See the [third-party notice](../Third_Party_Open_Source_Software_Notice) for component attributions.

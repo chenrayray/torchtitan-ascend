@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # CANN's setup scripts read unset variables. Both CI callers enable nounset.
 # shellcheck disable=SC1090,SC1091
 set +u

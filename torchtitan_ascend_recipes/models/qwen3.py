@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan_recipes.tests.models.qwen3 import qwen3_debugmodel
 

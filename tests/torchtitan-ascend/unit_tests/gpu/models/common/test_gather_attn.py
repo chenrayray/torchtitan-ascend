@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """The NPU fast path of the patched ``_packed_gather_attn`` matches upstream.
 
 The wrap routes non-NPU tensors to the original implementation, so feeding

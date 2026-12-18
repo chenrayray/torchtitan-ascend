@@ -1,6 +1,7 @@
-# SPDX-License-Identifier: Apache-2.0
 # Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
 # Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+# TorchTitan portions retain BSD-3-Clause (see LICENSE).
 
 """Latent-width MoE reusing upstream routed experts with a clamped SwiGLU."""
 

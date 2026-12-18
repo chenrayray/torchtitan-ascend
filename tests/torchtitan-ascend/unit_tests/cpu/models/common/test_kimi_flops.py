@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CPU accounting regressions; no accelerator kernels or training are run."""
 
 from contextlib import nullcontext

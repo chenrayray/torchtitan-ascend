@@ -1,4 +1,8 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+# TorchTitan portions retain BSD-3-Clause (see LICENSE).
+
 """Merge Kimi's packed visual patches on NPU.
 
 Adapted from TorchTitan's kimi_k2_7 vision_encoder._tpool_patch_merger.

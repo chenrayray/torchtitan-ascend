@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CANN partial rotary operators, loaded at module construction."""
 
 import spmd_types as spmd

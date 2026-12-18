@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Scope every c10d group's store keys to the current torchrun attempt by bumping
 ``_world.group_count`` with ``TORCHELASTIC_RESTART_COUNT * 1000`` before the first
 ``init_process_group``, so a restarted worker never reads the previous generation's stale

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Load and register the shared TorchAO-Ascend HIF8 backend on first use."""
 
 from functools import cache

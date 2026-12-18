@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-# Adapted from TorchTitan PR #4819. See LICENSE-BSD-3-Clause.
+# Adapted from TorchTitan PR #4819. See LICENSE.
 """Capture batch FLOPs for Kimi K3 and K3.1 before sharding."""
 
 from collections.abc import Callable, Mapping

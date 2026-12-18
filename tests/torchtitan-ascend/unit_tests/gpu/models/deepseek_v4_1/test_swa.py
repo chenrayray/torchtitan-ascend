@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """NPU checks for the V4.1 fused sliding window attention override."""
 
 import pytest

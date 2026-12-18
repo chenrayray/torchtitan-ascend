@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Replace explicit projection configs before constructing quantized modules."""
 
 from collections import Counter

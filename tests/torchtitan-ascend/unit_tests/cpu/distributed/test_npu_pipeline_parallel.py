@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Check NPU PP initialization and track upstream K3 FSDP finalization."""
 
 import logging

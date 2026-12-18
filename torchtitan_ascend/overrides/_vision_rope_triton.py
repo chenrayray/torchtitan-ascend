@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Fused FP32 interleaved RoPE with strided inputs and broadcast coefficients."""
 
 import torch

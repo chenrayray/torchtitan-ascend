@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Qwen3 fault-tolerant recipes: TorchFT replicas on HCCL, one factory per replica id
 (``--config qwen3_ft_replica_<id>``); ids beyond the founding pair join a live quorum."""
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Process-local hardware identity and requirements for Ascend implementations."""
 
 from functools import cache

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Install Turbo activation checkpointing and Op Replay on a model instance."""
 
 from __future__ import annotations

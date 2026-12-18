@@ -22,7 +22,7 @@ repos:
 -   repo: local
     hooks:
     -   id: insert-license
-        name: insert-license (preserve upstream BSD headers)
+        name: insert-license (check SPDX and preserve upstream notices)
         entry: python pre-commit/insert_license.py
         language: python
         files: \.py$

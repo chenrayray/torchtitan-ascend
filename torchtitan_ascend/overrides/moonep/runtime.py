@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Resident expert homes using only MoonEP's public Ascend interfaces."""
 
 from __future__ import annotations

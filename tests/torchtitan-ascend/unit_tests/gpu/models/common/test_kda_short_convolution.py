@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Check packed Ascend KDA short convolutions with both backward modes."""
 
 from unittest.mock import patch

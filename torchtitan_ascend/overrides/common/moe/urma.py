@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """URMA expert projections. R is a routed row, E a local expert, I/O features."""
 
 from dataclasses import dataclass

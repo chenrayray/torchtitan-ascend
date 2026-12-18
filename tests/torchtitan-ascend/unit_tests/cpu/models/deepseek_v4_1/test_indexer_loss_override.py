@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CPU checks for the V4.1 SLIG indexer loss override with fake CANN ops.
 
 Numerics against the eager reference run on NPU in

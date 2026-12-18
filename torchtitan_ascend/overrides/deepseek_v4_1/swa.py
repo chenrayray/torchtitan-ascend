@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # Copyright 2026 Huawei Technologies Co., Ltd.
 #
 """Fused sliding-window attention for DeepSeek V4.1's ratio-0 layers."""

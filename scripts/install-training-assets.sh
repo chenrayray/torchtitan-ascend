@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 set -euo pipefail
 
 # The TorchTitan wheel omits these files. Preserve their repo-relative paths.

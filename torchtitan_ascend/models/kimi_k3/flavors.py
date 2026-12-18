@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-# Adapted from TorchTitan model flavors. See LICENSE-BSD-3-Clause.
+# Adapted from TorchTitan model flavors. See LICENSE.
 
 """Multimodal Kimi K3 backbones used by the Ascend recipes."""
 

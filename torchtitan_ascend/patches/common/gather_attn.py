@@ -1,4 +1,8 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2023, Driss Guessous
+# SPDX-License-Identifier: BSD-3-Clause
+# Adapted from attn_gym/sparse/gather_attn/impl/reference.py (Attention Gym 0.0.17).
+# Attention Gym portions retain BSD-3-Clause (see LICENSE).
+
 """Use a flattened embedding lookup for attn_gym's packed KV gather on NPU.
 
 The reference ``_packed_gather_attn`` gathers slots with 4-D advanced indexing

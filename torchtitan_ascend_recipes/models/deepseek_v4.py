@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
 #
 # This code is based on the DeepSeekV4 implementations from the DeepSeek AI team.
@@ -8,6 +8,8 @@
 # 1. Add the V4 NPU debug training recipe;
 # 2. Enable the RoPE override and disable local compilation regions and CUDA graphs;
 # 3. Configure packed C4 data, AdamW and FSDP/TP/EP training.
+#
+# TorchTitan portions retain BSD-3-Clause (see LICENSE).
 
 """DeepSeek V4 training recipes with Ascend operator overrides."""
 

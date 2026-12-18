@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CPU mask/API contracts; NPU accuracy requires the integration runs."""
 
 from types import SimpleNamespace

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Register and apply function patches without importing their targets at registration."""
 
 from __future__ import annotations

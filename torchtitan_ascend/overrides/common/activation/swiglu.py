@@ -1,4 +1,9 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+# SwiGLU override interface adapted from torchtitan_recipes/overrides/fused_swiglu.py.
+# See LICENSE for the TorchTitan BSD-3-Clause terms.
+
 """SwiGLU activation via ``torch_npu.npu_swiglu``."""
 
 from __future__ import annotations

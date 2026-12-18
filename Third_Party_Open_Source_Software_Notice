@@ -1,25 +1,43 @@
 # Third Party Open Source Software Notice
 
-本项目自有代码采用 Apache-2.0，见 LICENSE。
+本项目及随包分发的 TorchTitan、flash-linear-attention-npu 示例和 Attention Gym 代码片段均采用 BSD-3-Clause。版权声明、许可条件和免责声明见 LICENSE。各文件中的原始版权声明予以保留。
 
-`torchtitan_ascend/models/` 与 `torchtitan_ascend_recipes/models/` 复用 TorchTitan 的模型及训练配方接口。TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。
+## TorchTitan
 
-`torchtitan_ascend_recipes/models/qwen4.py` 的训练配置包含来自 TorchTitan 0.4.0 的代码片段。来源为 `torchtitan_recipes/tests/models/llama3.py`，提交 `45e33cd413b64cb37a7840cfd3c9765d3c639ae1`。上游片段沿用 Meta Platforms, Inc. and affiliates 的版权声明和 BSD-3-Clause 条款，本仓新增部分采用 Apache-2.0。
+TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause。本仓使用的基线为 [TorchTitan 0.4.0](https://github.com/pytorch/torchtitan/tree/45e33cd413b64cb37a7840cfd3c9765d3c639ae1)。部分适配来自后续上游 PR，具体来源见文件头。
 
-`tests/torchtitan/unit_tests/` 与 `tests/torchtitan/integration_tests/` 引入 TorchTitan 的单元测试和集成测试用例。TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。其中 `tests/torchtitan/integration_tests/features.py` 含本仓新增的 NPU 平台门控。
+- `torchtitan_ascend/models/` 与 `torchtitan_ascend_recipes/models/` 包含 TorchTitan 的模型及训练配方代码，适用范围见各文件头。DeepSeek V3、V4、V4.1 和 Hy4 Flash 配方中的上游片段沿用 BSD-3-Clause。`torchtitan_ascend_recipes/models/qwen4.py` 的训练配置片段来自基线的 `torchtitan_recipes/tests/models/llama3.py`。
+- `torchtitan_ascend/overrides/` 中的 `common/attention/kda.py`、`common/moe/token_dispatcher.py`、`common/rope.py` 和 `muse_spark/dist_moe.py` 包含 TorchTitan 组件代码。`moonep/experts.py` 和 `moonep/ops.py` 改编自 TorchTitan PR #4751。
+- `torchtitan_ascend/overrides/common/activation/swiglu.py` 的激活接口参考 `torchtitan_recipes/overrides/fused_swiglu.py`。`torchtitan_ascend/overrides/deepep/experts.py` 中的 `_replays_communication` 沿用 `torchtitan/models/common/moe/token_dispatcher.py` 的重计算判断。
+- `torchtitan_ascend/overrides/kimi_k3/_tpool_patch_merger.py` 的时间池化与空间合并片段改编自基线 `torchtitan/models/kimi_k2_7/vision_encoder.py` 中的 `_tpool_patch_merger`。
+- Qwen4 的 `torchtitan_ascend/models/qwen4_native/` 和 `torchtitan_ascend_recipes/models/qwen4_native.py`，以及 `torchtitan_ascend/experiments/graph_trainer/models/kimi_k3.py` 保留 TorchTitan 的版权和许可声明。
+- `torchtitan_ascend/experiments/` 和 `torchtitan_ascend/patches/` 中的 TorchFT、分布式初始化、检查点、优化器和模型适配包含 TorchTitan 代码。`torchtitan_ascend/patches/observability/batch_flops.py` 和 `kimi_flops.py` 参考 TorchTitan PR #4819。
+- `torchtitan_ascend/models/hy4_flash/` 中署名 Meta 的文件保留 TorchTitan 的 BSD-3-Clause 声明，涉及注意力、解码器、MoE、配置、分片和权重映射。
+- `torchtitan_ascend/overrides/deepseek_v4_1/csa.py` 中的辅助损失处理沿用 `torchtitan/models/deepseek_v4/attention.py` 的实现。`torchtitan_ascend/overrides/kimi_k3/packed_vision_attention.py` 中的位置编码和视觉层遍历参考 `torchtitan/models/kimi_k2_7/vision_encoder.py`。
+- `torchtitan_ascend_recipes/models/gpt_oss.py` 的上下文并行配置片段来自基线的 `tests/integration_tests/models.py`。
+- `torchtitan_ascend/overrides/dist_muon.py` 和 `tests/torchtitan-ascend/unit_tests/cpu/overrides/test_dist_muon_override.py` 的逐步系数处理及测试参考 [TorchTitan PR #4920](https://github.com/pytorch/torchtitan/pull/4920)。
+- `tests/torchtitan/unit_tests/` 与 `tests/torchtitan/integration_tests/` 引入 TorchTitan 的单元测试和集成测试用例。其中 `tests/torchtitan/integration_tests/features.py` 含本仓新增的 NPU 平台门控。
 
-`torchtitan_ascend/patches/` 包含对 torch_npu 接口的运行时适配，遵循其 Apache-2.0 许可证。
+## flash-linear-attention-npu
 
-`torchtitan_ascend/overrides/common/attention/gdn.py` 的算子组合参考 flash-linear-attention-npu 的 `examples/flash_gated_delta_rule.py`，版权归 Tianjin University，采用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。
+[flash-linear-attention-npu](https://github.com/flashserve/flash-linear-attention-npu) 的以下示例代码版权归 Tianjin University，采用 BSD-3-Clause。
 
-融合 GDN 后端依赖 flash-linear-attention-npu（https://github.com/flashserve/flash-linear-attention-npu）。该组件的许可证以其仓库 LICENSE、LICENSES 和 NOTICE 为准；本仓不包含其 AscendC 算子源码或二进制。
+- `torchtitan_ascend/overrides/common/attention/gdn.py` 的算子组合参考 `examples/flash_gated_delta_rule.py`。
+- `torchtitan_ascend/overrides/common/attention/kda.py` 的算子组合参考 `examples/chunk_kda.py`。
+- `torchtitan_ascend/models/common/linear_attention.py` 提取自上述 GDN、KDA 卷积适配。
 
-`torchtitan_ascend/overrides/common/attention/kda.py` 的算子组合参考 flash-linear-attention-npu 的 `examples/chunk_kda.py`，版权归 Tianjin University，采用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。
+融合 GDN 和 KDA 后端依赖 flash-linear-attention-npu。该组件的许可证以其仓库 LICENSE、LICENSES 和 NOTICE 为准。本仓不包含其 AscendC 算子源码或二进制。
 
-`torchtitan_ascend/overrides/common/attention/kda.py`、`torchtitan_ascend/overrides/common/moe/token_dispatcher.py`、`torchtitan_ascend/overrides/common/rope.py` 和 `torchtitan_ascend/overrides/muse_spark/dist_moe.py` 的组件适配包含来自 TorchTitan 的代码片段，相关版权归 Meta Platforms, Inc. and affiliates，上游片段沿用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。
+## Attention Gym
 
-融合 KDA 后端依赖 flash-linear-attention-npu（https://github.com/flashserve/flash-linear-attention-npu）。该组件的许可证以其仓库 LICENSE、LICENSES 和 NOTICE 为准；本仓不包含其 AscendC 算子源码或二进制。
+`torchtitan_ascend/models/qwen3_8_flash_next/sparse_v.py` 中的兼容实现和 `torchtitan_ascend/patches/common/gather_attn.py` 中的索引、掩码、带 sink 的 softmax 及输出计算均含 Attention Gym 参考实现片段。源文件为 [attn_gym/sparse/gather_attn/impl/reference.py](https://github.com/meta-pytorch/attention-gym/blob/196697810a86deafe4a8f9d84bf60af62975306f/attn_gym/sparse/gather_attn/impl/reference.py)。Attention Gym 的版权归 Driss Guessous（Copyright (c) 2023, Driss Guessous），采用 BSD-3-Clause，完整条款见 LICENSE。
 
-`torchtitan_ascend/models/common/linear_attention.py` 提取自上述 GDN、KDA 卷积适配，沿用 Tianjin University 的 BSD-3-Clause 许可证。
+## torch_npu
 
-`torchtitan_ascend/models/qwen3_8_flash_next/sparse_v.py` 中的兼容实现含 Attention Gym 的参考实现片段。源文件为 [attn_gym/sparse/gather_attn/impl/reference.py](https://github.com/meta-pytorch/attention-gym/blob/196697810a86deafe4a8f9d84bf60af62975306f/attn_gym/sparse/gather_attn/impl/reference.py)。Attention Gym 的版权归 Driss Guessous（Copyright (c) 2023, Driss Guessous），采用 BSD-3-Clause，完整条款见 LICENSE-BSD-3-Clause。
+本仓在运行时调用 torch_npu 接口。安装基线 [Ascend/pytorch 1a25e6be](https://gitcode.com/Ascend/pytorch/blob/1a25e6bedae48ed57ad2e5c2486d7242d2cea305/LICENSE) 使用 BSD-3-Clause，具体版权声明和条款见该版本的 LICENSE。torch_npu 由用户单独安装。
+
+`torchtitan_ascend/patches/inductor/inductor_determinism.py` 是为旧版后端保留的确定性归约兼容实现。对应的原生修复见 [Ascend/pytorch !48601](https://gitcode.com/Ascend/pytorch/merge_requests/48601)，本仓实现见 [TorchTitan-Ascend !38](https://gitcode.com/Ascend/torchtitan-ascend/merge_requests/38)。
+
+## 源码仓库中的安装补丁
+
+`fixes/` 中的补丁及其上游许可材料仅随 Git 源码提供，未包含在本项目的 wheel 和 sdist 中。各补丁的来源、适用条款和再分发说明见源码仓库的 `fixes/README.md`。

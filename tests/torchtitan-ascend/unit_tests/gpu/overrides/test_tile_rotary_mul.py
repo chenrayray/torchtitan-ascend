@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Check TileKernels vision RoPE on shared Q/K views."""
 
 import pytest

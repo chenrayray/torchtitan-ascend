@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CPU reference tests for DeepEP custom-op gradients and buffer selection."""
 
 from types import SimpleNamespace

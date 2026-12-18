@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Use the native NPU fallback for ``aten.split_with_sizes_copy`` during GraphTrainer compilation."""
 
 from __future__ import annotations

@@ -1,5 +1,5 @@
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Ascend pre-Inductor FX graph optimizations for sequence metadata and gradient layouts."""
 
 import logging

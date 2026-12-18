@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Convert explicitly selected model projections to HIF8 config nodes."""
 
 from dataclasses import dataclass

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # Runtime constraints for uv pip installs.
 # Apply runtime pins after overrides remove CUDA-only extras.
 -r requirements.txt

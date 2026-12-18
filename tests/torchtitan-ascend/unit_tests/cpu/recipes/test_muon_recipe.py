@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Recipe-level tests for the DSv4.1 DistMuon debug recipe.
 
 Covers the per-parameter compute layouts, the dense/expert bucket split, and

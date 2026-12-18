@@ -205,4 +205,4 @@ bash ci/run-testlist.sh a2-8card
 
 ## 许可证
 
-本仓基于 Apache License 2.0，详见 [LICENSE](../LICENSE)。第三方许可见 [LICENSE-BSD-3-Clause](../LICENSE-BSD-3-Clause) 和 [Third_Party_Open_Source_Software_Notice](../Third_Party_Open_Source_Software_Notice)。
+本项目采用 [BSD-3-Clause](../LICENSE)。第三方代码来源及版权归属见[第三方软件声明](../Third_Party_Open_Source_Software_Notice)。

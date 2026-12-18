@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Interleaved vision RoPE with fused and prepared FP32 execution paths."""
 
 from __future__ import annotations

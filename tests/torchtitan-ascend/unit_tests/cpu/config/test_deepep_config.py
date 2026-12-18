@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CPU tests for the DeepEP dispatcher config and recipe wiring."""
 
 import pytest

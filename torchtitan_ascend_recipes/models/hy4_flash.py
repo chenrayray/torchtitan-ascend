@@ -1,6 +1,8 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
 # Copyright (c) 2026 Huawei Technologies Co., Ltd. All rights reserved.
+#
+# TorchTitan portions retain BSD-3-Clause (see LICENSE).
 
 """Shared Hy4 Flash debug recipe with explicit GPU and Ascend entry points."""
 

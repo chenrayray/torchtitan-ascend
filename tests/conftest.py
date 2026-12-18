@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Apply Ascend patches before collecting local and upstream tests."""
 
 import torch

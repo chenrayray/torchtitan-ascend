@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Fusion-attention NPU operator seams and NPU numerical references."""
 
 from types import SimpleNamespace

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
 #
 # This code is based on the DeepSeekV4 implementations from the DeepSeek AI team.
@@ -9,20 +9,8 @@
 # 2. Enable RoPE, RMSNorm and SwiGLU overrides;
 # 3. Configure packed C4 data, DistMuon plus AdamW for the rest, and FSDP/TP/EP training.
 #
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-#
 # This source code is licensed under the BSD-style license found in the
-# LICENSE-BSD-3-Clause file in the root directory of this source tree.
+# LICENSE file in the root directory of this source tree.
 
 """DeepSeek V4.1 training recipes with Ascend operator overrides and DistMuon."""
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Compare fused DSA CP2 against CP1 on Ascend 950."""
 
 import pytest

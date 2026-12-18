@@ -1,4 +1,8 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+# TorchTitan portions retain BSD-3-Clause (see LICENSE).
+
 """Backport the pre-sharding and CPU microbatch hooks from TorchTitan #4819."""
 
 from contextvars import ContextVar

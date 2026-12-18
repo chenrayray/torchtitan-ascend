@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Preserve TorchTitan placeholders for Attention Gym's lazy CUDA imports.
 
 Missing CUDA dependencies during attribute lookup produce backend placeholders.

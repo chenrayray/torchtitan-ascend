@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Exercise the Qwen4 expert boundary with a real eight-rank process group."""
 
 import os

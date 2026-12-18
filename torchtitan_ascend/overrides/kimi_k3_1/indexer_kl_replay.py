@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Replay the fused indexer KL, including construction of its detached teacher.
 
 T is tokens; H/G are actual/padded teacher heads; I/D are index heads/channels.

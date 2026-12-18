@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """DSA context parallelism with local Q and document-causal compact K/V.
 
 T = local query tokens, S = key tokens, H = heads, E = query channels,

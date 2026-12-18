@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Split the complex RoPE cache before gather on NPUs without complex64 indexing.
 
 Ascend 910B's aclnn index rejects DT_COMPLEX64, so ``rope_cache[positions]`` in

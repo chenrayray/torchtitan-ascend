@@ -5,7 +5,7 @@
 **面向 Ascend NPU 的 TorchTitan 训练扩展**
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-BSD--3--Clause-blue.svg)](LICENSE)
 ![Status](https://img.shields.io/badge/Status-Alpha-E34F26)
 
 [快速开始](#快速开始) · [特性](#特性) · [模型与配方](#模型与配方) · [文档导航](#文档导航) · [社区交流](#社区交流) · [参与贡献](#参与贡献) · [问题反馈](https://gitcode.com/Ascend/torchtitan-ascend/issues)
@@ -133,4 +133,4 @@
 
 ## 许可证
 
-本项目采用 [Apache-2.0](LICENSE) 许可证。第三方组件归属见 [Third_Party_Open_Source_Software_Notice](Third_Party_Open_Source_Software_Notice)。
+本项目采用 [BSD-3-Clause](LICENSE)。版权及第三方代码来源见 [NOTICE](NOTICE)、[第三方软件声明](Third_Party_Open_Source_Software_Notice) 和各文件声明。源码仓库中的安装补丁另见[补丁许可说明](fixes/README.md#补丁许可与来源)。

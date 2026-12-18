@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Check fused convolution/SiLU backward across packed document boundaries."""
 
 import pytest

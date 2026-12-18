@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # Prepare the runtime environment and execute ci/testlists/<target>.txt via run_testlist.py.
 set -euo pipefail
 

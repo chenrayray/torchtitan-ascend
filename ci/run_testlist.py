@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Schedule pytest batches for the upstream list and the repository test tree."""
 
 import argparse

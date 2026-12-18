@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Opt-in config transforms for Ascend quantized computation."""
 
 from .hif8 import HIF8Config, HIF8Transform

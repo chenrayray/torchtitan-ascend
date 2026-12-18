@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Native PP I/W gradients over real MoonEP autograd and CPU reference transport."""
 
 from types import SimpleNamespace

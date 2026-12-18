@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Check both fused URMA projections and their VJPs on an EP4 process group."""
 
 import os

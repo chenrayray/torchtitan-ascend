@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Compare fla-npu convolution with PyTorch using identical cotangents."""
 
 import pytest

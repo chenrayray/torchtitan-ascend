@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 
 """Check Kimi K3 loss accuracy, global gradient norms and deterministic replay."""
 

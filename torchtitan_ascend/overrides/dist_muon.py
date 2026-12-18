@@ -1,4 +1,8 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+# TorchTitan portions retain BSD-3-Clause (see LICENSE).
+
 """Ascend DistMuon with per-step Newton-Schulz coefficients."""
 
 from dataclasses import dataclass

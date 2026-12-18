@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """NPU numerics and timing of the partial rotary kernel behind the V4.1 rope override."""
 
 import time

@@ -1,9 +1,9 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 #
 # Portions derived from TorchTitan retain its BSD-3-Clause license;
-# see LICENSE-BSD-3-Clause in the repository root.
+# see LICENSE in the repository root.
 """Rotary embeddings with real-valued caches and Ascend rotary multiplication.
 """
 

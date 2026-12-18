@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Qwen3.5 fault-tolerant recipes: TorchFT replicas on HCCL wrapping ``qwen35_debugmodel_npu``."""
 
 from typing import TYPE_CHECKING

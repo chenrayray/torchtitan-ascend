@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CPU assembly and ownership contracts; Turbo resources are test doubles."""
 
 import sys

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """TileKernels interleaved RoPE for Kimi vision attention."""
 
 from importlib import import_module

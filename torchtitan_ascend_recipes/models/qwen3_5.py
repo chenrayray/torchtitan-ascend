@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-# Adapted from TorchTitan training recipes. See LICENSE-BSD-3-Clause.
+# Adapted from TorchTitan training recipes. See LICENSE.
 
 """Qwen3.5 text training with fla-npu GDN."""
 

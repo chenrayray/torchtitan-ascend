@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Ascend 950 checks with the real Qwen4 expert widths and synthetic data."""
 
 import os

@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
-# Adapted from TorchTitan #6217 for v0.4.0. See LICENSE-BSD-3-Clause.
+# Adapted from TorchTitan #6217 for v0.4.0. See LICENSE.
 
 """Backport pytorch/torchtitan#6217 to the Kimi K3 packed-vision consumer."""
 

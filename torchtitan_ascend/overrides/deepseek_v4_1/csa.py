@@ -1,6 +1,9 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
 # Copyright 2026 Huawei Technologies Co., Ltd.
-#
+# SPDX-License-Identifier: BSD-3-Clause
+# TorchTitan portions retain BSD-3-Clause (see LICENSE).
+
 """Packed SparseFlashMla for DeepSeek V4.1 CSA2."""
 
 from contextlib import nullcontext

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """HyperMulticore MegaMoE execution with TorchTitan-owned expert parameters."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """``_student_logits`` must match the advanced-indexing reference it replaced.
 
 The ``npu``/``float32`` combination is intentionally absent: the legacy

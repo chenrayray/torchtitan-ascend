@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Exercise the test-list runner with real pytest subprocesses and isolated roots."""
 
 import os

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Ascend/NPU operator save-set extensions for GraphTrainer SAC memory policies."""
 
 from __future__ import annotations

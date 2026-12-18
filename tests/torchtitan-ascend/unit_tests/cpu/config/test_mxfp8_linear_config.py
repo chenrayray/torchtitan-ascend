@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Native Linear shape and parameter contracts for the Ascend adapter."""
 
 import pytest

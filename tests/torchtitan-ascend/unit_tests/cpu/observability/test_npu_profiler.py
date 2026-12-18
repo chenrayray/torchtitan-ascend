@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CPU regressions using real TorchTitan configs and PyTorch schedules.
 
 Run with ``python -m pytest tests/torchtitan-ascend/unit_tests/cpu/observability/test_npu_profiler.py``

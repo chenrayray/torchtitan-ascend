@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """HyperParallel optimizer container and swap integration for TorchTitan."""
 
 from contextlib import AbstractContextManager, nullcontext

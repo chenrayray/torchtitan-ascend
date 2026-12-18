@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """HIF8 config transforms and Ascend projection implementations."""
 
 from .config import HIF8Config

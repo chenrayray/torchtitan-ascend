@@ -1,8 +1,8 @@
-# SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
+# SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # All rights reserved.
 # The TorchTitan recipe portions use the BSD-3-Clause license.
-# See LICENSE-BSD-3-Clause and Third_Party_Open_Source_Software_Notice.
+# See LICENSE and Third_Party_Open_Source_Software_Notice.
 
 """Qwen4 LoRA and full-parameter SFT on pre-rendered text data."""
 

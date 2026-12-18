@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Report pytest events to the test-list runner, independently of terminal output."""
 
 import json

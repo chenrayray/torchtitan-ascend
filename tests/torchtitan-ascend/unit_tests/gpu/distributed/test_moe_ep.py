@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Basic EP forward/backward smoke tests; launch with torchrun."""
 
 import os

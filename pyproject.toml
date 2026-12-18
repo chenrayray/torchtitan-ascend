@@ -7,8 +7,8 @@ name = "torchtitan-ascend"
 description = "Ascend NPU training extensions for TorchTitan"
 requires-python = ">=3.12"
 readme = "README.md"
-license = "Apache-2.0"
-license-files = ["LICENSE", "LICENSE-BSD-3-Clause", "Third_Party_Open_Source_Software_Notice"]
+license = "BSD-3-Clause"
+license-files = ["LICENSE", "NOTICE", "Third_Party_Open_Source_Software_Notice"]
 dynamic = ["version", "dependencies"]
 
 [project.optional-dependencies]

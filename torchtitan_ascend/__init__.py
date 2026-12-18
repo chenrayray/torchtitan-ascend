@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Ascend NPU extensions for TorchTitan.
 
 Call ``setup()`` before entering TorchTitan to apply registered runtime patches.

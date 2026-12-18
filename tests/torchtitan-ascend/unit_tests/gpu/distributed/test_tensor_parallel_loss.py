@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 r"""Vocab-parallel CE forward/backward regression on 2 or 4 NPUs.
 
 Run with:

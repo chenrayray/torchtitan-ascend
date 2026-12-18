@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Use the DSv4 update RMS coefficient of 0.18 for DistMuon."""
 
 from torchtitan_ascend.patches.registry import patch

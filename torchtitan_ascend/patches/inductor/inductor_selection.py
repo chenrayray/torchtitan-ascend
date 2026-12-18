@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Preserve PyTorch's deterministic selection when NPU installs its selector."""
 
 import inspect

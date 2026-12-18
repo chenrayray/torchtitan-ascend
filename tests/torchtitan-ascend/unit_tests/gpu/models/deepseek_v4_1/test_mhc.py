@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Core numeric tests for the DeepSeek V4.1 mHC overrides.
 
 Covers the two override modules under

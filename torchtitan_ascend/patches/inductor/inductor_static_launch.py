@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Use Triton's grid handling for AutoBlockify NPU kernels."""
 
 from functools import wraps

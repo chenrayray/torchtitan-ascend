@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Check mixed-dtype token restoration and both input gradients on NPU."""
 
 import pytest

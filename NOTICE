@@ -1,0 +1,8 @@
+TorchTitan-Ascend
+
+Portions of the Ascend implementation
+Copyright (c) 2026 Huawei Technologies Co., Ltd.
+
+See LICENSE for the BSD 3-Clause terms and copyright notices.
+Individual files retain their original notices. Component sources and
+attributions are listed in Third_Party_Open_Source_Software_Notice.

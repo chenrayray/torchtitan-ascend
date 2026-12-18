@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Autograd and fake-tensor boundary for the NPU varlen_attn patch.
 
 Import only when applying the patch; no TorchTitan model imports are needed.

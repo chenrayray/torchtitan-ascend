@@ -1,4 +1,9 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+# _replays_communication follows torchtitan/models/common/moe/token_dispatcher.py.
+# See LICENSE for the TorchTitan BSD-3-Clause terms.
+
 """DeepEP-Ascend expanded token dispatch/combine for MoE routed experts."""
 
 from __future__ import annotations

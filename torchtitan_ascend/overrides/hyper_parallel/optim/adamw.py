@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """TorchTitan adapter for HyperParallel AdamW."""
 
 from collections.abc import Iterable

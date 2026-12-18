@@ -1,3 +1,3 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 
 """Qwen4 text SFT and FP8 checkpoint interoperability."""

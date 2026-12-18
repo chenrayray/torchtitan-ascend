@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """DeepEP-Ascend dispatch/combine custom ops.
 
 Dispatch backward is a combine of the gradients; combine backward is a cached

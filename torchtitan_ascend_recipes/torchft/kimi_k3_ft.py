@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Kimi K3 fault-tolerant recipes: TorchFT replicas on HCCL.
 
 AdamW only: DistMuon's cross-rank plan validation is incompatible with torchft's healing load;

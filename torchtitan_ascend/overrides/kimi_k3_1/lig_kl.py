@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Fused Kimi indexer KL and gradients using detached SFA teacher statistics.
 
 Shapes: T = packed tokens, H = heads, C = compact channels, Di = index channels,

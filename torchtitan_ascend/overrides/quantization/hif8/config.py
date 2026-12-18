@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """HIF8 scale policy shared by dense and grouped projections."""
 
 import math

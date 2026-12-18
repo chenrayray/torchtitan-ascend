@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """MXFP8 for Qwen4's paired Transformers expert parameters.
 
 T: tokens, K: selected experts per token, R: routed rows, E: active experts,

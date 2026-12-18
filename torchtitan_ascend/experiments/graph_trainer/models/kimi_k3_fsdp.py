@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Include Kimi's post-transformer residual parameters in the final FSDP bucket."""
 
 from functools import wraps

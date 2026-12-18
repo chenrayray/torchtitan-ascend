@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """FP32 interleaved RoPE NPU operator seam and NPU numerical references."""
 
 import pytest

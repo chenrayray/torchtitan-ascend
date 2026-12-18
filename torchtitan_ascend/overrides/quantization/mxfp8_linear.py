@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Local Ascend MXFP8 projection with native TorchTitan parameter handling."""
 
 from collections.abc import Callable

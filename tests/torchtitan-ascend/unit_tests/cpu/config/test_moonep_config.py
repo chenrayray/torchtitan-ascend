@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """MoonEP topology validation before and after automatic DP resolution."""
 
 from types import SimpleNamespace

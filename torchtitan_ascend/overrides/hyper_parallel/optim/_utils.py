@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Shared helpers for HyperParallel optimizer adapters."""
 
 from collections.abc import Iterable

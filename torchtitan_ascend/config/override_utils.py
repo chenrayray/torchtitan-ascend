@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Activate TorchTitan overrides using references to their factory functions."""
 
 import inspect

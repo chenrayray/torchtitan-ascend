@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Verify fused Kimi indexer KL on one Ascend NPU and with two TP ranks."""
 
 from contextlib import nullcontext

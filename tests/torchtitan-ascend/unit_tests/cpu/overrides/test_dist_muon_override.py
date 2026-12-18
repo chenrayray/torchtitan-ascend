@@ -1,4 +1,8 @@
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+# TorchTitan portions retain BSD-3-Clause (see LICENSE).
+
 """Tests for per-step Newton-Schulz coefficients (override + runtime patch).
 
 Mirrors torchtitan's test_dist_muon_ns_coefficients.py from pytorch/torchtitan#4920.

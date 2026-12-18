@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Use NPUStorageImpl for external storage, including remat placeholders.
 
 Requires torch_npu placeholder storage support (Ascend/pytorch !47944).

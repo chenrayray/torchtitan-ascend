@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Ascend 950 grouped MXFP8 GEMM and stock dispatcher EP2 tests."""
 
 import logging

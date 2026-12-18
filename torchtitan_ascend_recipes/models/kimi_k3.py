@@ -1,7 +1,7 @@
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
-# Adapted from TorchTitan training recipes. See LICENSE-BSD-3-Clause.
+# Adapted from TorchTitan training recipes. See LICENSE.
 
 """Kimi K3 on Ascend using upstream recipes and Ascend KDA kernels."""
 

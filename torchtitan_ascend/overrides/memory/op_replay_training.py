@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Bind Turbo Op Replay configuration and cache lifetime to TorchTitan."""
 
 from __future__ import annotations

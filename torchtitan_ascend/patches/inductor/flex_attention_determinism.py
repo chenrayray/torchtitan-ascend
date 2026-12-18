@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Keep deterministic NPU Flex compilation independent of earlier input shapes."""
 
 from functools import wraps

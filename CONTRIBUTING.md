@@ -44,4 +44,8 @@ pre-commit run --files path/to/file.md
 
 ## 许可证
 
-TorchTitan-Ascend 采用 [Apache-2.0](LICENSE) 许可证。引入第三方代码时，请保留原有的版权和许可声明，并在[第三方声明](Third_Party_Open_Source_Software_Notice)中注明来源。
+本项目采用 [BSD-3-Clause](LICENSE)。提交自有代码即表示你有权并同意按该许可授权贡献。Python 文件头使用一条 `# SPDX-License-Identifier: BSD-3-Clause`。填写版权声明时，请核实年份和权利人。
+
+引入或修改第三方代码时，保留上游版权、许可和来源声明，并更新[第三方软件声明](Third_Party_Open_Source_Software_Notice)。安装补丁适用的上游条款见[补丁许可说明](fixes/README.md#补丁许可与来源)。
+
+`insert-license` 为缺少声明的 Python 文件补入 BSD-3-Clause。检测到已有版权、来源或其他许可时，脚本保留原文，提示核实缺失或冲突的声明。请在提交前核对自动补入的文件头。

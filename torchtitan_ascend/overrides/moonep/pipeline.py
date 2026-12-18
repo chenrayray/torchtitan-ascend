@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Adapt MoonEP to native input/weight backward actions and checkpoint replay."""
 
 from collections import defaultdict

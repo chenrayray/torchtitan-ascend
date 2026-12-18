@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """HyperParallel override, distributed updates, swap, and checkpoint regressions."""
 
 from dataclasses import replace

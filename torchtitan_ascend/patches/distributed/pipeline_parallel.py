@@ -1,8 +1,10 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
 # Adapted from TorchTitan distributed initialization at 45e33cd.
-# See LICENSE-BSD-3-Clause.
+# See LICENSE.
 
 """Keep NPU pipeline communication on the shared HCCL process group."""
 

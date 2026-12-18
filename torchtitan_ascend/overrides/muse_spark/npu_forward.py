@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """NPU execution for Dist-MoE routed experts.
 
 The upstream package is a CUDA SM100 kernel. On Ascend this path keeps that

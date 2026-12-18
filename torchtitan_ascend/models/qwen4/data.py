@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 
 """Text inputs from the official Qwen4 chat renderer and frozen SFT records."""
 

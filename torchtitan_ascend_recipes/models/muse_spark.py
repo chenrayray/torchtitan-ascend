@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Muse Spark recipes that need Ascend-specific Dist-MoE overrides.
 
 Unchanged debug / CP / multimodal / UltraData recipes stay on upstream

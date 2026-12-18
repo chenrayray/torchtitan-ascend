@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Apply registered patches, then delegate training and CLI parsing to TorchTitan."""
 
 from importlib.util import find_spec

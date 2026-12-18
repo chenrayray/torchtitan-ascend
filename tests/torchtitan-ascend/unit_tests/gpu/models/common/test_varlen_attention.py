@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Validate the public varlen patch independently of native ATen registrations."""
 
 import pytest

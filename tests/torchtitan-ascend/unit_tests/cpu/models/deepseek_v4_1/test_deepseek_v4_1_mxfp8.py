@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Quantization scope and native parameter contracts without NPU kernels."""
 
 import sys

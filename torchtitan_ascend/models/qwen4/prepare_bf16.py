@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 
 """Materialize exact BF16 training weights from Qwen4's official FP8 release."""
 

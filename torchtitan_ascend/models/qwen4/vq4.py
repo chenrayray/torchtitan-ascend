@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Read and project shared VQ4 G32 expert weights."""
 import hashlib
 import json

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """CPU checks for the V4.1 SparseFlashMla CSA2 override with fake CANN ops.
 
 Kernel numerics run on NPU in ``tests/torchtitan-ascend/unit_tests/gpu/models/deepseek_v4_1/test_csa.py``;

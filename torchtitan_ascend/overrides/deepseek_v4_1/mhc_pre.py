@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Manifold hyper-connection pre mixing via AscendC operators."""
 
 from __future__ import annotations

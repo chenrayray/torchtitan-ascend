@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Sigmoid-gated RMSNorm on Ascend 950. D is the normalized width."""
 
 from dataclasses import dataclass

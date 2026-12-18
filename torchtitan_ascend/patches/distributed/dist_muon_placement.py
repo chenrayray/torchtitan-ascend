@@ -2,7 +2,7 @@
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
-# Adapted from TorchTitan #5468 for v0.4.0. See LICENSE-BSD-3-Clause.
+# Adapted from TorchTitan #5468 for v0.4.0. See LICENSE.
 
 """Balance DistMuon compute placement across the participants of each bucket."""
 

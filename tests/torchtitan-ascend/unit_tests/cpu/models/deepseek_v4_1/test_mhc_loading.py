@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Check the mHC dependency boundary without loading CANN or a device."""
 
 import sys

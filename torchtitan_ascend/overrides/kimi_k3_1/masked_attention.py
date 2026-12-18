@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Kimi DSA with expanded K/V and a per-query Top-K FlashAttention mask.
 
 T and S are packed query and key positions, H is the head, K is a Top-K

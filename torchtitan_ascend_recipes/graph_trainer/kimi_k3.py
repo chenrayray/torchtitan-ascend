@@ -1,5 +1,5 @@
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 
 """Optimal 7B FSDP8+EP8+MC2 Ascend Kimi-K3 GraphTrainer recipe and Trainer reference."""
 

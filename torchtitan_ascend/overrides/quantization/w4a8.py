@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """W4A8 grouped computation: R rows, E experts, I/O input/output widths."""
 
 import logging

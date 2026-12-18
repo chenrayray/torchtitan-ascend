@@ -3,7 +3,7 @@
 # Copyright (c) 2023, Driss Guessous
 # SPDX-License-Identifier: BSD-3-Clause
 # Portions of the reference fallback are adapted from Attention Gym.
-# The full BSD 3-Clause terms are in LICENSE-BSD-3-Clause.
+# The full BSD 3-Clause terms are in LICENSE.
 
 """Model-local support for separate sparse values with Attention Gym 0.0.17."""
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """AscendC RMSNorm and gated RMSNorm using torch_npu.npu_rms_norm."""
 
 from __future__ import annotations

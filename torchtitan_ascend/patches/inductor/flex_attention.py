@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Bound captured mask inputs in NPU backward sparse-mask materialization.
 
 Remove when torch_npu bounds the compact backward template's mask indices

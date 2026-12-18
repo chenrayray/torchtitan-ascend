@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Check deterministic NPU selection and its compiled MLA integration."""
 
 from types import SimpleNamespace

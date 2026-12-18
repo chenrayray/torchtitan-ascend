@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Test dispatch and layout on CPU. Native arithmetic is covered on Ascend 950."""
 
 import sys

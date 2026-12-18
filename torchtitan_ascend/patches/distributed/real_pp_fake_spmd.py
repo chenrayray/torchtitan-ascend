@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Run TorchTitan ``real_pp_fake_spmd`` pipelines over the NPU backend.
 
 Three gaps appear when the physical pipeline group runs over HCCL while the

@@ -1,7 +1,7 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-# Adapted from pytorch/torchtitan PR #4751. See LICENSE-BSD-3-Clause.
+# Adapted from pytorch/torchtitan PR #4751. See LICENSE.
 """MoonEP dispatch and routed-expert integration."""
 
 from collections.abc import Callable

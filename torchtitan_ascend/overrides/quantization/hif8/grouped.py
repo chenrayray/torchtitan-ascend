@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """HIF8 grouped projection: R routed rows, E experts, I/O feature widths."""
 
 from dataclasses import dataclass

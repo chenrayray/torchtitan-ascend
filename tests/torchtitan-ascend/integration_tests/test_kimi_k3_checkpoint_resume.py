@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 
 """Check deterministic Kimi K3 resume from a native DCP checkpoint."""
 

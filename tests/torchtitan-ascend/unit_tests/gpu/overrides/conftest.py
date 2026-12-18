@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 """Hardware and optional dependencies for Ascend override tests."""
 
 from importlib.util import find_spec

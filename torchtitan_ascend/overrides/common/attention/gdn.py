@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Tianjin University
 # SPDX-License-Identifier: BSD-3-Clause
 # Operator composition adapted from flash-linear-attention-npu's GDN example.
-# See LICENSE-BSD-3-Clause.
+# See LICENSE.
 
 """TorchTitan GDN adapters for fla-npu's AscendC training operators."""
 

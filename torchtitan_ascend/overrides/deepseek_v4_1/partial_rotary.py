@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: BSD-3-Clause
 # Copyright 2026 Huawei Technologies Co., Ltd.
 #
 """Partial rotary embedding through ``inplace_partial_rotary_mul`` for V4.1."""
