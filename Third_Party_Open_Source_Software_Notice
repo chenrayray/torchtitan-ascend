@@ -7,6 +7,7 @@
 TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause。本仓使用的基线为 [TorchTitan 0.4.0](https://github.com/pytorch/torchtitan/tree/45e33cd413b64cb37a7840cfd3c9765d3c639ae1)。部分适配来自后续上游 PR，具体来源见文件头。
 
 - `torchtitan_ascend/models/` 与 `torchtitan_ascend_recipes/models/` 包含 TorchTitan 的模型及训练配方代码，适用范围见各文件头。DeepSeek V3、V4、V4.1 和 Hy4 Flash 配方中的上游片段沿用 BSD-3-Clause。`torchtitan_ascend_recipes/models/qwen4.py` 的训练配置片段来自基线的 `torchtitan_recipes/tests/models/llama3.py`。
+- `torchtitan_ascend_recipes/rl/alphabet_sort.py` 的强化学习配方改编自基线的 `torchtitan_recipes/rl/alphabet_sort.py`，保留 Meta 的版权声明。
 - `torchtitan_ascend/overrides/` 中的 `common/attention/kda.py`、`common/moe/token_dispatcher.py`、`common/rope.py` 和 `muse_spark/dist_moe.py` 包含 TorchTitan 组件代码。`moonep/experts.py` 和 `moonep/ops.py` 改编自 TorchTitan PR #4751。
 - `torchtitan_ascend/overrides/common/activation/swiglu.py` 的激活接口参考 `torchtitan_recipes/overrides/fused_swiglu.py`。`torchtitan_ascend/overrides/deepep/experts.py` 中的 `_replays_communication` 沿用 `torchtitan/models/common/moe/token_dispatcher.py` 的重计算判断。
 - `torchtitan_ascend/overrides/kimi_k3/_tpool_patch_merger.py` 的时间池化与空间合并片段改编自基线 `torchtitan/models/kimi_k2_7/vision_encoder.py` 中的 `_tpool_patch_merger`。
