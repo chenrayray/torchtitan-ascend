@@ -73,7 +73,7 @@ def experts_config():
 
 
 def dense_backend(*, x, weight, group_list, block_size):
-    assert weight.is_contiguous() and weight.dtype == torch.bfloat16
+    assert weight.dtype == torch.bfloat16
     assert group_list.dtype == torch.int64 and block_size == 32
     starts = [0, *group_list.tolist()]
     return torch.cat(
@@ -360,7 +360,10 @@ def test_native_routed_forward_passes_cumulative_offsets_to_both_projections():
     assert all(p.grad is not None for p in module.parameters())
 
 
-def test_grouped_mm_uses_local_expert_count_from_sharded_weight():
+@pytest.mark.parametrize(
+    "physical_eio", [False, True], ids=["native_eoi", "physical_eio"]
+)
+def test_grouped_mm_uses_local_expert_count_from_sharded_weight(physical_eio):
     backend = Mock(wraps=dense_backend)
     config = GroupedLinear.Config(group_size=64, in_features=64, out_features=64)
     with (
@@ -371,8 +374,14 @@ def test_grouped_mm_uses_local_expert_count_from_sharded_weight():
 
     x = torch.randn(5, 64, dtype=torch.bfloat16)
     local_weight = torch.randn(32, 64, 64, dtype=torch.bfloat16)
+    if physical_eio:
+        local_weight = local_weight.transpose(1, 2).contiguous().transpose(1, 2)
     offsets = torch.tensor([2, 2] + [5] * 30, dtype=torch.int32)
     output = module._grouped_mm(input_RI=x, weight_EOI=local_weight, offsets_E=offsets)
+    operand = backend.call_args.kwargs["weight"]
+    assert operand.data_ptr() == local_weight.data_ptr()
+    assert operand.stride() == local_weight.transpose(1, 2).stride()
+    assert operand.is_contiguous() == physical_eio
     torch.testing.assert_close(
         output, torch.cat([x[:2] @ local_weight[0].T, x[2:] @ local_weight[2].T])
     )

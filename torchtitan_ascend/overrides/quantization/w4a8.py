@@ -104,7 +104,7 @@ class W4A8GroupedLinear(GroupedLinear):
         # Explicit EIO also disambiguates square projections in the plugin.
         return self._w4a8_grouped_mm(
             x=input_RI,
-            weight=weight_EOI.bfloat16().transpose(-2, -1).contiguous(),
+            weight=weight_EOI.bfloat16().transpose(-2, -1),
             group_list=offsets_E.to(device=input_RI.device, dtype=torch.int64),
             block_size=32,
         )
