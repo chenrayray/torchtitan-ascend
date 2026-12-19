@@ -27,7 +27,8 @@ def _rows_mm(rows, weight, offsets):
 
 class _AscendGroupedMatmul(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, rows, weight, offsets):
+    def forward(ctx, rows, weight, offsets, direct):
+        ctx.direct = direct
         ctx.save_for_backward(rows, weight, offsets)
         return _rows_mm(rows, weight.transpose(-2, -1), offsets)
 
@@ -36,8 +37,10 @@ class _AscendGroupedMatmul(torch.autograd.Function):
         rows, weight, offsets = ctx.saved_tensors
         grad = grad.contiguous()
         d_rows = _rows_mm(grad, weight, offsets) if ctx.needs_input_grad[0] else None
-        d_weight = weight_grad(grad, rows, offsets) if ctx.needs_input_grad[1] else None
-        return d_rows, d_weight, None
+        d_weight = None
+        if ctx.needs_input_grad[1]:
+            d_weight = weight_grad(grad, rows, offsets, direct=ctx.direct)
+        return d_rows, d_weight, None, None
 
 
 spmd.register_local_autograd_function(_AscendGroupedMatmul)
@@ -46,7 +49,11 @@ spmd.register_local_autograd_function(_AscendGroupedMatmul)
 class AscendGroupedLinear(GroupedLinear):
     @dataclass(kw_only=True, slots=True)
     class Config(GroupedLinear.Config):
-        pass
+        direct_weight_grad: bool = False
+
+    def __init__(self, config: Config):
+        super().__init__(config)
+        self.direct_weight_grad = config.direct_weight_grad
 
     def _grouped_mm(self, *, input_RI, weight_EOI, offsets_E):
         if input_RI.device.type != "npu" or input_RI.dtype != torch.bfloat16:
@@ -58,6 +65,7 @@ class AscendGroupedLinear(GroupedLinear):
             input_RI.contiguous(),
             weight_EOI.bfloat16(),
             offsets_E.to(torch.int64),
+            self.direct_weight_grad,
         )
 
 
@@ -66,5 +74,9 @@ class AscendGroupedLinear(GroupedLinear):
     exact=True,
     description="AscendC grouped matmul for ordinary routed experts",
 )
-def npu_grouped_linear(config: GroupedLinear.Config) -> AscendGroupedLinear.Config:
-    return derive(config, AscendGroupedLinear.Config)
+def npu_grouped_linear(
+    config: GroupedLinear.Config, *, direct_weight_grad: bool = False
+) -> AscendGroupedLinear.Config:
+    return derive(
+        config, AscendGroupedLinear.Config, direct_weight_grad=direct_weight_grad
+    )

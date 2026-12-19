@@ -45,7 +45,7 @@ from torchtitan.models.qwen3_5.model import Qwen35Model
 
 from .attention import QSAAttention, QSAIndexMetadata
 from .embedding import NGramEmbedding, NGramTable, PLELayer
-from .residual import add_residuals, GatedResidual
+from .residual import GatedResidual
 from .row_sharded_embedding import RowShardedEmbeddingMetadata
 from .state_dict_adapter import Qwen38FlashNextStateDictAdapter
 
@@ -166,7 +166,9 @@ class Qwen38FlashNextBlock(TransformerBlock):
         else:
             update_TD = self.attention(mixed_TD, attention_metadata)
         remat.recompute_needs_tensor(update_TD, write_TS)
-        x_TC = add_residuals(update_TD, residual_TC, write_TS)
+        x_TC = self.attn_hyper_connection.residual_update(
+            update_TD, residual_TC, write_TS
+        )
         mixed_TD, residual_TC, write_TS = self.mlp_hyper_connection(x_TC)
         mixed_TD = self.ffn_norm(mixed_TD)
         if isinstance(self.feed_forward, MoE):
@@ -178,7 +180,9 @@ class Qwen38FlashNextBlock(TransformerBlock):
         else:
             update_TD = self.feed_forward(mixed_TD)
         remat.recompute_needs_tensor(update_TD, write_TS)
-        return add_residuals(update_TD, residual_TC, write_TS)
+        return self.mlp_hyper_connection.residual_update(
+            update_TD, residual_TC, write_TS
+        )
 
 
 class Qwen38FlashNextModel(Qwen35Model):

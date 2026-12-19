@@ -22,7 +22,7 @@ quant = [
 ]
 mxfp8 = ["torchtitan-ascend[quant]"]
 hif8 = ["torchtitan-ascend[quant]"]
-fsdpturbo = ["fsdp-turbo @ git+https://gitcode.com/Ascend/FSDPTurbo.git@c483b053b1adcc34cd08db2c1b75e579604fc368"]
+fsdpturbo = ["fsdp-turbo @ git+https://gitcode.com/Ascend/FSDPTurbo.git@55dfe8e86a2778448a4bcefa7db6e8471aef262f"]
 hyper-parallel = [
     "hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/ec4a291d8590c581dd0fbc55b2eab2db883bb7e1.tar.gz",
 ]
@@ -65,7 +65,7 @@ project-includes = ["torchtitan_ascend/**/*.py", "torchtitan_ascend_recipes/**/*
 project-excludes = ["**/tests/**"]
 # These external runtime packages are unavailable in the isolated lint env.
 # Internal Ascend modules remain fully checked.
-replace-imports-with-any = ["torch", "torch.*", "torch_npu", "torch_npu.*", "torchtitan", "torchtitan.*", "torchtitan_recipes.*", "pytest", "renderers", "spmd_types", "spmd_types.*", "fla_npu.*", "numpy", "numpy.*", "tensorboard.*", "attn_gym", "attn_gym.*", "torch_remat", "torch_remat.*", "triton", "triton.*", "tile_kernels.*", "cann_ops_nn", "cann_ops_nn.*", "cann_ops_transformer", "cann_ops_transformer.*", "vllm", "vllm.*", "vllm_ascend", "vllm_ascend.*", "monarch", "monarch.*", "moonep", "moonep.*", "hyper_parallel", "hyper_parallel.*", "hyper_multicore", "hyper_multicore.*", "deep_ep", "deep_ep.*", "deep_ep_experimental.ep_gmm_fused", "torchft", "torchft.*", "torchft_ascend", "torchft_ascend.*", "torchao.hifloat8", "torchao.hifloat8.*", "torchao.prototype.*", "torchao.quantization.*", "torchao_ascend.*", "torchvision", "torchvision.*", "transformers", "transformers.*", "safetensors", "safetensors.*", "ops", "ops.*", "fsdp_turbo", "fsdp_turbo.*"]
+replace-imports-with-any = ["torch", "torch.*", "torch_npu", "torch_npu.*", "torchtitan", "torchtitan.*", "torchtitan_recipes.*", "pytest", "renderers", "spmd_types", "spmd_types.*", "fla_npu.*", "numpy", "numpy.*", "tensorboard.*", "attn_gym", "attn_gym.*", "torch_remat", "torch_remat.*", "triton", "triton.*", "tile_kernels.*", "cann_ops_nn", "cann_ops_nn.*", "cann_ops_transformer", "cann_ops_transformer.*", "cann_ops_transformer_custom.ops.mhc.text_gated_residual", "vllm", "vllm.*", "vllm_ascend", "vllm_ascend.*", "monarch", "monarch.*", "moonep", "moonep.*", "hyper_parallel", "hyper_parallel.*", "hyper_multicore", "hyper_multicore.*", "deep_ep", "deep_ep.*", "deep_ep_experimental.ep_gmm_fused", "torchft", "torchft.*", "torchft_ascend", "torchft_ascend.*", "torchao.hifloat8", "torchao.hifloat8.*", "torchao.prototype.*", "torchao.quantization.*", "torchao_ascend.*", "torchvision", "torchvision.*", "transformers", "transformers.*", "safetensors", "safetensors.*", "ops", "ops.*", "fsdp_turbo", "fsdp_turbo.*"]
 
 [tool.codespell]
 skip = ["*.json"]

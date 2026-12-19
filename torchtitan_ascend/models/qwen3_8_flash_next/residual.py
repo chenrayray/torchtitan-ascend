@@ -7,12 +7,13 @@
 
 """Gated residual streams used by Qwen3.8-Flash-Next."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 import torch.nn.functional as F
 import torch_remat as remat
 
+from torchtitan.config import Function
 from torchtitan.distributed.local_compile import local_compile
 from torchtitan.models.base.module import Module
 from torchtitan.models.common import Linear
@@ -34,11 +35,15 @@ class GatedResidual(Module):
         input_mix_weight_down: Linear.Config
         input_mix_weight_up: Linear.Config
         block_inject_weight: Linear.Config | None = None
+        residual_update: Function.Config = field(
+            default_factory=lambda: Function.Config(fn=add_residuals)
+        )
 
     def __init__(self, config: Config):
         super().__init__()
         self.dim = config.dim
         self.num_streams = config.num_streams
+        self.residual_update = config.residual_update.build()
         self.hc_norm = config.hc_norm.build()
         self.input_mix_weight_down = config.input_mix_weight_down.build()
         self.input_mix_weight_up = config.input_mix_weight_up.build()

@@ -19,6 +19,7 @@ import torch_remat as remat
 from torch.distributed._functional_collectives import all_reduce, wait_tensor
 from torch.utils.checkpoint import checkpoint
 
+from torchtitan.config import Function
 from torchtitan.distributed.local_compile import local_compile
 from torchtitan.distributed.spmd_types import spmd_mesh_group, spmd_mesh_size
 from torchtitan.models.base.module import Module
@@ -112,6 +113,16 @@ class MRoPE(Qwen35MRoPE):
     class Config(Qwen35MRoPE.Config):
         pass
 
+    def _reshape_cache(self, query, positions=None):
+        if positions is not None and positions.ndim == 3:
+            if (
+                positions.shape != (query.size(0), 1, 2 * query.size(-1))
+                or not positions.is_floating_point()
+            ):
+                raise ValueError("invalid prepared QSA cos/sin tensor")
+            return positions
+        return super()._reshape_cache(query, positions)
+
     @staticmethod
     def apply_rotary_emb(
         query: torch.Tensor,
@@ -151,6 +162,27 @@ def _selected_block_scores(query_QHK, key_GK, blocks_QB, *, scale):
     return scores_QG.gather(-1, blocks_QB.clamp_min(0)).masked_fill(
         blocks_QB < 0, -torch.inf
     )
+
+
+def selected_block_scores(query_THK, key_GK, blocks_TB, *, chunk_size):
+    """Compute differentiable scores for selected blocks in query chunks."""
+    selected_scores = []
+    query_THK, key_GK = query_THK.float(), key_GK.float()
+    for start in range(0, query_THK.size(0), chunk_size):
+        stop = start + chunk_size
+        # Checkpoint per chunk: saving dense Q x G scores is quadratic storage.
+        selected_scores.append(
+            checkpoint(
+                _selected_block_scores,
+                query_THK[start:stop],
+                key_GK,
+                blocks_TB[start:stop],
+                scale=query_THK.size(-1) ** -0.5,
+                use_reentrant=False,
+                preserve_rng_state=False,
+            )
+        )
+    return torch.cat(selected_scores)
 
 
 class QSAIndexMetadata(NamedTuple):
@@ -253,6 +285,8 @@ class QSAIndexer(Module):
         rope: MRoPE.Config
         # Dense fp32 Q x H x G scores per chunk: 16 MiB at T=4096, 128 MiB at 32K.
         chunk_size: int = 1024
+        # An index kernel returns packed token IDs and differentiable block scores.
+        index_kernel: Function.Config | None = None
 
         def __post_init__(self):
             if (
@@ -280,6 +314,9 @@ class QSAIndexer(Module):
         self.compress_ratio = config.compress_ratio
         self.block_topk = config.token_budget // config.compress_ratio
         self.chunk_size = config.chunk_size
+        self.index_kernel = (
+            config.index_kernel.build() if config.index_kernel is not None else None
+        )
         self.index_qk_proj = config.index_qk_proj.build()
         self.q_layernorm = config.q_layernorm.build()
         self.k_layernorm = config.k_layernorm.build()
@@ -324,6 +361,16 @@ class QSAIndexer(Module):
         key_GK = self._rotate(
             self.k_layernorm(pooled_GK).unsqueeze(1), positions[block_indices_GR[:, 0]]
         ).squeeze(1)
+        if self.index_kernel is not None:
+            return self.index_kernel(
+                query_THK,
+                key_GK,
+                metadata,
+                padding_mask_T=padding_mask_T,
+                topk=self.block_topk,
+                ratio=self.compress_ratio,
+                chunk_size=self.chunk_size,
+            )
         num_selected = min(self.block_topk, num_blocks)
         blocks_TB: Any = torch.full(
             (num_tokens, num_selected), -1, dtype=torch.long, device=x_TD.device
@@ -340,23 +387,9 @@ class QSAIndexer(Module):
         selected_indices_TJ = torch.cat(
             (tokens_TBR.flatten(-2), tail_indices_TR), -1
         ).int()
-        selected_scores = []
-        query_THK, key_GK = query_THK.float(), key_GK.float()
-        for start in range(0, num_tokens, self.chunk_size):
-            stop = start + self.chunk_size
-            # Checkpoint per chunk: saving dense Q x G scores is quadratic storage.
-            selected_scores.append(
-                checkpoint(
-                    _selected_block_scores,
-                    query_THK[start:stop],
-                    key_GK,
-                    blocks_TB[start:stop],
-                    scale=self.head_dim**-0.5,
-                    use_reentrant=False,
-                    preserve_rng_state=False,
-                )
-            )
-        return selected_indices_TJ, torch.cat(selected_scores)
+        return selected_indices_TJ, selected_block_scores(
+            query_THK, key_GK, blocks_TB, chunk_size=self.chunk_size
+        )
 
     def _select_blocks(self, query_THK, key_GK, metadata, *, num_selected):
         """Top-k complete blocks per valid query with Attention Gym's lightning_indexer.
@@ -434,8 +467,9 @@ class QSAInnerAttention(InnerAttention):
         # Upper bound for one reference gather call; keeps the [T, J] slots small.
         attention_chunk_size: int = 512
         # "reference" runs the selected-token gather; "fusion" runs the full-KV
-        # npu_fusion_attention with a block mask. Recipes opt in explicitly.
-        attention_impl: str = "reference"
+        # npu_fusion_attention with a block mask. A configured kernel replaces
+        # only the attention computation and shares the same indexer loss.
+        attention_impl: str | Function.Config = "reference"
         # Fusion materializes a [T, T] bool mask over the packed tokens: 64 MiB
         # at T=8K, 256 MiB at T=16K. Cap at 16K so the 8192 tokens/rank
         # baseline keeps fusion, while longer packing falls back to the
@@ -467,9 +501,14 @@ class QSAInnerAttention(InnerAttention):
         self.attention_chunk_size = config.attention_chunk_size
         if self.attention_chunk_size <= 0:
             raise ValueError("attention_chunk_size must be positive")
-        self.attention_impl = config.attention_impl
-        if self.attention_impl not in ("reference", "fusion"):
-            raise ValueError("attention_impl must be 'reference' or 'fusion'")
+        if isinstance(config.attention_impl, Function.Config):
+            self.attention_impl = config.attention_impl.build()
+        elif config.attention_impl in ("reference", "fusion"):
+            self.attention_impl = config.attention_impl
+        else:
+            raise ValueError(
+                "Expected reference, fusion or a configured QSA attention kernel"
+            )
         self.fusion_max_tokens = config.fusion_max_tokens
         if self.fusion_max_tokens <= 0:
             raise ValueError("fusion_max_tokens must be positive")
@@ -593,6 +632,7 @@ class QSAInnerAttention(InnerAttention):
         *,
         selected_indices_TJ: torch.Tensor,
         scores_TB: torch.Tensor,
+        padding_mask_T: torch.Tensor | None = None,
         scale: float,
         aux_loss_denominator: torch.Tensor | None = None,
     ) -> torch.Tensor:
@@ -602,16 +642,21 @@ class QSAInnerAttention(InnerAttention):
                 "QSA training requires the step-global auxiliary-loss denominator"
             )
         with spmd.no_typecheck():
-            if (
-                self.attention_impl == "fusion"
-                and query_THK.shape[0] <= self.fusion_max_tokens
-            ):
-                output_THV = self._fusion_attention(
+            if callable(self.attention_impl):
+                output_THV = self.attention_impl(
                     query_THK,
                     key_THK,
                     value_THV,
                     selected_indices_TJ,
                     scale=scale,
+                    padding_mask_T=padding_mask_T,
+                )
+            elif (
+                self.attention_impl == "fusion"
+                and query_THK.shape[0] <= self.fusion_max_tokens
+            ):
+                output_THV = self._fusion_attention(
+                    query_THK, key_THK, value_THV, selected_indices_TJ, scale=scale
                 )
             else:
                 # gather_attn takes [B, H, T, K]; query head h reads KV head
@@ -784,6 +829,7 @@ class QSAAttention(Qwen35Attention):
             value_THV,
             selected_indices_TJ=selected_indices_TJ,
             scores_TB=scores_TB,
+            padding_mask_T=padding_mask_T,
             scale=self.scaling,
             aux_loss_denominator=aux_loss_denominator,
         )

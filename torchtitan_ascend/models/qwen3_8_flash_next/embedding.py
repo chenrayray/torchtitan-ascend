@@ -8,7 +8,7 @@
 """Hashed n-gram embeddings and per-layer lexical injection."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast, TYPE_CHECKING
 
 import spmd_types as spmd
@@ -20,6 +20,7 @@ import torch_remat as remat
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.tensor import DTensor
 
+from torchtitan.config import Function
 from torchtitan.distributed.fsdp import resolve_fsdp_mesh
 from torchtitan.distributed.parallelism_context import ParallelismContext
 from torchtitan.models.base.module import Module
@@ -413,6 +414,9 @@ class PLELayer(Module):
         norm_query: GroupedOffsetRMSNorm.Config
         norm_conv: GroupedOffsetRMSNorm.Config
         conv1d: Conv1d.Config
+        convolution: Function.Config = field(
+            default_factory=lambda: Function.Config(fn=ple_convolution)
+        )
 
     def __init__(self, config: Config):
         super().__init__()
@@ -426,6 +430,7 @@ class PLELayer(Module):
         self.norm_query = config.norm_query.build()
         self.norm_conv = config.norm_conv.build()
         self.conv1d = config.conv1d.build()
+        self.convolution = config.convolution.build()
 
     def forward(
         self,
@@ -459,17 +464,22 @@ class PLELayer(Module):
         if padding_mask_T is not None:
             gated_TC = gated_TC * (~padding_mask_T).unsqueeze(-1)
             normed_TC = normed_TC * (~padding_mask_T).unsqueeze(-1)
-        indices_T = torch.arange(x_TC.shape[0], device=x_TC.device)
-        starts_T = document_starts(document_positions_T)
-        conv_TC = torch.zeros_like(normed_TC, dtype=torch.float32)
-        # Cross-correlation's last coefficient multiplies the current token.
-        # Reset every shift at document boundaries, including under packed PP/SP.
-        for tap in range(self.conv1d.kernel_size[0]):
-            source_T = (
-                indices_T - (self.conv1d.kernel_size[0] - 1 - tap) * self.dilation
-            )
-            shifted_TC = normed_TC[source_T.clamp_min(0)].float() * (
-                source_T >= starts_T
-            ).unsqueeze(-1)
-            conv_TC = conv_TC + shifted_TC * self.conv1d.weight[:, 0, tap].float()
-        return gated_TC + F.silu(conv_TC.to(normed_TC.dtype))
+        return gated_TC + self.convolution(
+            normed_TC, self.conv1d.weight, document_positions_T, dilation=self.dilation
+        )
+
+
+def ple_convolution(normed_TC, weight_C1W, document_positions_T, *, dilation):
+    """Apply a dilated depthwise convolution and SiLU within each document."""
+    indices_T = torch.arange(normed_TC.shape[0], device=normed_TC.device)
+    starts_T = document_starts(document_positions_T)
+    conv_TC = torch.zeros_like(normed_TC, dtype=torch.float32)
+    # Cross-correlation's last coefficient multiplies the current token.
+    # Reset every shift at document boundaries, including under packed PP/SP.
+    for tap in range(weight_C1W.size(-1)):
+        source_T = indices_T - (weight_C1W.size(-1) - 1 - tap) * dilation
+        shifted_TC = normed_TC[source_T.clamp_min(0)].float() * (
+            source_T >= starts_T
+        ).unsqueeze(-1)
+        conv_TC = conv_TC + shifted_TC * weight_C1W[:, 0, tap].float()
+    return F.silu(conv_TC.to(normed_TC.dtype))

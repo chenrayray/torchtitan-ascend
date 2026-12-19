@@ -88,7 +88,7 @@ source .venv/bin/activate
 | attn-gym | `0.0.17` |
 | FLA NPU | [`26.11.0.dev20261207+db3d36b`](https://github.com/flashserve/flash-linear-attention-npu/commit/db3d36b36560687f1c119fa155fa6694ab9a4df6) |
 | HyperParallel（可选） | `ec4a291d` |
-| FSDPTurbo（可选） | `c483b053` |
+| FSDPTurbo（可选） | `55dfe8e8` |
 
 ## 可选依赖
 
