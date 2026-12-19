@@ -18,7 +18,7 @@ tilekernels = [
 ]
 quant = [
     "torchao==0.18.0",
-    "torchao-ascend @ git+https://gitcode.com/Ascend/torchao-ascend.git@torchao-ascend-1201",
+    "torchao-ascend @ git+https://gitcode.com/Ascend/torchao-ascend.git@62203c612518e3a4074fcea2a67620dbe092724b",
 ]
 mxfp8 = ["torchtitan-ascend[quant]"]
 hif8 = ["torchtitan-ascend[quant]"]
