@@ -8,19 +8,17 @@ build_dir=$(mktemp -d)
 trap 'rm -rf "$build_dir"' EXIT
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0 MAX_JOBS="${MAX_JOBS:-16}"
 
+# GitCode rejects uv's HEAD request, so download the pinned wheel with GET.
+pin=$(sed -n 's/^torch-npu @ //p' "$repo/constraints.txt")
+url=${pin%#sha256=*}
+wheel="$build_dir/${url##*/}"
+curl -fsSL --proto '=https' --retry 3 -o "$wheel" "$url"
+echo "${pin##*#sha256=}  $wheel" | sha256sum --check -
+UV_CONSTRAINT= uv pip install --python "$(command -v python)" --no-deps --force-reinstall "$wheel"
+if [[ "${1:-}" == --ensure-torch-npu ]]; then exit 0; fi
+
 "${install[@]}" pyyaml typing-extensions 'setuptools>=81' wheel 'cmake>=3.20,<4' \
     numpy 'ninja>=1.11.1' nanobind auditwheel 'pybind11==3.1.0'
-
-git init -q "$build_dir/torch_npu"
-cd "$build_dir/torch_npu"
-git remote add origin https://gitcode.com/Ascend/pytorch.git
-git fetch --depth=1 origin 1a25e6bedae48ed57ad2e5c2486d7242d2cea305
-git checkout -q --detach FETCH_HEAD
-git submodule update --init --recursive --depth=1
-git apply "$repo/fixes/torch_npu/storage.patch"
-mkdir -p build/packages
-DISABLE_INSTALL_FXRT=TRUE DISABLE_RPC_FRAMEWORK=TRUE python setup.py build bdist_wheel
-"${install[@]}" --no-deps dist/torch_npu-*.whl
 
 # The source build uses BishengIR from the matching release wheel.
 cd "$build_dir"

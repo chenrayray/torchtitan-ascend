@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # SPDX-License-Identifier: BSD-3-Clause
 ARG PYTHON_VERSION=3.12
-ARG CANN_VERSION=9.2.0
+ARG CANN_VERSION=9.3.0-beta.2
 ARG DEVICE=a2
 
 FROM ascendai/cann:${CANN_VERSION}-910b-ubuntu22.04-py${PYTHON_VERSION} AS a2-base
@@ -25,10 +25,9 @@ RUN --mount=type=cache,target=/root/.cache bash ci/install-common.sh \
 ARG MAX_JOBS=32
 COPY scripts/build-npu-wheels.sh scripts/
 COPY fixes/ fixes/
-# Link the backends against CANN stubs during a build without a mounted driver.
+# CANN setup places runtime libraries before the driver stubs.
 RUN --mount=type=cache,target=/root/.cache source /usr/local/Ascend/ascend-toolkit/set_env.sh \
-    && devlib=$(find "$ASCEND_HOME_PATH" -type d -path '*/devlib/linux/aarch64' -print -quit) \
-    && LD_LIBRARY_PATH="$devlib:${LD_LIBRARY_PATH:-}" bash scripts/build-npu-wheels.sh \
+    && bash scripts/build-npu-wheels.sh \
     && uv pip install -c constraints.txt --override overrides.txt \
         --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/ "flash-linear-attention-npu-$CI_DEVICE"
 

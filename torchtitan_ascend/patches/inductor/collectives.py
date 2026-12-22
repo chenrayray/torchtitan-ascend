@@ -34,22 +34,25 @@ def collective_lowerings(original):
 
     @wraps(original)
     def register(*args, **kwargs):
-        # Collective/wait IR records mutation and volatile reads that generic
-        # operator schemas cannot express. Keep both ends of that lifetime.
-        keep = npu_lowering.KEEP_UPSTREAM_LOWERING
-        for op in lowering.lowerings:
-            if lowering.in_namespace(op, "_c10d_functional") and op not in keep:
-                keep.append(op)
-        result = original(*args, **kwargs)
-        lowering.add_layout_constraint(
-            torch.ops._c10d_functional.broadcast, broadcast_layout
-        )
-        wait_ops = [torch.ops._c10d_functional.wait_tensor]
-        wait_tensors = getattr(torch.ops._c10d_functional, "wait_tensors", None)
-        if wait_tensors is not None:
-            wait_ops.append(wait_tensors)
-        for wait in wait_ops:
-            lowering.add_layout_constraint(wait, wait_layout)
+        # The fallback blacklist includes collectives. Exempt them during
+        # registration so upstream IR retains mutation and volatile reads.
+        is_lowering_fallback = npu_lowering.is_lowering_fallback
+
+        def preserve_collectives(op):
+            if lowering.in_namespace(op, "_c10d_functional"):
+                return False
+            return is_lowering_fallback(op)
+
+        npu_lowering.is_lowering_fallback = preserve_collectives
+        try:
+            result = original(*args, **kwargs)
+        finally:
+            npu_lowering.is_lowering_fallback = is_lowering_fallback
+        ops = torch.ops._c10d_functional
+        lowering.add_layout_constraint(ops.broadcast, broadcast_layout)
+        lowering.add_layout_constraint(ops.wait_tensor, wait_layout)
+        if hasattr(ops, "wait_tensors"):
+            lowering.add_layout_constraint(ops.wait_tensors, wait_layout)
         return result
 
     return register

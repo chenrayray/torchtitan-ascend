@@ -3,14 +3,14 @@
 ## Environment Requirements
 
 - Hardware and OS: Ascend 950PR&DT series products and Linux aarch64.
-- Software: Python 3.12, CANN 9.2.0, and the matching driver and firmware.
-- Build tools: Git, a compiler that supports C++20, Clang/LLD, and the zlib development library.
+- Software: Python 3.12, CANN 9.3.0-beta.2, and the matching driver and firmware.
+- Build tools: Git, curl, a compiler that supports C++20, Clang/LLD, and the zlib development library.
 
 | Component | Version |
 |---|---|
 | PyTorch | `2.15.0+cpu` |
 | Torchvision | `0.29.2+cpu` |
-| torch_npu | `1a25e6bedae48ed57ad2e5c2486d7242d2cea305` |
+| torch_npu | [2.15.0 (v26.3.0-pytorch2.15.0)](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0) |
 | Triton-Ascend | `3.6.0` |
 | TorchTitan | `0.4.0`, commit `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
 | FLA NPU | `26.11.0.dev20261207+db3d36b` |
@@ -19,7 +19,7 @@ For the supported scope of each model, see [Models and Recipes](README.en.md#mod
 
 ## Prepare the Environment
 
-Run the following commands in sequence in the same working directory. The source code is stored in `torchtitan-ascend/`, `torch_npu/`, and `torchtitan/`, respectively:
+Run the following commands in sequence in the same working directory. The source code is stored in `torchtitan-ascend/` and `torchtitan/`.
 
 ```bash
 git clone --branch main https://gitcode.com/Ascend/torchtitan-ascend.git
@@ -44,19 +44,13 @@ uv pip install --index-url https://download.pytorch.org/whl/cpu \
 
 ### torch_npu
 
-```bash
-git clone https://gitcode.com/Ascend/pytorch.git torch_npu
-git -C torch_npu checkout 1a25e6bedae48ed57ad2e5c2486d7242d2cea305
-git -C torch_npu submodule update --init --recursive
-git -C torch_npu apply ../torchtitan-ascend/fixes/torch_npu/storage.patch
+The project targets CANN 9.3.0-beta.2. The upstream release lists CANN 9.3.0.
+The installer downloads the official CPython 3.12 Linux aarch64 wheel pinned in
+[constraints.txt](constraints.txt) and checks
+its SHA-256 before installation.
 
-cd torch_npu
-uv pip install pyyaml typing-extensions 'setuptools>=81.0.0' wheel cmake numpy ninja nanobind auditwheel
-mkdir -p build/packages
-TORCH_VERSION=2.15.0 MAX_JOBS=16 DISABLE_INSTALL_FXRT=TRUE DISABLE_RPC_FRAMEWORK=TRUE \
-    python setup.py build bdist_wheel
-uv pip install --no-deps dist/torch_npu-*.whl
-cd ..
+```bash
+bash torchtitan-ascend/scripts/build-npu-wheels.sh --ensure-torch-npu
 ```
 
 ### Triton-Ascend

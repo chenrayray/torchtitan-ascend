@@ -7,23 +7,25 @@ git clone https://gitcode.com/Ascend/torchtitan-ascend.git
 cd torchtitan-ascend
 ```
 
+本仓使用 CANN 9.3.0-beta.2。[torch_npu 2.15.0 官方发行说明](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0)列出的配套版本为 CANN 9.3.0。[constraints.txt](constraints.txt) 固定使用 CPython 3.12、Linux aarch64 的 WHL，下载后校验 SHA-256。
+
 ## 构建 Docker 镜像
 
 安装 Docker 和 Buildx 后，按芯片执行其中一条命令，依次指定 Python 和 CANN 版本。
 
 ```bash
-bash ci/build.sh a2 3.12 9.2.0  # Ascend 910B
+bash ci/build.sh a2 3.12 9.3.0-beta.2  # Ascend 910B
 ```
 
 ```bash
-bash ci/build.sh a5 3.12 9.2.0  # Ascend 950
+bash ci/build.sh a5 3.12 9.3.0-beta.2  # Ascend 950
 ```
 
-[NPU 镜像](ci/Dockerfile.npu) 基于[官方 CANN 镜像](https://www.hiascend.com/developer/ascendhub/detail/17da20d1c2b6493cb38765adeba85884)，包含本项目、带补丁的 torch_npu 和 Triton-Ascend、对应的 FLA 以及 CI 依赖。工作目录为 `/opt/torchtitan-ascend`。构建脚本根据项目版本、芯片以及传入的 Python 和 CANN 版本生成[镜像标签](ci/OVERVIEW.zh.md#镜像信息)。
+[NPU 镜像](ci/Dockerfile.npu) 基于[官方 CANN 镜像](https://www.hiascend.com/developer/ascendhub/detail/17da20d1c2b6493cb38765adeba85884)，包含本项目、torch_npu 和带补丁的 Triton-Ascend、对应的 FLA 以及 CI 依赖。工作目录为 `/opt/torchtitan-ascend`。构建脚本根据项目版本、芯片以及传入的 Python 和 CANN 版本生成[镜像标签](ci/OVERVIEW.zh.md#镜像信息)。
 
 ## 在已有 CANN 环境中安装
 
-在 Ubuntu 22.04 aarch64 上，按芯片安装[驱动和固件](https://www.hiascend.com/hardware/firmware-drivers/community)、[CANN 9.2.0 Toolkit 和对应的 ops 包](https://www.hiascend.com/developer/download/community/result?module=cann)。安装构建工具需要 root 权限。
+在 Ubuntu 22.04 aarch64 上，按芯片安装[驱动和固件](https://www.hiascend.com/hardware/firmware-drivers/community)、[CANN 9.3.0-beta.2 Toolkit 和对应的 ops 包](https://www.hiascend.com/developer/download/community/result?module=cann)。安装构建工具需要 root 权限。
 
 ```bash
 apt-get update
@@ -31,7 +33,7 @@ apt-get install -y git build-essential gawk clang-15 lld-15 zlib1g-dev libzstd-d
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
 ```
 
-[安装 uv](https://docs.astral.sh/uv/getting-started/installation/) 后，在仓库根目录创建 Python 3.12 环境，已有独立环境时可直接激活。安装 CPU 版 PyTorch，再编译带补丁的 torch_npu 和 Triton-Ascend。
+[安装 uv](https://docs.astral.sh/uv/getting-started/installation/) 后，在仓库根目录创建 Python 3.12 环境，已有独立环境时可直接激活。安装 CPU 版 PyTorch，再安装 torch_npu 官方 WHL 并编译带补丁的 Triton-Ascend。
 
 ```bash
 uv venv --python 3.12 .venv
@@ -85,6 +87,7 @@ source .venv/bin/activate
 | --- | --- |
 | torchtitan | `0.4.0` |
 | torch | `2.15.0+cpu` |
+| torch_npu | [2.15.0 (v26.3.0-pytorch2.15.0)](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0) |
 | attn-gym | `0.0.17` |
 | FLA NPU | [`26.11.0.dev20261207+db3d36b`](https://github.com/flashserve/flash-linear-attention-npu/commit/db3d36b36560687f1c119fa155fa6694ab9a4df6) |
 | HyperParallel（可选） | `ec4a291d` |

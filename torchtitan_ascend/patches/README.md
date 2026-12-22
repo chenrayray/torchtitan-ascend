@@ -46,15 +46,13 @@
 | `common/` | [varlen_attention](common/varlen_attention/__init__.py) | 将公共 varlen API 连接到 NPU 前后向，按 Q/K 配对过滤空文档槽，保留文档边界及参数校验。 |
 | `common/` | [fused_swiglu.py](common/fused_swiglu.py) | 为上游 SwiGLU 前后向算子补充 PrivateUse1 派发。 |
 | `inductor/` | [collectives.py](inductor/collectives.py) | 复用 PyTorch 原生 collective/wait lowering，保留异步通信缓冲区的读写依赖。 |
-| `inductor/` | [flex_attention.py](inductor/flex_attention.py) | 对反向 compact-mask 的 captured tensor 读取限制有效索引；原生有效位置和最终 mask 保持不变。 |
+| `inductor/` | [flex_attention.py](inductor/flex_attention.py) | 在默认和 triton_experimental 后端构造模板时，对反向 compact-mask 的 captured tensor 读取限制有效索引；原生有效位置和最终 mask 保持不变。 |
 | `inductor/` | [inductor_selection.py](inductor/inductor_selection.py) | 恢复 NPU 严格确定性下的原生候选策略，并复用 compile-only 校验选择可编译 tile。 |
-| `inductor/` | [inductor.py](inductor/inductor.py) | 复用 NPU scheduler 构造，限制 sub-parent epilogue，并适配 reduction 接口。 |
-| `inductor/` | [inductor_determinism.py](inductor/inductor_determinism.py) | 对确定性归约筛选配置并禁用计时选优缓存。 |
 | `inductor/` | [inductor_static_launch.py](inductor/inductor_static_launch.py) | AutoBlockify NPU 内核使用 Triton 标准启动器，保留编译及确定性配置，避免静态启动器直接发射逻辑网格。 |
 | `inductor/` | [sort_layout.py](inductor/sort_layout.py) | 为当前固定的 torch_npu 版本约束稳定排序 fallback 的输入布局，避免错误读取 BlockMask 反向索引。 |
 | `inductor/` | [split_with_sizes_copy.py](inductor/split_with_sizes_copy.py) | 在 GraphTrainer 终端 Inductor 编译（`regional`/`full`）期间移出 `aten.split_with_sizes_copy.{out,default}` 分解并通过 aten PrivateUse1 实现复用原生 out/SplitV，使用作用域缓存版本标记隔离旧产物，退出时恢复全部相关状态。普通 setup() 不安装该修改。后续移入 `torch_npu`。 |
 | `inductor/` | [flex_attention_determinism.py](inductor/flex_attention_determinism.py) | 启用严格确定性时，Flex 从首次调用尝试动态形状编译，并使用固定的缓存版本标记隔离修复前的图。 |
-| 根目录 | [storage.py](storage.py) | 使用 NPUStorageImpl 构造外部 storage，包括 remat 的空数据占位对象；依赖安装阶段的 storage 补丁。 |
+| 根目录 | [storage.py](storage.py) | 使用 NPUStorageImpl 构造外部 storage。 |
 | 根目录 | [muse_grid_sample.py](muse_grid_sample.py) | NPU `F.grid_sample` 前向正确，活图反向会把位置表梯度放大至约 512 致非有限。补丁 wrap `_get_pos_emb`，前向仍走 aclnn，反向改为四邻格 `scatter_add`（NPU 基础算子）；对 grid 梯度置 0。非 bilinear 保留原实现。 |
 | `distributed/` | [dist_muon_scratch.py](distributed/dist_muon_scratch.py) | TorchTitan v0.4.0 的 DistMuon 在 Newton–Schulz 迭代中及时释放中间张量，在 `step()` 成功后释放设备端暂存，保留 CPU 缓冲区。依赖基线包含 [TorchTitan #5677](https://github.com/pytorch/torchtitan/pull/5677) 后移除。 |
 | `distributed/` | [fsdp_unit_gradient_sum.py](distributed/fsdp_unit_gradient_sum.py) | `torch==2.15.0+cpu` 基线随 `setup()` 加载。FSDP2 显式单位梯度除数的 FP32/BF16 路径直接选择 SUM，其他路径沿用上游。临时绕过 HCCL 在 `PREMUL_SUM(1)` 下对输入执行的乘一操作。HCCL 修复进入依赖基线并通过回归后移除。 |

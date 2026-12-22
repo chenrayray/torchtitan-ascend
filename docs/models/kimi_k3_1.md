@@ -39,7 +39,7 @@ Kimi K3.1 使用 Kimi Delta Attention（KDA）和 DeepSeek Sparse Attention（DS
 构建 Sparse Flash Attention Grad（SFAG）和 SparseLightningIndexerGradKLLoss 融合算子，支持 Kimi K3.1 所需的尺寸配置。
 
 ```bash
-git clone --branch v9.2.0 https://gitcode.com/cann/ops-transformer.git ../ops-transformer
+git clone --branch v9.3.0-beta2 https://gitcode.com/cann/ops-transformer.git ../ops-transformer
 git -C ../ops-transformer apply < fixes/ops-transformer/sfag-query-heads.patch
 git -C ../ops-transformer fetch --depth=1 origin 3394700121e069f9974d82a0f9285507c3076770
 git -C ../ops-transformer restore --source=FETCH_HEAD --worktree -- attention/sparse_lightning_indexer_grad_kl_loss/op_kernel/arch35

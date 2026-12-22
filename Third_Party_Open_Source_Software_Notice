@@ -35,9 +35,7 @@ TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause�
 
 ## torch_npu
 
-本仓在运行时调用 torch_npu 接口。安装基线 [Ascend/pytorch 1a25e6be](https://gitcode.com/Ascend/pytorch/blob/1a25e6bedae48ed57ad2e5c2486d7242d2cea305/LICENSE) 使用 BSD-3-Clause，具体版权声明和条款见该版本的 LICENSE。torch_npu 由用户单独安装。
-
-`torchtitan_ascend/patches/inductor/inductor_determinism.py` 是为旧版后端保留的确定性归约兼容实现。对应的原生修复见 [Ascend/pytorch !48601](https://gitcode.com/Ascend/pytorch/merge_requests/48601)，本仓实现见 [TorchTitan-Ascend !38](https://gitcode.com/Ascend/torchtitan-ascend/merge_requests/38)。
+本仓在运行时调用 torch_npu 接口。安装基线 [torch_npu 2.15.0](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0) 对应的 [Ascend/pytorch e6eeca6e](https://gitcode.com/Ascend/pytorch/blob/e6eeca6efa4f61666d245c35af23102893a0bb45/LICENSE) 使用 BSD-3-Clause，具体版权声明和条款见该版本的 LICENSE。torch_npu 由用户单独安装。
 
 ## 源码仓库中的安装补丁
 

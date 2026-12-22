@@ -7,8 +7,8 @@
 | 目标 | 镜像名称 | 基础镜像 |
 | ------ | ------ | ------ |
 | CPU | `torchtitan-ascend:0.4.0-cpu-bookworm-py3.12` | `python:3.12-slim-bookworm` |
-| Ascend 910B（`a2`） | `torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
-| Ascend 950（`a5`） | `torchtitan-ascend:0.4.0-cann9.2.0-950-ubuntu22.04-py3.12` | `ascendai/cann:9.2.0-950-ubuntu22.04-py3.12` |
+| Ascend 910B（`a2`） | `torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-910b-ubuntu22.04-py3.12` |
+| Ascend 950（`a5`） | `torchtitan-ascend:0.4.0-cann9.3.0-beta.2-950-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-950-ubuntu22.04-py3.12` |
 
 [CPU 镜像](Dockerfile.cpu) 和 [NPU 镜像](Dockerfile.npu) 共用[基础依赖安装步骤](install-common.sh)。A2 和 A5 分别使用对应的 CANN 基础镜像和 FLA 包。修改项目代码时，Docker 可复用已安装的依赖和编译好的后端。
 
@@ -31,10 +31,10 @@
 bash ci/build.sh cpu 3.12
 
 # Ascend 910B
-bash ci/build.sh a2 3.12 9.2.0
+bash ci/build.sh a2 3.12 9.3.0-beta.2
 
 # Ascend 950
-bash ci/build.sh a5 3.12 9.2.0
+bash ci/build.sh a5 3.12 9.3.0-beta.2
 ```
 
 依次传入目标、Python 版本和 CANN 版本；CPU 构建无需指定 CANN 版本。脚本用这些参数选择基础镜像，并结合[项目版本](../assets/version.txt)生成上表中的标签。
@@ -74,6 +74,8 @@ CPU 和 NPU 镜像均安装 `ci` 依赖组中的 TorchAO。CPU 镜像还安装 `
 
 在 GitCode 的 CPU 和 A2 双卡任务中，当 PR 修改了依赖声明或镜像尚未预装对应包时，[`ci/run-testlist.sh`](run-testlist.sh) 按 PR 声明的版本刷新测试依赖；版本未变化且包已就绪时直接复用镜像内环境。本地运行清单直接使用镜像中的依赖。
 
+GitCode 的 A2 任务调用[安装脚本](../scripts/build-npu-wheels.sh) 的 `--ensure-torch-npu` 模式。校验官方 WHL 的 SHA-256 后安装。此步骤保留镜像中的 Triton。
+
 ### 本地验证 CPU
 
 在宿主机执行，使用镜像内 `/opt/torchtitan-ascend` 的代码：
@@ -93,7 +95,7 @@ docker run --rm --network host --ipc host \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
-    torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12 \
+    torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
@@ -173,7 +175,7 @@ docker run --rm -it --network host --ipc host \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
     -v "$PWD":/workspace/torchtitan-ascend \
-    torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12 bash
+    torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12 bash
 ```
 
 ### 4. 收集并核对新增用例

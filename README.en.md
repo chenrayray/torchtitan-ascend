@@ -24,7 +24,7 @@ About the Ascend NPU: the Ascend NPU (Neural Processing Unit) is a series of AI 
 
 ### 1. Prepare the Environment
 
-Follow the [installation guide](INSTALL.en.md) to install the dependencies. Then [load the training environment](INSTALL.en.md#run-verification). The current installation baseline is Ascend 950PR&DT series products, Linux aarch64, Python 3.12, CANN 9.2.0, and TorchTitan 0.4.0. See the installation guide for the complete list of versions and compatibility information.
+Follow the [installation guide](INSTALL.en.md) to install the dependencies. Then [load the training environment](INSTALL.en.md#run-verification). The current installation baseline is Ascend 950PR&DT series products, Linux aarch64, Python 3.12, CANN 9.3.0-beta.2, and TorchTitan 0.4.0. See the installation guide for the complete list of versions and compatibility information.
 
 ### 2. Run the Single-Device Sample
 

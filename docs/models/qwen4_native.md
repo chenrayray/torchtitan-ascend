@@ -58,9 +58,7 @@ uv pip install -c constraints.txt --override overrides.txt -e '.[fsdpturbo]'
 
 默认的 `qhc="ascendc"` 需要 [ops-transformer 的自定义 wheel](https://gitcode.com/cann/ops-transformer/blob/v9.3.0-beta2/torch_extension/README.md) 和配套的算子包（OPP）。`cann_ops_transformer_custom` 须包含 `text_gated_residual` 接口，OPP 须包含 `TextGatedResidual` 和 `TextGatedResidualGrad`。使用 `qhc="triton"` 时可跳过本小节。
 
-本仓安装指南使用 **CANN 9.2.0**。`ops-transformer` 的 `v9.2.0` 标签未提供该 Python 接口。使用此环境时，请向算子包提供方获取适配 CANN 9.2.0 和 Ascend 950 的 wheel 和 `.run` 文件，跳过构建步骤。
-
-以下**源码构建示例**使用 [ops-transformer v9.3.0-beta2](https://gitcode.com/cann/ops-transformer/tree/v9.3.0-beta2/mhc/text_gated_residual)（`a739e89c`），尚未在 CANN 9.2.0 上验证。按[上游环境说明](https://gitcode.com/cann/ops-transformer/blob/v9.3.0-beta2/docs/zh/install/quick_install.md)准备与该标签配套的 CANN 和系统依赖，在本仓根目录执行。
+以下**源码构建示例**使用 [ops-transformer v9.3.0-beta2](https://gitcode.com/cann/ops-transformer/tree/v9.3.0-beta2/mhc/text_gated_residual)（`a739e89c`）。按[上游环境说明](https://gitcode.com/cann/ops-transformer/blob/v9.3.0-beta2/docs/zh/install/quick_install.md)准备 CANN 9.3.0-beta.2 和系统依赖，在本仓根目录执行。
 
 ```bash
 git clone --depth 1 --branch v9.3.0-beta2 https://gitcode.com/cann/ops-transformer.git ../ops-transformer-qhc

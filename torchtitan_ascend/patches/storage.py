@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Use NPUStorageImpl for external storage, including remat placeholders.
+"""Use NPUStorageImpl for external storage.
 
-Requires torch_npu placeholder storage support (Ascend/pytorch !47944).
 Remove when the supported PyTorch version includes factory dispatch from
 https://github.com/pytorch/pytorch/pull/194598.
 """

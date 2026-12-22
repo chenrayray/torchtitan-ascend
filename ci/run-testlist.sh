@@ -51,6 +51,9 @@ runner=( "$HERE/run_testlist.py" --target "$TARGET" --source-dir "$source_dir"
 TORCH_DEVICE_BACKEND_AUTOLOAD=0 python "${runner[@]}" --validate-only -- "$@"
 
 echo "[run-testlist] preparing environment for target=$TARGET (workdir=$WORKDIR) ..."
+if [[ -n "${ATOMGIT_WORKSPACE:-}" && "$TARGET" == a2* ]]; then
+    bash "$source_dir/scripts/build-npu-wheels.sh" --ensure-torch-npu
+fi
 image_repo=/opt/torchtitan-ascend
 deps_ready() {
     [[ -d "$image_repo" ]] || return 1

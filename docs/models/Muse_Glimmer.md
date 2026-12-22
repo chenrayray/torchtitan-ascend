@@ -28,7 +28,7 @@ Muse Glimmer 是一款参数量约 296 亿的稠密型多模态因果大语言�
 
 ## 2. 环境安装
 
-完成[基础安装](../../INSTALL.md)后，在 `torchtitan-ascend/` 根目录执行后续命令。PP 配置启用激活重计算依赖 `torch_npu` 的空指针占位 storage 支持，由基础安装中的 `storage.patch` 提供。
+完成[基础安装](../../INSTALL.md)后，在 `torchtitan-ascend/` 根目录执行后续命令。
 
 多模态配置（`debugmodel_mm` / `30B_mm`）使用基础环境中的 `torchvision`。
 

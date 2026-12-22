@@ -27,7 +27,7 @@ debugmodel 为验收用迷你模型，具体参数见 [CONFIG 设置](../../torc
 
 ## 2. 环境安装
 
-完成[基础安装](../../INSTALL.md)后，在 `torchtitan-ascend/` 根目录执行后续命令。启用激活重计算（如 PP 配置）依赖 `torch_npu` 的空指针占位 storage 支持，由基础安装中的 `storage.patch` 提供。
+完成[基础安装](../../INSTALL.md)后，在 `torchtitan-ascend/` 根目录执行后续命令。
 
 ## 3. 数据集准备
 

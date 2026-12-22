@@ -7,8 +7,8 @@
 | Target | Image Name | Base Image |
 | ------ | ------ | ------ |
 | CPU | `torchtitan-ascend:0.4.0-cpu-bookworm-py3.12` | `python:3.12-slim-bookworm` |
-| Ascend 910B (`a2`) | `torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.2.0-910b-ubuntu22.04-py3.12` |
-| Ascend 950 (`a5`) | `torchtitan-ascend:0.4.0-cann9.2.0-950-ubuntu22.04-py3.12` | `ascendai/cann:9.2.0-950-ubuntu22.04-py3.12` |
+| Ascend 910B (`a2`) | `torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-910b-ubuntu22.04-py3.12` |
+| Ascend 950 (`a5`) | `torchtitan-ascend:0.4.0-cann9.3.0-beta.2-950-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-950-ubuntu22.04-py3.12` |
 
 The [CPU](Dockerfile.cpu) and [NPU](Dockerfile.npu) builds share the [base dependency installation](install-common.sh). A2 and A5 use different CANN base images and FLA packages. Docker reuses cached dependencies and compiled backends across source edits.
 
@@ -31,10 +31,10 @@ Run from the repository root on an aarch64 build machine with Docker installed a
 bash ci/build.sh cpu 3.12
 
 # Ascend 910B
-bash ci/build.sh a2 3.12 9.2.0
+bash ci/build.sh a2 3.12 9.3.0-beta.2
 
 # Ascend 950
-bash ci/build.sh a5 3.12 9.2.0
+bash ci/build.sh a5 3.12 9.3.0-beta.2
 ```
 
 Pass the target, Python version, and CANN version in that order. Omit the CANN version for CPU builds. The script selects the base image from these arguments and combines them with the [project version](../assets/version.txt) to generate the tags shown above.
@@ -68,6 +68,8 @@ bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 
 The script installs code from its repository, copies adapted tests, and delegates execution of the corresponding list and repository-specific cases under `tests/torchtitan-ascend/` to [`ci/run_testlist.py`](run_testlist.py). The A2 test runner loads CANN and the other runtime environments automatically, including when invoked through `docker exec`; no manual entrypoint invocation is required.
 
+GitCode A2 jobs run [the installer](../scripts/build-npu-wheels.sh) with `--ensure-torch-npu`. It verifies the official wheel’s SHA-256 and installs it. Triton stays unchanged.
+
 ### Test-Specific Dependencies
 
 CPU and NPU images both install TorchAO from the `ci` dependency group. CPU images also install Triton and Dist-MoE from `ci-cpu` and HyperParallel from the project extra. The pins are in [pyproject.toml](../pyproject.toml). CI installs these packages with `--no-deps` to avoid pulling in accelerator runtimes.
@@ -93,7 +95,7 @@ docker run --rm --network host --ipc host \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
-    torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12 \
+    torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
@@ -173,7 +175,7 @@ docker run --rm -it --network host --ipc host \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
     -v "$PWD":/workspace/torchtitan-ascend \
-    torchtitan-ascend:0.4.0-cann9.2.0-910b-ubuntu22.04-py3.12 bash
+    torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12 bash
 ```
 
 ### 4. Collect and Check New Tests
