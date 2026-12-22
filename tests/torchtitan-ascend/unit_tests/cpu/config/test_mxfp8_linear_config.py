@@ -10,7 +10,7 @@ from torchtitan.models.common.linear import (
     RowParallelLinear,
 )
 
-from torchtitan_ascend.overrides.quantization import mxfp8_linear
+from torchtitan_ascend.overrides.quantization.mxfp8 import linear as mxfp8_linear
 
 
 @pytest.mark.parametrize(

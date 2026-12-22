@@ -9,21 +9,16 @@ from typing import cast
 import spmd_types as spmd
 import torch
 from torchtitan.config import derive
-from torchtitan.models.common.linear import (
-    ColumnParallelLinear,
-    Linear,
-    RowParallelLinear,
-)
+from torchtitan.models.common.linear import Linear
 from torchtitan.models.common.linear.inplace_wgrad_accum import (
     reject_inplace_wgrad_accum,
 )
 from torchtitan.quantization.utils import get_quantized_linear
 
 from torchtitan_ascend.device import require_device
-from torchtitan_ascend.overrides.quantization.mxfp8 import (
-    MXFP8_BLOCK_SIZE,
-    MXFP8_FORMAT,
-)
+
+from ..projections import stock_linear_owner
+from .config import MXFP8_BLOCK_SIZE, MXFP8_FORMAT
 
 
 @cache
@@ -104,8 +99,5 @@ class AscendMXFP8Linear(Linear):
 
 def mxfp8_linear_config(config: Linear.Config) -> AscendMXFP8Linear.Config:
     """Replace local compute while preserving any native TP forward."""
-    owner = config._owner
-    if owner not in (Linear, ColumnParallelLinear, RowParallelLinear):
-        raise ValueError(f"MXFP8 cannot convert {type(config).__qualname__}")
-    quantized = get_quantized_linear(AscendMXFP8Linear, owner)
+    quantized = get_quantized_linear(AscendMXFP8Linear, stock_linear_owner(config))
     return derive(config, quantized.Config, inplace_wgrad_accum=False)

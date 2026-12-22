@@ -226,14 +226,14 @@ def test_fused_experts_reject_both_transform_orders(backend, mc2_experts):
         derive(converted, special.Config)
 
 
-def test_shared_projection_selection_is_rejected():
+def test_shared_expert_parent_is_rejected():
     @dataclass(kw_only=True, slots=True)
     class SharedConfig(Module.Config):
         experts: list[RoutedExperts.Config]
 
     shared = experts_config()
     root = SharedConfig(experts=[shared, shared])
-    with pytest.raises(ValueError, match="shared"):
+    with pytest.raises(ValueError, match="unshared parent config"):
         w4a8.W4A8QATTransform(include=["experts.0.w13"]).transform(root)
     assert type(shared.w13) is GroupedLinear.Config
 

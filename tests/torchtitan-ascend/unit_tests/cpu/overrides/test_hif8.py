@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 import torch.nn.functional as F
+from torchtitan.config.transform import LoRATransform, transform_model_config_
+from torchtitan.models.common.feed_forward import DenseFeedForward
 from torchtitan.models.common.linear import (
     ColumnParallelLinear,
     GroupedLinear,
@@ -161,6 +163,15 @@ def test_policy_rejects_invalid_ranges(field, value):
         hif8.HIF8Config(**{field: value})
 
 
+@pytest.mark.parametrize(
+    "transform", [hif8.HIF8LinearTransform, hif8.HIF8GroupedLinearTransform]
+)
+@pytest.mark.parametrize("quantization", ["mxfp8", None])
+def test_transform_rejects_invalid_policy(transform, quantization):
+    with pytest.raises(ValueError, match="quantization must be an HIF8Config"):
+        transform(fqns=["w2"], quantization=quantization)
+
+
 def test_linear_rejects_inplace_weight_gradient_accumulation():
     with pytest.raises(ValueError, match="inplace_wgrad_accum"):
         hif8.AscendHIF8Linear.Config(
@@ -177,9 +188,30 @@ def test_transform_rejects_wrong_kind_without_partial_mutation():
         token_dispatcher=LocalTokenDispatcher.Config(num_experts=2, top_k=1),
     )
     original_w13 = model.w13
-    with pytest.raises(ValueError, match="w2"):
-        hif8.HIF8Transform(
-            grouped=frozenset({"w13"}), dense=frozenset({"w2"})
+    with pytest.raises(ValueError, match="token_dispatcher"):
+        hif8.HIF8GroupedLinearTransform(
+            fqns=frozenset({"w13", "token_dispatcher"})
         ).transform(model)
     assert model.w13 is original_w13
     assert type(model.w13) is GroupedLinear.Config
+
+
+def test_lora_trains_only_adapters_on_quantized_projections(backend_calls):
+    config = DenseFeedForward.Config(
+        w13=Linear.Config(in_features=8, out_features=4, num_linears=2),
+        w2=Linear.Config(in_features=4, out_features=8),
+    )
+    converted = transform_model_config_(
+        config,
+        [
+            LoRATransform(target_modules=["w13"]),
+            hif8.HIF8LinearTransform(fqns=frozenset({"w13", "w2"})),
+        ],
+    )
+    module = converted.build()
+    assert isinstance(module.w13, hif8.AscendHIF8Linear)
+    assert isinstance(module.w2, hif8.AscendHIF8Linear)
+    assert {name for name, p in module.named_parameters() if p.requires_grad} == {
+        "w13.lora_a.weight",
+        "w13.lora_b.weight",
+    }

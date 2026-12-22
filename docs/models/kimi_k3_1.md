@@ -32,7 +32,7 @@ Kimi K3.1 使用 Kimi Delta Attention（KDA）和 DeepSeek Sparse Attention（DS
 
 ## 2. 环境安装
 
-按[基础安装](../../INSTALL.md)准备 Ascend 950 环境，在 `torchtitan-ascend/` 根目录执行后续命令。
+按[基础安装](../../INSTALL.md)准备 Atlas 950 SuperPoD 环境，在 `torchtitan-ascend/` 根目录执行后续命令。
 
 ### 安装 DSA 训练算子
 
@@ -144,11 +144,11 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 | 支持特性 | 启用方式 | 备注 |
 |---|---|---|
 | Context Parallel（CP） | 在配方中调用 `apply_cp_transform` | 要求连续序列分片，关闭 CP 负载均衡；KDA 的 Ulysses 实现要求注意力头数能被 TP × CP 整除 |
-| NPU 融合算子 | 构建新配方以调用 `apply_npu_fusion` | 需要 Ascend 950，RMSNorm 和视觉 RoPE 依赖 TileKernels，SiTU-GLU 依赖 `cann_ops_nn` |
-| 融合 MoE 算子 | 在 Python 配方中向 `config.override.imports` 追加所选后端 | 要求 Ascend 950 且 EP 并行数 > 1 |
+| NPU 融合算子 | 构建新配方以调用 `apply_npu_fusion` | 需要 Atlas 950 SuperPoD，RMSNorm 和视觉 RoPE 依赖 TileKernels，SiTU-GLU 依赖 `cann_ops_nn` |
+| 融合 MoE 算子 | 在 Python 配方中向 `config.override.imports` 追加所选后端 | 要求 Atlas 950 SuperPoD 且 EP 并行数 > 1 |
 | MC2 激活保存 | 选择 MC2 后调用 `apply_mc2_save_activations` | 通过保存部分区域的计算激活值以获取更优性能 |
-| W4A8 QAT | 使用 `kimi_k3_1_23B_w4a8_npu` | 要求 Ascend 950，默认 EP1 |
-| MXFP8 | 选择第 1.1 节中的 Dense、MoE 或组合配方 | 要求 Ascend 950，默认 FSDP8 + EP8 |
+| W4A8 QAT | 使用 `kimi_k3_1_23B_w4a8_npu` | 要求 Atlas 950 SuperPoD，默认 EP1 |
+| MXFP8 | 选择第 1.1 节中的 Dense、MoE 或组合配方 | 要求 Atlas 950 SuperPoD，默认 FSDP8 + EP8 |
 | HyperParallel 优化器 Swap | 在配方中调用 `apply_hyper_parallel_optimizers` | 默认关闭；启用后使用 HyperParallel 优化器并换出优化器状态 |
 
 #### 5.3.1 上下文并行（Context Parallel）
@@ -209,9 +209,9 @@ def k31_23b_ep8():
 
 需要在上述示例代码中 `MoE 后端代码` 区域通过 override 机制选择不同的 MoE 后端实现。MC2、All-to-all dispatcher、DeepEP-Ascend 和 MegaMoE 的设置见 [Kimi K3 §5.3.4 融合 MoE 算子](kimi_k3.md#534-融合-moe-算子)。
 
-#### 5.3.4 W4A8 量化训练
+#### 5.3.4 W4A8 量化感知训练
 
-`kimi_k3_1_23B_w4a8_npu` 在 23B 模型的七个 MoE 层上量化路由专家的 `w13/w2` 投影。依赖版本及安装步骤见 [Kimi K3 §5.3.5 W4A8 量化训练](kimi_k3.md#535-w4a8-量化训练)。如需自定义量化层或投影，可将 [K3 示例](kimi_k3.md#自定义选择范围)中的基础配方替换为 `kimi_k3_1_23B_npu()`。
+`kimi_k3_1_23B_w4a8_npu` 在 23B 模型的七个 MoE 层上量化路由专家的 `w13/w2` 投影。依赖版本及安装步骤见 [Kimi K3 §5.3.5 W4A8 量化感知训练](kimi_k3.md#535-w4a8-量化感知训练)。如需自定义量化层或投影，可将 [K3 示例](kimi_k3.md#自定义选择范围)中的基础配方替换为 `kimi_k3_1_23B_npu()`。
 
 八卡示例使用 FSDP8、EP1，每个数据并行 rank 处理 2304 个 token。将以下配方保存为 `k31_w4a8_short.py`。
 
@@ -229,7 +229,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
     CONFIG=train_config ./run_train.sh
 ```
 
-#### 5.3.5 MXFP8 量化训练
+#### 5.3.5 MXFP8 低精度训练
 
 完成[第 2 节环境安装](#2-环境安装)后，在同一 Python 环境中安装 MXFP8 实验依赖。
 
@@ -237,9 +237,9 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 uv pip install -c constraints.txt --override overrides.txt -e '.[quant]'
 ```
 
-依赖、接入接口与验证入口见 [MXFP8 训练](../features/mxfp8.md)。启用 MoE MXFP8 的配方保留专家权重的原生 `[E,O,I]` 布局。
+投影选择、组合规则和测试命令见[低精度训练](../features/quantization.md)。启用 MoE MXFP8 的配方保留专家权重的原生 `[E,O,I]` 布局。
 
-使用[第 5.3.4 节的八卡启动命令](#534-w4a8-量化训练)，将 `MODULE` 设为 `torchtitan_ascend_recipes.models.kimi_k3_1`，将 `CONFIG` 设为下表中的配方。三个配方默认使用 FSDP8、普通 EP8、BF16 通信和每 rank 2304 个 token 槽位。
+使用[第 5.3.4 节的八卡启动命令](#534-w4a8-量化感知训练)，将 `MODULE` 设为 `torchtitan_ascend_recipes.models.kimi_k3_1`，将 `CONFIG` 设为下表中的配方。三个配方默认使用 FSDP8、普通 EP8、BF16 通信和每 rank 2304 个 token 槽位。
 
 | `CONFIG` | MXFP8 投影 |
 | --- | --- |

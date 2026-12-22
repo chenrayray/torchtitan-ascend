@@ -12,12 +12,14 @@ from typing import cast
 import spmd_types as spmd
 import torch
 from torchtitan.config import derive
-from torchtitan.config.transform import ModelConfigTransform
 from torchtitan.models.base.module import Module
 from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
 
 from torchtitan_ascend.device import require_device
+
+from .base import AscendQuantizationTransform
+from .projections import LORA_ORDER_HINT
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +113,7 @@ class W4A8GroupedLinear(GroupedLinear):
 
 
 @dataclass(kw_only=True)
-class W4A8QATTransform(ModelConfigTransform):
+class W4A8QATTransform(AscendQuantizationTransform):
     """Select native routed projections with model-relative FQN globs.
 
     Use apply_transforms() to obtain an isolated trainer config. Like upstream
@@ -144,12 +146,13 @@ class W4A8QATTransform(ModelConfigTransform):
             ):
                 raise ValueError(
                     f"{fqn}: W4A8 requires plain RoutedExperts/GroupedLinear, got "
-                    f"{type(parent).__qualname__}/{type(config).__qualname__}"
+                    f"{type(parent).__qualname__}/{type(config).__qualname__}. "
+                    f"{LORA_ORDER_HINT}"
                 )
-            if occurrences[id(config)] != 1 or occurrences[id(parent)] != 1:
-                raise ValueError(
-                    f"{fqn}: shared expert/projection configs are unsupported"
-                )
+            # Each path gets a new projection, but assigning to a shared
+            # parent would also change paths outside the selection.
+            if occurrences[id(parent)] != 1:
+                raise ValueError(f"{fqn}: W4A8 requires an unshared parent config")
             try:
                 RoutedExperts.Config.__post_init__(parent)
                 replacement = derive(config, W4A8GroupedLinear.Config)

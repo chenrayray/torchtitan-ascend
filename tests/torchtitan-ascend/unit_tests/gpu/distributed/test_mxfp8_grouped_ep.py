@@ -19,10 +19,10 @@ from torchtitan.models.common.moe.token_dispatcher import (
 )
 
 from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8_BLOCK_SIZE, MXFP8_DTYPE
-from torchtitan_ascend.overrides.quantization.mxfp8_grouped import (
+from torchtitan_ascend.overrides.quantization.mxfp8.grouped import (
     AscendMXFP8GroupedLinear,
 )
-from torchtitan_ascend.overrides.quantization.mxfp8_linear import AscendMXFP8Linear
+from torchtitan_ascend.overrides.quantization.mxfp8.linear import AscendMXFP8Linear
 
 pytestmark = pytest.mark.npu
 logger = logging.getLogger(__name__)

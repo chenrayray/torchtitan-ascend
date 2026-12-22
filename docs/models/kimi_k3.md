@@ -30,7 +30,7 @@ Kimi K3 使用 Kimi Delta Attention（KDA）与 Multi-head Latent Attention（ML
 
 ## 2. 环境安装
 
-按[基础安装](../../INSTALL.md)准备 Ascend 950 环境，在 `torchtitan-ascend/` 根目录执行后续命令。KDA 使用随基础环境安装的 fla-npu 算子。
+按[基础安装](../../INSTALL.md)准备 Atlas 950 SuperPoD 环境，在 `torchtitan-ascend/` 根目录执行后续命令。KDA 使用随基础环境安装的 fla-npu 算子。
 
 ### 安装 MoonEP（可选）
 
@@ -104,11 +104,11 @@ ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 NGPU=8 \
 
 | 支持特性 | 启用方式 | 备注 |
 |---|---|---|
-| MoonEP | 使用 `kimi_k3_7b_moonep` 配方 | 要求 Ascend 950 且 EP 并行数 > 1 |
+| MoonEP | 使用 `kimi_k3_7b_moonep` 配方 | 要求 Atlas 950 SuperPoD 且 EP 并行数 > 1 |
 | Context Parallel（CP） | 设置 CP 度，构建新配方以调用 `apply_cp_transform` | 要求连续序列分片，关闭 CP 负载均衡。KDA 的 Ulysses 实现要求注意力头数能被 TP × CP 整除 |
-| NPU 融合算子 | 构建新配方以调用 `apply_npu_fusion` | 需要 Ascend 950，普通 RMSNorm 使用 AscendC，sigmoid 门控 RMSNorm 使用 Triton，视觉 RoPE 依赖 TileKernels，SiTU-GLU 依赖 `cann_ops_nn` |
-| 融合 MoE 算子 | 在 Python 配方中向 `config.override.imports` 追加所选后端 | 要求 Ascend 950 且 EP 并行数 > 1 |
-| W4A8 QAT | 使用 `kimi_k3_debugmodel_w4a8_npu` | 要求 Ascend 950 |
+| NPU 融合算子 | 构建新配方以调用 `apply_npu_fusion` | 需要 Atlas 950 SuperPoD，普通 RMSNorm 使用 AscendC，sigmoid 门控 RMSNorm 使用 Triton，视觉 RoPE 依赖 TileKernels，SiTU-GLU 依赖 `cann_ops_nn` |
+| 融合 MoE 算子 | 在 Python 配方中向 `config.override.imports` 追加所选后端 | 要求 Atlas 950 SuperPoD 且 EP 并行数 > 1 |
+| W4A8 QAT | 使用 `kimi_k3_debugmodel_w4a8_npu` | 要求 Atlas 950 SuperPoD |
 
 #### 5.3.1 MoonEP
 
@@ -224,11 +224,11 @@ def debug_ep8():
     ))
 ```
 
-#### 5.3.5 W4A8 量化训练
+#### 5.3.5 W4A8 量化感知训练
 
 `kimi_k3_debugmodel_w4a8_npu` 配方启用量化感知训练（QAT），让模型在训练时适应低精度计算带来的误差。量化范围仅包含各层路由专家的 `w13/w2` 投影；路由器、注意力、普通及共享前馈网络、LatentMoE 上下投影保持原实现。
 
-仅支持 Ascend 950。通过 `quant` extra 安装 [`pyproject.toml`](../../pyproject.toml) 中指定的 TorchAO 与 TorchAO-Ascend。
+仅支持 Atlas 950 SuperPoD。通过 `quant` extra 安装 [`pyproject.toml`](../../pyproject.toml) 中指定的 TorchAO 与 TorchAO-Ascend。
 
 ```bash
 uv pip install -c constraints.txt --override overrides.txt -e '.[quant]'
@@ -250,7 +250,7 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 ##### 自定义选择范围
 
-使用 `apply_transforms()` 在构造模型前复制并转换配置，原配方不被修改。例如仅量化 `w13`，排除第 1 层（第 0 层为普通前馈网络）：
+使用 `apply_transforms()` 在构造模型前复制并转换配置，组合规则见[低精度训练](../features/quantization.md#与-lora-和-async-tp-组合)。以下示例仅量化 `w13`，排除第 1 层（第 0 层为普通前馈网络）。
 
 ```python
 from torchtitan.config.transform import apply_transforms

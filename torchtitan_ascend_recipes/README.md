@@ -11,6 +11,8 @@
 
 目录按用途划分，不按模型大小、运行步数或验证状态划分。模型文档、配方源码与用途统一见[模型与配方索引](../docs/models/README.md)，支持范围及验证记录见各模型文档。
 
+MXFP8、HIF8 和 W4A8 的接入示例及与 LoRA、Async TP 的组合规则见[低精度训练](../docs/features/quantization.md)。
+
 ## 启动
 
 完成[基础安装](../INSTALL.md)后，在 `torchtitan-ascend/` 根目录运行示例。

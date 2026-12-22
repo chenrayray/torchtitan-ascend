@@ -20,7 +20,7 @@ cd /path/to/torchtitan-ascend
 | [Kimi K3.1](kimi_k3_1.md) | 本地 Kimi K3.1 扩展，复用上游 Kimi 组件 | [kimi_k3_1.py](../../torchtitan_ascend_recipes/models/kimi_k3_1.py) | 23B 适配验证与 Pro 训练配置；完整 Pro 训练待验证 |
 | [DeepSeek V3](deepseek_v3.md) | 复用 TorchTitan DeepSeek V3 | [deepseek_v3.py](../../torchtitan_ascend_recipes/models/deepseek_v3.py) | debug packed 文本短程运行及 FSDP/TP/EP 配置 |
 | [DeepSeek V4](deepseek_v4.md) | 复用 TorchTitan DeepSeek V4 | [deepseek_v4.py](../../torchtitan_ascend_recipes/models/deepseek_v4.py) | debug packed 文本短程运行及 TP/EP/PP 配置 |
-| [DeepSeek V4.1](deepseek_v4_1.md) | 本地 DeepSeek V4.1 实现，复用上游组件 | [deepseek_v4_1.py](../../torchtitan_ascend_recipes/models/deepseek_v4_1.py) | debug/stripped packed 文本配方及 MXFP8 接入 |
+| [DeepSeek V4.1](deepseek_v4_1.md) | 本地 DeepSeek V4.1 实现，复用上游组件 | [deepseek_v4_1.py](../../torchtitan_ascend_recipes/models/deepseek_v4_1.py) | debug/stripped packed 文本配方及 MXFP8、HIF8 接入 |
 | [Muse Spark](muse_spark.md) | 复用 TorchTitan Muse Spark | 上游 `torchtitan_recipes.tests.models.muse_spark`；Dist-MoE bf16 见 [muse_spark.py](../../torchtitan_ascend_recipes/models/muse_spark.py) | debug 文本/CP/多模态走上游；Dist-MoE bf16 走 Ascend override |
 | [Muse_Glimmer](Muse_Glimmer.md) | 复用 TorchTitan Muse_Glimmer | [muse_glimmer.py](../../torchtitan_ascend_recipes/models/muse_glimmer.py) | 验证完整训练配置，包括 FSDP2、AllGather CP8、BF16 optimizer states、多模态 mm、Ulysses CP2、Ulysses varlen CP2 |
 | [GPT-OSS](gpt-oss.md) | 本地 GPT-OSS 实现，复用上游组件 | [gpt_oss.py](../../torchtitan_ascend_recipes/models/gpt_oss.py) | debug packed 文本短程运行及 TP/EP 配置 |

@@ -89,10 +89,10 @@ def detect_ascend_quantization(original):
             AscendHIF8Linear,
         )
 
-        from torchtitan_ascend.overrides.quantization.mxfp8_grouped import (
+        from torchtitan_ascend.overrides.quantization.mxfp8.grouped import (
             AscendMXFP8GroupedLinear,
         )
-        from torchtitan_ascend.overrides.quantization.mxfp8_linear import (
+        from torchtitan_ascend.overrides.quantization.mxfp8.linear import (
             AscendMXFP8Linear,
         )
 

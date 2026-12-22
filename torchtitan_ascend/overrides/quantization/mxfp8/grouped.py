@@ -10,10 +10,8 @@ import torch
 from torchtitan.models.common.linear import GroupedLinear
 
 from torchtitan_ascend.device import require_device
-from torchtitan_ascend.overrides.quantization.mxfp8 import (
-    MXFP8_BLOCK_SIZE,
-    MXFP8_FORMAT,
-)
+
+from .config import MXFP8_BLOCK_SIZE, MXFP8_FORMAT
 
 
 @cache

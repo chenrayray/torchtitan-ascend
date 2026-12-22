@@ -7,11 +7,7 @@ from typing import cast
 import spmd_types as spmd
 import torch
 from torchtitan.config import derive
-from torchtitan.models.common.linear import (
-    ColumnParallelLinear,
-    Linear,
-    RowParallelLinear,
-)
+from torchtitan.models.common.linear import Linear
 from torchtitan.models.common.linear.inplace_wgrad_accum import (
     reject_inplace_wgrad_accum,
 )
@@ -19,6 +15,7 @@ from torchtitan.quantization.utils import get_quantized_linear
 
 from torchtitan_ascend.device import require_device
 
+from ..projections import stock_linear_owner
 from . import backend
 from .config import HIF8Config
 
@@ -74,10 +71,7 @@ class AscendHIF8Linear(Linear):
 def hif8_linear_config(
     config: Linear.Config, *, quantization: HIF8Config = HIF8Config()
 ) -> AscendHIF8Linear.Config:
-    owner = config._owner
-    if owner not in (Linear, ColumnParallelLinear, RowParallelLinear):
-        raise ValueError(f"HIF8 cannot convert {type(config).__qualname__}")
-    quantized = get_quantized_linear(AscendHIF8Linear, owner)
+    quantized = get_quantized_linear(AscendHIF8Linear, stock_linear_owner(config))
     return derive(
         config, quantized.Config, inplace_wgrad_accum=False, quantization=quantization
     )

@@ -31,3 +31,8 @@ class HIF8Config:
                 or value <= 0
             ):
                 raise ValueError(f"{name} must be finite and positive or None")
+
+
+def validate_hif8_config(quantization: object) -> None:
+    if not isinstance(quantization, HIF8Config):
+        raise ValueError("quantization must be an HIF8Config")

@@ -4,20 +4,28 @@
 import sys
 
 import pytest
+import torch
 from torchtitan.config.override import apply_overrides
+from torchtitan.config.transform import apply_transforms, LoRATransform
 from torchtitan.models.common.linear import GroupedLinear, Linear
 
+from torchtitan_ascend.config.override_utils import add_override
 from torchtitan_ascend.device import get_device_name
 from torchtitan_ascend.overrides.common.linear.grouped_linear import AscendGroupedLinear
+from torchtitan_ascend.overrides.deepseek_v4_1.mhc_pre import (
+    ascendc_mhc_pre,
+    AscendHcPre,
+)
 from torchtitan_ascend.overrides.quantization.hif8 import (
     AscendHIF8GroupedLinear,
     AscendHIF8Linear,
     HIF8Config,
 )
-from torchtitan_ascend.overrides.quantization.mxfp8_grouped import (
+from torchtitan_ascend.overrides.quantization.mxfp8 import linear as mxfp8_linear
+from torchtitan_ascend.overrides.quantization.mxfp8.grouped import (
     AscendMXFP8GroupedLinear,
 )
-from torchtitan_ascend.overrides.quantization.mxfp8_linear import AscendMXFP8Linear
+from torchtitan_ascend.overrides.quantization.mxfp8.linear import AscendMXFP8Linear
 from torchtitan_ascend_recipes.models import deepseek_v4_1 as recipes
 
 
@@ -102,6 +110,32 @@ def test_recipe_precision_scope(
         assert not original
 
 
+def test_lora_freeze_survives_mhc_override(monkeypatch):
+    # Keep the real mHC override, without activating unrelated device kernels.
+    monkeypatch.setattr(
+        recipes, "npu_changes", lambda cfg: add_override(cfg, ascendc_mhc_pre)
+    )
+    config = recipes.deepseek_v4_1_stripped_npu_mxfp8(experts_in_mxfp8=False)
+    target = "layers.0.attention.wo_b"
+    adapter = apply_transforms(
+        config, [LoRATransform(rank=16, alpha=24.0, target_modules=[target])]
+    )
+
+    apply_overrides(config.override, config)
+    assert isinstance(config.model.layers[0].hc_attn_pre, AscendHcPre.Config)
+    apply_overrides(adapter.override, adapter)
+    assert not list(adapter.model.traverse(AscendHcPre.Config))
+
+    monkeypatch.setattr(mxfp8_linear, "require_device", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mxfp8_linear, "_load_mxfp8_mm", lambda: None)
+    with torch.device("meta"):
+        model = adapter.model.build()
+    assert {name for name, p in model.named_parameters() if p.requires_grad} == {
+        f"{target}.lora_a.weight",
+        f"{target}.lora_b.weight",
+    }
+
+
 @pytest.mark.parametrize("precision", ["mxfp8", "hif8"])
 def test_stripped_context_length(monkeypatch, precision):
     monkeypatch.setattr(recipes, "npu_changes", lambda config: None)
@@ -110,6 +144,19 @@ def test_stripped_context_length(monkeypatch, precision):
     assert config.model.max_context_length == config.training.max_context_length == 512
     with pytest.raises(ValueError, match="exceeds max context length"):
         factory(seq_len=8192)
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        recipes.deepseek_v4_1_debugmodel_npu_hif8,
+        recipes.deepseek_v4_1_stripped_npu_hif8,
+    ],
+)
+@pytest.mark.parametrize("quantization", ["mxfp8", None])
+def test_hif8_recipe_rejects_invalid_policy(factory, quantization):
+    with pytest.raises(ValueError, match="quantization must be an HIF8Config"):
+        factory(quantization=quantization)
 
 
 def test_hif8_recipe_preserves_explicit_ranges(monkeypatch):

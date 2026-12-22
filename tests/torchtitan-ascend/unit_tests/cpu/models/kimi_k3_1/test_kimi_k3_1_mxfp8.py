@@ -13,11 +13,11 @@ from torchtitan.quantization import utils as quantization_utils
 
 from torchtitan_ascend import setup
 from torchtitan_ascend.overrides.common.linear.grouped_linear import AscendGroupedLinear
-from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8Transform
-from torchtitan_ascend.overrides.quantization.mxfp8_grouped import (
+from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8LinearTransform
+from torchtitan_ascend.overrides.quantization.mxfp8.grouped import (
     AscendMXFP8GroupedLinear,
 )
-from torchtitan_ascend.overrides.quantization.mxfp8_linear import AscendMXFP8Linear
+from torchtitan_ascend.overrides.quantization.mxfp8.linear import AscendMXFP8Linear
 from torchtitan_ascend_recipes.models.kimi_k3_1 import (
     apply_mxfp8,
     kimi_k3_1_23B_mxfp8_dense_npu,
@@ -150,10 +150,10 @@ def test_recipe_quantization_omits_numeric_mfu(factory, quantized, monkeypatch):
 
 def test_transform_rejects_wrong_projection_kind_without_partial_mutation():
     model = kimi_k3_1_23B_npu(seq_len=2304).model
-    transform = MXFP8Transform(
-        dense=frozenset({"layers.0.feed_forward.w2"}),
-        grouped=frozenset({"layers.3.attention.wo"}),
+    expert = "layers.1.feed_forward.routed_experts.w2"
+    transform = MXFP8LinearTransform(
+        fqns=frozenset({"layers.0.feed_forward.w2", expert})
     )
-    with pytest.raises(ValueError, match="layers.3.attention.wo"):
+    with pytest.raises(ValueError, match=expert):
         transform.transform(model)
     assert not list(model.traverse(AscendMXFP8Linear.Config))

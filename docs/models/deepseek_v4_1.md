@@ -16,10 +16,12 @@
 | `deepseek_v4_1_debugmodel_head512_npu` | 40 层 debug，`head_dim=512`，32x128 indexer，`index_topk=512` | 512 | DistMuon + AdamW | 同上 |
 | `deepseek_v4_1_debugmodel_hyper_npu` | 40 层 debug，HyperParallel FSDP2 | 512 | AdamW | 同上 |
 | `deepseek_v4_1_debugmodel_npu_mxfp8` | 40 层 debug，MXFP8 | 512 | AdamW | 同上 |
+| `deepseek_v4_1_debugmodel_npu_hif8` | 40 层 debug，HIF8 | 512 | AdamW | 同上 |
 | `deepseek_v4_1_stripped_npu` | 3 层完整宽度，4 个路由专家，BF16 | 4096 | DistMuon + AdamW | 同上 |
-| `deepseek_v4_1_stripped_npu_mxfp8` | 同上，MXFP8 | 4096 | AdamW | 同上 |
+| `deepseek_v4_1_stripped_npu_mxfp8` | 3 层完整宽度，4 个路由专家，MXFP8 | 4096 | AdamW | 同上 |
+| `deepseek_v4_1_stripped_npu_hif8` | 3 层完整宽度，4 个路由专家，HIF8 | 4096 | AdamW | 同上 |
 
-MXFP8 配方使用纯 AdamW（`muon=False`）；stripped 配方通过 `seq_len` 调整上下文长度。
+MXFP8 和 HIF8 配方使用纯 AdamW（`muon=False`）。stripped 配方通过 `seq_len` 调整上下文长度。
 
 默认使用 BF16 混合精度和 eager 执行，并启用 Ascend partial rotary RoPE、RMSNorm、SwiGLU override，以及 mHC pre/post mixing 的 AscendC 融合算子 override。每个 DP rank 每个 microbatch 128 tokens，共 10 步。模型随机初始化，不保存检查点。
 
@@ -60,7 +62,7 @@ for override_fn in (npu_csa_with_indexer_kl, npu_quant_lightning_indexer):
 
 `npu_fused_changes(config)` 默认启用 `npu_compressor`，并调整 RMSNorm/RoPE 的匹配范围，避免父子 override 冲突。现有 head512 debug 配方因 hidden=512 显式传入 `fused_compressor=False`；其余现有配方仍使用 `npu_changes`，不启用 Compressor 融合。满足尺寸条件的自定义配方可调用该融合入口。
 
-该路径要求 Ascend 910B/950，以及提供 Compressor 训练前后向的 `cann_ops_transformer`。输入要求 BF16/FP16、`head_dim=128/512`、hidden 为 1024～10240 内的 512 倍数，普通 debug 模型尺寸不满足约束。`compress_ratio > 1` 时，支持的压缩比由 CANN 根据设备和版本校验。缺失依赖或 kernel 执行失败时直接报错，不回退 eager。
+该路径要求 Ascend 910B 或 Atlas 950 SuperPoD，以及提供 Compressor 训练前后向的 `cann_ops_transformer`。输入要求 BF16/FP16、`head_dim=128/512`、hidden 为 1024～10240 内的 512 倍数，普通 debug 模型尺寸不满足约束。`compress_ratio > 1` 时，支持的压缩比由 CANN 根据设备和版本校验。缺失依赖或 kernel 执行失败时直接报错，不回退 eager。
 
 ratio=1 和共享 KV 复用层保留原行为，参数布局与 checkpoint 契约不变。融合投影将权重转为输入 dtype，与原 FP32 投影存在精度差异；A2 反向的部分 FP16 中间量还会限制小梯度精度。
 
@@ -99,11 +101,15 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 使用 HyperParallel FSDP2 时设置 `CONFIG=deepseek_v4_1_debugmodel_hyper_npu`，运行 512 维融合配方时设置为 `deepseek_v4_1_debugmodel_head512_npu`。
 
-## MXFP8
+## MXFP8 和 HIF8 低精度训练
 
-MXFP8 配方要求 Ascend 950 和 [TorchAO-Ascend 接入说明](../features/mxfp8.md)中的依赖。启动时设置 `CONFIG=deepseek_v4_1_debugmodel_npu_mxfp8` 或 `CONFIG=deepseek_v4_1_stripped_npu_mxfp8`，其余步骤沿用上述入口。
+在 Atlas 950 SuperPoD 上，按[低精度训练](../features/quantization.md)准备依赖，将 `CONFIG` 设为[训练配置](#训练配置)表中的 MXFP8 或 HIF8 配方。
 
-每层 `attention.wq_a`、`wq_b`、`wkv`、`wo_b` 和路由专家的 `w13`、`w2` 使用 MXFP8。`experts_in_mxfp8=False` 显式保留 BF16 Ascend grouped GEMM，只量化注意力投影。路由器、共享专家、压缩器、indexer、mHC、LM head 和 embedding 保留原精度。`wo_a` 的计算直接读取权重执行分组 `einsum`，并不调用 Linear.forward，因此保留 BF16；替换它的 Linear 配置不能使该计算量化。
+MXFP8 和 HIF8 配方默认量化每层的 `attention.wq_a`、`wq_b`、`wkv`、`wo_b` 和路由专家的 `w13`、`w2`。如需只量化注意力投影，调用 MXFP8 配方时传入 `experts_in_mxfp8=False`，调用 HIF8 配方时传入 `experts_in_hif8=False`。此时路由专家保留 BF16 Ascend grouped GEMM。
+
+HIF8 配方通过 `quantization` 参数为所有启用 HIF8 的投影设置相同的缩放策略。
+
+`wo_a` 直接读取权重执行分组 `einsum`，保留 BF16。路由器、共享专家、压缩器、indexer、mHC、LM head 和 embedding 保留原精度。
 
 ## 自定义数据
 

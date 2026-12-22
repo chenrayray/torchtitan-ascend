@@ -67,6 +67,8 @@ class AscendHcPre(HcPre):
 
 @override(
     target=HcPre.Config,
+    # Deriving from LoRA's frozen subclass would drop its build-time freeze.
+    exact=True,
     description="AscendC mHC pre mixing",
 )
 def ascendc_mhc_pre(

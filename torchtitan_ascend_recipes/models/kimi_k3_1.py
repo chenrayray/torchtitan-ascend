@@ -22,7 +22,7 @@ from torchtitan.components.optim import (
 from torchtitan.components.tokenizer import MultiModalTokenizer
 from torchtitan.config import apply_overrides, OverrideConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
-from torchtitan.config.transform import apply_transforms
+from torchtitan.config.transform import apply_transforms, ModelConfigTransform
 from torchtitan.distributed.activation_remat import (
     DefaultActivationRematConfig,
     FullActivationRematConfig,
@@ -381,7 +381,10 @@ def apply_mxfp8(config: Trainer.Config, *, dense: bool, moe: bool) -> Trainer.Co
     from torchtitan.models.common.moe import MoE
 
     from torchtitan_ascend.models.kimi_k3_1.dsa import KimiDSAAttention
-    from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8Transform
+    from torchtitan_ascend.overrides.quantization.mxfp8 import (
+        MXFP8GroupedLinearTransform,
+        MXFP8LinearTransform,
+    )
 
     dense_projections = set()
     grouped_projections = set()
@@ -399,15 +402,18 @@ def apply_mxfp8(config: Trainer.Config, *, dense: bool, moe: bool) -> Trainer.Co
                 f"layers.{index}.feed_forward.routed_experts.{projection}"
                 for projection in ("w13", "w2")
             )
-    config = apply_transforms(
-        config,
-        [
-            MXFP8Transform(
-                dense=frozenset(dense_projections),
-                grouped=frozenset(grouped_projections),
-            )
-        ],
-    )
+    transforms: list[ModelConfigTransform] = []
+    if dense_projections:
+        transforms.append(MXFP8LinearTransform(fqns=frozenset(dense_projections)))
+    if grouped_projections:
+        transforms.append(
+            MXFP8GroupedLinearTransform(fqns=frozenset(grouped_projections))
+        )
+    if not transforms:
+        raise ValueError(
+            "MXFP8 requires at least one dense or routed expert projection"
+        )
+    config = apply_transforms(config, transforms)
     if not moe:
         from torchtitan_ascend.overrides.common.linear.grouped_linear import (
             npu_grouped_linear,

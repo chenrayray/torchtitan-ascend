@@ -11,7 +11,7 @@ import torch
 from torch.utils.checkpoint import checkpoint
 from torchtitan.models.common.linear import Linear
 
-from torchtitan_ascend.overrides.quantization.mxfp8_linear import mxfp8_linear_config
+from torchtitan_ascend.overrides.quantization.mxfp8.linear import mxfp8_linear_config
 
 
 @pytest.fixture
