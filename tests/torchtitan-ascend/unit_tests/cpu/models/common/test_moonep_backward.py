@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Native PP I/W gradients over real MoonEP autograd and CPU reference transport."""
+"""Full expert backward over CPU reference transport."""
 
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 import torch
 import torch_remat as remat
-from torch.distributed.pipelining import stage as pipeline_stage
-from torch.distributed.pipelining._backward import stage_backward_input
 
 from torchtitan_ascend import setup
 
@@ -31,6 +28,9 @@ class ReferenceRuntime:
         assert not remat.is_recomputing(), "MoonEP communication must not replay"
         key = (self.phase, event)
         self.events[key] = self.events.get(key, 0) + 1
+
+    def stage_weights(self, projections):
+        self.record("stage_weights")
 
     def call(self, method, *args, **kwargs):
         self.record(method)
@@ -80,12 +80,9 @@ def activation(x, *, offsets):
 
 
 @pytest.mark.parametrize("recompute_dispatch", [False, True])
-@pytest.mark.parametrize("remat_enabled", [False, True])
-def test_native_split_defers_expert_weight_work(
-    monkeypatch, recompute_dispatch, remat_enabled
+def test_full_backward_matches_reference_with_and_without_remat(
+    monkeypatch, recompute_dispatch
 ):
-    from torchtitan_ascend.overrides.moonep.pipeline import split_backward_context
-
     monkeypatch.setattr(ops, "_plans", {})
     monkeypatch.setattr(ops, "_expert_calls", {})
     runtime = ReferenceRuntime()
@@ -109,7 +106,7 @@ def test_native_split_defers_expert_weight_work(
     ]
     dy = torch.randn(4, 3, generator=generator)
     results = []
-    for split in [False, True]:
+    for remat_enabled in [False, True]:
         runtime.events = {}
         runtime.phase = "forward"
         x, dense, router, w13, w2, scale1, scale2 = [
@@ -139,7 +136,6 @@ def test_native_split_defers_expert_weight_work(
                     w13,
                     w2,
                     "moe",
-                    split_backward=split,
                 )
             else:
                 dispatched, routes, ends, plan_id = ops.dispatch_tokens(
@@ -155,118 +151,49 @@ def test_native_split_defers_expert_weight_work(
                     ends,
                     plan_id,
                     "experts",
-                    split_backward=split,
                 )
                 y = ops.combine_tokens(weighted, plan_id, "combine")
             return y.sin() + hidden.sin() * scale1 + hidden.cos() * scale2
 
         y = (remat.checkpoint()(forward) if remat_enabled else forward)(x).clone()
         parameters = [dense, router, w13, w2, scale1, scale2]
-        if split:
-            runtime.phase = "input"
-            with split_backward_context(remat_enabled=remat_enabled):
-                _, groups = stage_backward_input((y,), [dy], [x], iter(parameters))
-            assert all(parameter.grad is None for parameter in parameters)
-            assert runtime.events.get(("input", "weight_grad"), 0) == 0
-            assert runtime.events.get(("input", "reduce"), 0) == 0
-            assert runtime.events["input", "dispatch"] == (
-                2 if recompute_dispatch else 1
-            )
-            runtime.phase = "weight"
-            with split_backward_context(remat_enabled=remat_enabled):
-                pipeline_stage.stage_backward_weight(iter(parameters), groups)
-            assert runtime.events.get(("weight", "weight_grad"), 0) == 2
-            assert runtime.events.get(("weight", "reduce"), 0) == 1
-            assert runtime.events.get(("weight", "prefetch"), 0) == 0
-            assert runtime.events.get(("weight", "dispatch"), 0) == 0
-            assert runtime.events.get(("weight", "combine"), 0) == 0
-        else:
-            runtime.phase = "full"
-            y.backward(dy)
-        assert all(value.grad is not None for value in [x, *parameters])
-        results.append([value.grad.clone() for value in [x, *parameters]])
+        runtime.phase = "full"
+        y.backward(dy)
         assert not ops._plans
+        assert runtime.events["full", "stage_weights"] == 1
+        assert runtime.events["full", "reduce"] == 1
+        assert runtime.events["full", "dispatch"] == (2 if recompute_dispatch else 1)
+        results.append([value.grad.clone() for value in [x, *parameters]])
     for expected, actual in zip(results[0], results[1]):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-def make_stage(stage_index):
-    from torchtitan_ascend.overrides.moonep.experts import MoonEPRoutedExperts
-
-    expert = cast(MoonEPRoutedExperts, object.__new__(MoonEPRoutedExperts))
-    torch.nn.Module.__init__(expert)
-    expert.split_backward = False
-    return SimpleNamespace(
-        stage_index=stage_index,
-        submod=expert,
-        forward_one_chunk=lambda chunk_id: expert.split_backward,
+    # Check the gradient of each input against ordinary PyTorch autograd.
+    hidden = torch.nn.functional.linear(x.cos(), dense)
+    scores = torch.nn.functional.linear(hidden, router).sigmoid()
+    ids = torch.tensor([0, 0, 1, 1])
+    gate = torch.einsum("ri,rkoi->rko", hidden, w13[ids])
+    expected = (
+        torch.einsum("ri,roi->ro", activation(gate, offsets=None), w2[ids]) * scores
     )
+    ref = expected.sin() + hidden.sin() * scale1 + hidden.cos() * scale2
+    torch.testing.assert_close(y, ref)
+    for param, grad in zip(
+        [x, *parameters], torch.autograd.grad(ref, [x, *parameters], dy), strict=True
+    ):
+        torch.testing.assert_close(param.grad, grad)
 
 
-@pytest.mark.parametrize(
-    "schedule_name,num_local_stages",
-    [
-        ("1F1B", 1),
-        ("GPipe", 1),
-        ("Interleaved1F1B", 6),
-        ("InterleavedZeroBubble", 2),
-        ("InterleavedZeroBubble", 6),
-        ("ZBVZeroBubble", 2),
-        ("DualPipeV", 2),
-    ],
-)
-def test_native_schedule_selects_split_per_microbatch(schedule_name, num_local_stages):
-    from torch.distributed.pipelining.schedules import (
-        BACKWARD_WEIGHT,
-        get_schedule_class,
+def test_shared_home_follows_fsdp_parameter_replacement():
+    from torchtitan_ascend.overrides.moonep.runtime import MoonEPRuntime
+
+    home = torch.empty(2, 4, 3, dtype=torch.bfloat16)
+    source = SimpleNamespace(
+        weight=torch.nn.Parameter(torch.ones_like(home).view(2, 2, 2, 3))
     )
-
-    from torchtitan_ascend.overrides.moonep.pipeline import configure_pipeline_backward
-
-    schedule_class = get_schedule_class(schedule_name)
-    schedule = schedule_class.__new__(schedule_class)
-    schedule.pp_group_size = schedule.microbatches_per_round = 2
-    schedule._n_microbatches = 8
-    schedule.n_local_stages = num_local_stages
-    schedule.num_stages = 2 * num_local_stages
-    schedule._stages = [make_stage(index) for index in range(schedule.num_stages)]
-    if num_local_stages > 1:
-        schedule.pipeline_order = {
-            rank: schedule._calculate_single_rank_operations(rank) for rank in range(2)
-        }
-    else:
-        schedule.pipeline_order = None
-    weight_actions = {
-        (action.stage_index, action.microbatch_index)
-        for actions in (getattr(schedule, "pipeline_order", None) or {}).values()
-        for action in actions
-        if action is not None and action.computation_type == BACKWARD_WEIGHT
-    }
-    forwards = [stage.forward_one_chunk for stage in schedule._stages]
-    assert configure_pipeline_backward(schedule) == bool(weight_actions)
-    for stage, original_forward in zip(schedule._stages, forwards, strict=True):
-        expected = [
-            stage.stage_index != 0 and (stage.stage_index, index) in weight_actions
-            for index in range(8)
-        ]
-        assert [stage.forward_one_chunk(index) for index in range(8)] == expected
-        assert stage.submod.split_backward == all(expected)
-        assert (stage.forward_one_chunk is original_forward) == (
-            all(expected) or not any(expected)
-        )
-
-
-def test_mixed_split_flag_is_restored_after_forward_error():
-    from torchtitan_ascend.overrides.moonep.pipeline import _configure_stage
-
-    stage = make_stage(1)
-
-    def forward(chunk_id):
-        assert stage.submod.split_backward is True
-        raise RuntimeError("forward failed")
-
-    stage.forward_one_chunk = forward
-    _configure_stage(stage, {1}, 2)
-    with pytest.raises(RuntimeError, match="forward failed"):
-        stage.forward_one_chunk(1)
-    assert stage.submod.split_backward is False
+    projections = (SimpleNamespace(home=home, source=source),)
+    runtime = object.__new__(MoonEPRuntime)
+    runtime.stage_weights(projections)
+    assert (home == 1).all()
+    source.weight = torch.nn.Parameter(torch.full_like(source.weight, 3))
+    runtime.stage_weights(projections)
+    assert (home == 3).all()
+    assert not home.requires_grad

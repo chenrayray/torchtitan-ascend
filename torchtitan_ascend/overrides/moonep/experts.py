@@ -10,16 +10,17 @@ from typing import Any, cast
 
 import torch
 import torch.nn.functional as functional
+import torch_remat as remat
 from torchtitan.config import derive, override
 from torchtitan.distributed.spmd_types import maybe_set_sparse_mesh
 from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.models.common.moe.token_dispatcher import BaseEPTokenDispatcher
 
-from torchtitan_ascend.overrides.quantization import W4A8GroupedLinear
+from torchtitan_ascend.overrides.common.linear.grouped_linear import AscendGroupedLinear
 
 from . import ops
-from .runtime import get_runtime
+from .runtime import get_runtime, local_weight
 from .settings import MoonEPConfig
 
 
@@ -31,14 +32,6 @@ class MoonEPDispatchMetadata:
     route_weights: torch.Tensor
     group_end_offsets: torch.Tensor
     num_tokens: int
-
-
-def _checkpoint_expert_weights(module, state_dict, prefix, local_metadata):
-    """Keep checkpoint staging away from unmapped portions of VMM storage."""
-    for name in ("w13.weight", "w2.weight"):
-        key = prefix + name
-        if key in state_dict:
-            state_dict[key] = state_dict[key].detach().clone()
 
 
 class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
@@ -120,11 +113,16 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
                     f"MoonEP routing ids must lie in [0, {self.num_experts})"
                 )
         num_padding_tokens = self.num_max_tokens_per_rank - num_tokens
-        source_input = functional.pad(x_TD, (0, 0, 0, num_padding_tokens))
-        topk_scores = functional.pad(topk_scores_TK, (0, 0, 0, num_padding_tokens))
-        topk_expert_ids = functional.pad(
-            topk_expert_ids_TK, (0, 0, 0, num_padding_tokens)
+        source_input, topk_scores, topk_expert_ids = (
+            x_TD,
+            topk_scores_TK,
+            topk_expert_ids_TK,
         )
+        if num_padding_tokens:
+            padding = (0, 0, 0, num_padding_tokens)
+            source_input = functional.pad(source_input, padding)
+            topk_scores = functional.pad(topk_scores, padding)
+            topk_expert_ids = functional.pad(topk_expert_ids, padding)
         # Router counts omit masked tokens; planning must cover all physical IDs.
         tokens_per_expert = torch.zeros(
             self.num_experts, dtype=torch.int32, device=topk_expert_ids.device
@@ -181,7 +179,7 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
 
 
 class MoonEPRoutedExperts(RoutedExperts):
-    """Keep GroupedLinear names and shapes over resident, EP-sharded symmetric homes."""
+    """Use FSDP2-managed GroupedLinear parameters with shared MoonEP transport buffers."""
 
     w13: GroupedLinear
     w2: GroupedLinear
@@ -189,13 +187,6 @@ class MoonEPRoutedExperts(RoutedExperts):
     activation_fn: Callable
     remat_region_name: Callable[[str], str]
     weight_projections: tuple
-
-    def __init__(self, config):
-        super().__init__(config)
-        self.split_backward = False
-        cast(torch.nn.Module, self).register_state_dict_post_hook(
-            _checkpoint_expert_weights
-        )
 
     @dataclass(kw_only=True, slots=True)
     class Config(RoutedExperts.Config):
@@ -206,11 +197,10 @@ class MoonEPRoutedExperts(RoutedExperts):
                 config.w2, GroupedLinear.Config
             ):
                 raise ValueError("MoonEP requires GroupedLinear experts")
-            if isinstance(config.w13, W4A8GroupedLinear.Config) or isinstance(
-                config.w2, W4A8GroupedLinear.Config
-            ):
+            allowed = (GroupedLinear.Config, AscendGroupedLinear.Config)
+            if any(type(w) not in allowed for w in (config.w13, config.w2)):
                 raise ValueError(
-                    "MoonEP bypasses projection forward and cannot use W4A8 QAT"
+                    "MoonEP cannot use W4A8 QAT or other projection transforms"
                 )
             if config.output_postprocess is not None:
                 raise ValueError("MoonEP does not support expert output_postprocess")
@@ -227,6 +217,7 @@ class MoonEPRoutedExperts(RoutedExperts):
                 (self.w2.out_features, self.w2.in_features),
             )
         )
+        self.weight_projections = runtime.bind(self.w13, self.w2)
 
     def forward(
         self,
@@ -238,6 +229,10 @@ class MoonEPRoutedExperts(RoutedExperts):
         padding_mask_T=None,  # noqa: N803
     ):
         del padding_mask_T
+        if not remat.is_recomputing():
+            runtime = self.token_dispatcher.runtime
+            assert runtime is not None
+            runtime.stage_weights(self.weight_projections)
         if self.token_dispatcher.communication_options["recompute_dispatch"]:
             dispatch_inputs = self.token_dispatcher._prepare_dispatch(
                 x_TD, topk_scores_TK, topk_expert_ids_TK, num_local_tokens_per_expert_E
@@ -247,10 +242,9 @@ class MoonEPRoutedExperts(RoutedExperts):
                     self.activation_fn,
                     self.weight_projections,
                     *dispatch_inputs,
-                    self.w13.weight.to_local(),
-                    self.w2.weight.to_local(),
+                    local_weight(self.w13.weight),
+                    local_weight(self.w2.weight),
                     self.remat_region_name("moonep_experts"),
-                    split_backward=self.split_backward,
                 )
             return combined_output[: x_TD.shape[0]].to(x_TD.dtype)
         dispatched_input, _, metadata = self.token_dispatcher.dispatch(
@@ -262,12 +256,11 @@ class MoonEPRoutedExperts(RoutedExperts):
                 self.weight_projections,
                 dispatched_input,
                 metadata.route_weights,
-                self.w13.weight.to_local(),
-                self.w2.weight.to_local(),
+                local_weight(self.w13.weight),
+                local_weight(self.w2.weight),
                 metadata.group_end_offsets,
                 metadata.plan_id,
                 self.remat_region_name("moonep_experts"),
-                split_backward=self.split_backward,
             )
         return self.token_dispatcher.combine(weighted_expert_output, metadata, x_TD)
 

@@ -11,7 +11,7 @@ Kimi K3 使用 Kimi Delta Attention（KDA）与 Multi-head Latent Attention（ML
 | `debugmodel` | 约 26.88M / 18.34M，含视觉编码器 | MoE，17 层、8 个路由专家、top-2 | 默认 2048 tokens，每张图像最多 256 个 patch token | `torchtitan_ascend_recipes.models.kimi_k3` | `kimi_k3_debugmodel_npu` | 内置 CC-12m 图文测试数据 |
 | `debugmodel` W4A8 | 同 debugmodel | 同一模型，路由专家的 `w13/w2` 启用 W4A8 QAT | 同上 | `torchtitan_ascend_recipes.models.kimi_k3` | `kimi_k3_debugmodel_w4a8_npu` | 同上 |
 | `kimi-k3-7B` 基线 | 约 7.466B / 3.471B，含视觉编码器 | MoE，13 层、32 个路由专家、top-2、2 个共享专家 | 同上 | `torchtitan_ascend_recipes.models.kimi_k3` | `kimi_k3_7b_npu` | 同上 |
-| `kimi-k3-7B` MoonEP | 同 7B 基线 | 同一模型，使用 MoonEP 常驻专家 | 同上 | `torchtitan_ascend_recipes.models.kimi_k3` | `kimi_k3_7b_moonep` | 同上 |
+| `kimi-k3-7B` MoonEP | 同 7B 基线 | 同一模型，使用 MoonEP 传输专家权重与梯度 | 同上 | `torchtitan_ascend_recipes.models.kimi_k3` | `kimi_k3_7b_moonep` | 同上 |
 
 7B 为本仓自定义规格，具体配方设置见 [CONFIG 设置](../../torchtitan_ascend_recipes/models/kimi_k3.py)。
 
@@ -34,7 +34,7 @@ Kimi K3 使用 Kimi Delta Attention（KDA）与 Multi-head Latent Attention（ML
 
 ### 安装 MoonEP（可选）
 
-使用 MoonEP 配方时，参考 [MoonEP 昇腾后端安装指南](https://gitcode.com/Ascend/MoonEP/blob/4e6822632963d6666b239da4709e36acddbccf86/npu_patch/README.md)。
+使用 MoonEP 配方时，参考 [MoonEP 昇腾后端安装指南](https://gitcode.com/Ascend/MoonEP/blob/dev_npu/npu_patch/README.md)。
 
 ### 安装 TileKernels（可选）
 

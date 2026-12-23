@@ -22,7 +22,6 @@ class MoonEPConfig:
     recompute_dispatch: bool = False
     validate_routing: bool = False
     grad_publish: str = "collective"
-    prefetch_sync: bool = False
     trace: bool = False
     trace_sync: bool = False
     allocation_diagnostics: bool = False
@@ -36,7 +35,6 @@ class MoonEPConfig:
             "async_finish",
             "recompute_dispatch",
             "validate_routing",
-            "prefetch_sync",
             "trace",
             "trace_sync",
             "allocation_diagnostics",
