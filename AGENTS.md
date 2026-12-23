@@ -2,7 +2,15 @@
 
 参考 [TorchTitan 开发规范](https://github.com/pytorch/torchtitan/blob/main/.claude/CLAUDE.md)的通用原则，结合本仓 Ascend 适配职责制定。
 
-本文说明如何修改与验证代码；贡献步骤见 [CONTRIBUTING](CONTRIBUTING.md)，维护、评审与验收策略以[维护策略](docs/maintenance.md)为准。新增或审查适配、配置、全局替换及资源管理时，先按 [ARCHITECTURE](ARCHITECTURE.md#设计原则) 的设计原则核对职责和扩展接口。
+本文说明如何修改与验证代码；贡献步骤见 [CONTRIBUTING](CONTRIBUTING.md)，维护、评审与验收策略以[维护策略](docs/maintenance.md)为准。新增或审查适配、配置、全局替换及资源管理时，先按 [ARCHITECTURE](ARCHITECTURE.md#三层正交配置接缝) 核对职责和扩展接口，并按改动目录阅读对应的局部规范：
+
+| 改动目录 | 必读局部规范 | 核心约束摘要 |
+| --- | --- | --- |
+| `torchtitan_ascend/models/` | [models/AGENTS.md](torchtitan_ascend/models/AGENTS.md) | 纯模型语义与 `ModelConfigTransform`；窄钩子继承，显式 dataclass 返回特征，统一 `CP<Component>` 前缀，禁碰 `Trainer.Config` 与 `overrides/`。 |
+| `torchtitan_ascend/overrides/` | [overrides/AGENTS.md](torchtitan_ascend/overrides/AGENTS.md) | `@override` + `Ascend<ModelClass>` 一一对应；函数内延迟导入 `torch_npu`/算子库；调用子模块而非裸读 `.weight`；构造期走 `torchtitan_ascend.device`。 |
+| `torchtitan_ascend/patches/` | [patches/AGENTS.md](torchtitan_ascend/patches/AGENTS.md) | 须经 SIG 准入并同步 `patches/README.md`；`_*.py` 私有补丁禁止顶层 `@patch`，改用 `@cache` 安装函数。 |
+| `torchtitan_ascend/experiments/` | [experiments/AGENTS.md](torchtitan_ascend/experiments/AGENTS.md) | 实验特性（`rl`、`graph_trainer`、`torchft`）及专用依赖自包含；公开 `models/`、`overrides/` 与 `recipes/models/` 不得反向依赖实验层。 |
+| `torchtitan_ascend_recipes/` | [torchtitan_ascend_recipes/AGENTS.md](torchtitan_ascend_recipes/AGENTS.md) | 唯一组装 `Trainer.Config` 的层；可选变换命名为 `apply_<功能>` 并隔离浅拷贝；禁在组件内直读 `os.environ`；提交前跑 `pre-commit`。 |
 
 ## 构建与验证
 
@@ -88,9 +96,9 @@ pre-commit run --all-files
 
 ### 硬件状态与生命周期
 
-- 硬件信息统一由 `torchtitan_ascend/device.py` 获取并在进程内缓存。模块通过 `require_device(...)` 声明型号限制，调用方无需传入张量或设备。
+- 硬件信息统一由 `torchtitan_ascend/device.py` 获取并在进程内缓存；模块不直接调用 `torch.npu.get_device_name`（由 `architecture-contracts` 检查）。模块通过 `require_device(...)` 声明型号限制，按型号分支选择算子参数时使用 `torchtitan_ascend.device.get_device_name()`，调用方无需传入张量或设备。
 - 型号限制在组件构造时检查；`forward`、`backward` 和卷积等计算方法只执行计算，不查询硬件状态或检查型号。
-- 沿用上游每个训练进程绑定 worker 设备的生命周期：先选择设备，再构造模型。包导入和配置生成保持硬件状态未初始化，支持具备所需依赖的 CPU 配置检查。
+- 沿用上游每个训练进程绑定 worker 设备的生命周期：先选择设备，再构造模型。包导入和配置生成保持硬件状态未初始化、不顶层导入 `torch_npu` 或可选算子扩展（由 `architecture-contracts` 静态检查）。
 - `require_device` 保持简单；调整时检查调用点、初始化时机和缓存行为，优先复用已有检查；新增独立行为契约时补充必要测试。
 - 通信、buffer 与运行状态须有明确的生命周期所有者，按实际异步使用关系创建和释放；底层进程级限制需显式表达，详见[启动生命周期](ARCHITECTURE.md#启动生命周期)。
 
@@ -98,7 +106,7 @@ pre-commit run --all-files
 
 - 源码补丁原则上不进入正常安装和发布；非 TorchTitan 依赖的基础能力阻塞可经 SIG 评审例外，源码补丁存放于根目录 `fixes/`。仅在对应版本安装文档中说明应用步骤。
 - 局部运行时补丁存放于 `torchtitan_ascend/patches/`，新增 patch 必须经 SIG 评审。准入、验收、维护责任和退出条件统一遵循[补丁策略](docs/maintenance.md#补丁准入与退出)，不得以补丁绕过架构边界。
-- 运行时补丁按实际修改的子系统归类。新增、移动或删除补丁时，同步更新 [patches/README.md](torchtitan_ascend/patches/README.md)。
+- 运行时补丁按实际修改的子系统归类。新增、移动或删除补丁时，同步更新 [patches/README.md](torchtitan_ascend/patches/README.md)（公开补丁文档与私有补丁顶层隔离由 `architecture-contracts` 钩子自动校验）。
 - 现有补丁须按维护策略逐项审查，核实来源、必要性与评审记录，不自动获准进入新发布。
 - 基线选择、升级与发布统一遵循[升级策略](docs/maintenance.md#候选与升级节奏)和[发布流程](docs/maintenance.md#6-发布与回退)。
 

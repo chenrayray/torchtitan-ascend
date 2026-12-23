@@ -26,9 +26,8 @@ from torch.distributed._functional_collectives import all_to_all_single, wait_te
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.tensor import DTensor, Shard
 
-from torchtitan.components.optim import Adam
+from torchtitan.components.optim import Adam, OptimizersContainer
 from torchtitan.config import derive, override
-from torchtitan.config.parallelism import ParallelismConfig
 
 from torchtitan_ascend.models.qwen3_8_flash_next.embedding import (
     NGramEmbedding,
@@ -312,13 +311,10 @@ class HostVocabAdam(Adam):
             ledger.clear()
 
 
-def npu_host_ple_optimizer(model, parallelism: ParallelismConfig, lr: float) -> Any:
-    """Flash-Next optimizer with the host-resident vocabulary-parallel PLE."""
-    from torchtitan_ascend_recipes.models.qwen3_8_flash_next import (
-        make_dist_muon_optimizer,
-    )
-
-    optimizer = make_dist_muon_optimizer(model, parallelism=parallelism, lr=lr)
+def npu_host_ple_optimizer(
+    optimizer: OptimizersContainer.Config,
+) -> OptimizersContainer.Config:
+    """Replace the PLE table Adam entry with host-resident sparse Adam."""
     replacements = []
     for opt in optimizer.optimizers:
         if not isinstance(opt, Adam.Config):

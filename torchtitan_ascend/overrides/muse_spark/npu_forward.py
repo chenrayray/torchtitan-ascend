@@ -14,7 +14,6 @@ from __future__ import annotations
 import spmd_types as spmd
 import torch
 import torch.nn.functional as F
-import torch_npu
 
 from torchtitan.models.common.moe.token_dispatcher import (
     AllToAllDispatchMetadata,
@@ -36,6 +35,8 @@ def _local(tensor: torch.Tensor) -> torch.Tensor:
 def _npu_grouped_matmul(
     rows: torch.Tensor, weight_in_out: torch.Tensor, offsets: torch.Tensor
 ) -> torch.Tensor:
+    import torch_npu
+
     return torch_npu.npu_grouped_matmul(
         [rows],
         [weight_in_out],

@@ -1,16 +1,23 @@
 # SPDX-License-Identifier: BSD-3-Clause
+import importlib
 import logging
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import cast
+from typing import Any, cast
 
 import torch.distributed as dist
-import torch_npu
 from torchtitan.config import derive, override
 from torchtitan.observability.profiler import Profiler
 
 logger = logging.getLogger(__name__)
+torch_npu: Any = None
+
+
+def _get_torch_npu() -> Any:
+    if torch_npu is not None:
+        return torch_npu
+    return importlib.import_module("torch_npu")
 
 
 class NPUProfiler(Profiler):
@@ -119,22 +126,23 @@ class NPUProfiler(Profiler):
                 trace_dir,
             )
 
-        activities = [torch_npu.profiler.ProfilerActivity.NPU]
+        npu = _get_torch_npu()
+        activities = [npu.profiler.ProfilerActivity.NPU]
         if cfg.with_cpu:
-            activities.append(torch_npu.profiler.ProfilerActivity.CPU)
+            activities.append(npu.profiler.ProfilerActivity.CPU)
 
         profiler_level = {
-            "level0": torch_npu.profiler.ProfilerLevel.Level0,
-            "level1": torch_npu.profiler.ProfilerLevel.Level1,
-            "level2": torch_npu.profiler.ProfilerLevel.Level2,
+            "level0": npu.profiler.ProfilerLevel.Level0,
+            "level1": npu.profiler.ProfilerLevel.Level1,
+            "level2": npu.profiler.ProfilerLevel.Level2,
         }[cfg.level]
 
         aic_metrics = {
-            "PipeUtilization": torch_npu.profiler.AiCMetrics.PipeUtilization,
-            "ArithmeticUtilization": torch_npu.profiler.AiCMetrics.ArithmeticUtilization,
+            "PipeUtilization": npu.profiler.AiCMetrics.PipeUtilization,
+            "ArithmeticUtilization": npu.profiler.AiCMetrics.ArithmeticUtilization,
         }[cfg.aic_metrics_type]
 
-        profile_schedule = torch_npu.profiler.schedule(
+        profile_schedule = npu.profiler.schedule(
             wait=wait, warmup=warmup, active=active, **additional_params
         )
         # Align the initial schedule lookup with the restored global step.
@@ -147,16 +155,16 @@ class NPUProfiler(Profiler):
 
             profile_schedule = resumed_schedule
 
-        prof = torch_npu.profiler.profile(
+        prof = npu.profiler.profile(
             activities=activities,
             schedule=profile_schedule,
-            on_trace_ready=torch_npu.profiler.tensorboard_trace_handler(
+            on_trace_ready=npu.profiler.tensorboard_trace_handler(
                 trace_dir, worker_name=f"rank{rank}", analyse_flag=cfg.analyse_flag
             ),
             record_shapes=cfg.record_shapes,
             with_stack=cfg.with_stack,
             profile_memory=cfg.profile_memory,
-            experimental_config=torch_npu.profiler._ExperimentalConfig(
+            experimental_config=npu.profiler._ExperimentalConfig(
                 profiler_level=profiler_level,
                 aic_metrics=aic_metrics,
                 data_simplification=cfg.data_simplification,

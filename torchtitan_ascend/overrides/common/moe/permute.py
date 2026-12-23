@@ -2,7 +2,6 @@
 """Ascend token permutation and unpermutation with fused NPU operators."""
 
 import torch
-import torch_npu
 
 
 def permute(
@@ -23,6 +22,8 @@ def permute(
         sorted_indices: Full inverse mapping of shape [T*K], used by unpermute.
             For the second EP permutation, K=1 and IDs refer to local experts.
     """
+    import torch_npu
+
     return torch_npu.npu_moe_token_permute(
         tokens, indices, num_out_tokens=num_out_tokens
     )
@@ -49,6 +50,8 @@ def unpermute(
     Returns:
         unpermuted_tokens: Tokens restored to original order.
     """
+    import torch_npu
+
     token_dtype = permuted_tokens.dtype
     if probs is not None and not allow_mixed_dtype:
         permuted_tokens = permuted_tokens.to(probs.dtype)

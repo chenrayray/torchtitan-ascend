@@ -13,7 +13,6 @@ import logging
 from typing import TYPE_CHECKING
 
 import torch
-import torch_npu
 from torch.distributed._composable.fsdp.fully_shard import FSDPModule
 from torchtitan.models.common.moe import MoE
 
@@ -99,6 +98,8 @@ class StepRecovery:
             self._reset_auxiliary_state()
             # Best-effort: first sync after recovery can surface aborted pre-stop tasks (FORCE STOP 107022).
             try:
+                import torch_npu
+
                 torch_npu.npu.empty_cache()
             except RuntimeError as cache_error:
                 logger.warning(

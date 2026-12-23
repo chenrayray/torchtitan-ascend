@@ -12,7 +12,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
-from torch_npu import npu_rotary_mul as _npu_rotary_mul
 from torchtitan.config import derive, override
 from torchtitan.models.common.rope import (
     _maybe_check_max_pos,
@@ -28,7 +27,9 @@ def _rotary_kernel(
     x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, mode: str
 ) -> torch.Tensor:
     """``npu_rotary_mul`` needs 4-D input and computes in the input dtype (bf16 rounding)."""
-    return _npu_rotary_mul(
+    from torch_npu import npu_rotary_mul
+
+    return npu_rotary_mul(
         x.unsqueeze(0),
         cos.to(x.dtype).unsqueeze(0),
         sin.to(x.dtype).unsqueeze(0),

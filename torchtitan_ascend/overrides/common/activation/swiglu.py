@@ -11,7 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
-from torch_npu import npu_swiglu
 from torchtitan.config import derive, override
 from torchtitan.models.common.activation import BinaryActivationFn, SwiGLU
 
@@ -32,6 +31,8 @@ class AscendSwiGLU(BinaryActivationFn):
         *,
         offsets: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        from torch_npu import npu_swiglu
+
         return npu_swiglu(gate_up.flatten(-2).contiguous(), dim=-1)
 
     def _activation_fn(self, gate: torch.Tensor, up: torch.Tensor, /) -> torch.Tensor:

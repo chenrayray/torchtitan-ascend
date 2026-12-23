@@ -7,36 +7,21 @@ from types import ModuleType
 
 import pytest
 import torch
+from torchtitan.config import derive
+from torchtitan.config.override import apply_overrides, OverrideConfig
+from torchtitan.config.parallelism import ParallelismConfig
+from torchtitan.models.common.rope import ComplexRoPE
 
-
-def _unavailable_npu_rotary_mul(*args, **kwargs):
-    raise NotImplementedError("npu_rotary_mul requires a real torch_npu installation")
-
-
-_npu_stub = ModuleType("torch_npu")
-_npu_stub.npu_rotary_mul = _unavailable_npu_rotary_mul
-sys.modules.setdefault("torch_npu", _npu_stub)
-
-from torchtitan.config import derive  # noqa: E402
-from torchtitan.config.override import apply_overrides, OverrideConfig  # noqa: E402
-from torchtitan.config.parallelism import ParallelismConfig  # noqa: E402
-from torchtitan.models.common.rope import ComplexRoPE  # noqa: E402
-
-from torchtitan_ascend.models.deepseek_v4_1 import build_model_config  # noqa: E402
-from torchtitan_ascend.overrides.common import rope as common_rope  # noqa: E402
-from torchtitan_ascend.overrides.common.norm import (  # noqa: E402
-    AscendRMSNorm,
-    npu_rmsnorm,
-)
-from torchtitan_ascend.overrides.common.rope import (  # noqa: E402
+from torchtitan_ascend.models.deepseek_v4_1 import build_model_config
+from torchtitan_ascend.overrides.common import rope as common_rope
+from torchtitan_ascend.overrides.common.norm import AscendRMSNorm, npu_rmsnorm
+from torchtitan_ascend.overrides.common.rope import (
     AscendComplexRoPE,
     npu_real_cache_rope,
 )
-from torchtitan_ascend.overrides.deepseek_v4_1 import csa, partial_rotary  # noqa: E402
-from torchtitan_ascend.overrides.deepseek_v4_1.csa import (  # noqa: E402
-    npu_csa_with_indexer_kl,
-)
-from torchtitan_ascend.overrides.deepseek_v4_1.partial_rotary import (  # noqa: E402
+from torchtitan_ascend.overrides.deepseek_v4_1 import csa, partial_rotary
+from torchtitan_ascend.overrides.deepseek_v4_1.csa import npu_csa_with_indexer_kl
+from torchtitan_ascend.overrides.deepseek_v4_1.partial_rotary import (
     AscendPartialRotaryRoPE,
     npu_partial_rotary_rope,
 )
@@ -117,7 +102,9 @@ def fake_ops(monkeypatch):
 @pytest.fixture
 def fake_rotary(monkeypatch):
     rotary = _FakeRotaryMul()
-    monkeypatch.setattr(common_rope, "_npu_rotary_mul", rotary)
+    fake_torch_npu = ModuleType("torch_npu")
+    fake_torch_npu.npu_rotary_mul = rotary  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "torch_npu", fake_torch_npu)
     monkeypatch.setattr(common_rope, "require_device", lambda *args, **kwargs: None)
     return rotary
 

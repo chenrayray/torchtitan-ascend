@@ -26,6 +26,12 @@ repos:
         entry: python pre-commit/insert_license.py
         language: python
         files: \.py$
+    -   id: architecture-contracts
+        name: architecture-contracts (layer imports, AST rules, and patch isolation)
+        entry: python pre-commit/check_architecture.py
+        language: python
+        pass_filenames: false
+        files: ^(torchtitan_ascend|torchtitan_ascend_recipes|pre-commit)/
 
 -   repo: https://gitcode.com/gh_mirrors/fl/flake8
     rev: 34cbf8ef3950f43d09b85e2e45c15ae5717dc37b

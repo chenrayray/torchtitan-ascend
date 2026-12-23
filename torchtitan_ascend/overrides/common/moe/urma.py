@@ -4,8 +4,6 @@
 from dataclasses import dataclass
 
 import torch
-import torch_npu
-from deep_ep_experimental.ep_gmm_fused import alltoallv_gmm, gmm_alltoallv
 from torchtitan.config import derive, override
 from torchtitan.models.common.moe import RoutedExperts
 
@@ -24,6 +22,8 @@ def dispatch_gmm(
     ep_size: int,
     received_rows: int,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    from deep_ep_experimental.ep_gmm_fused import alltoallv_gmm
+
     # Both outputs are fresh. Keep the exported rows for the local weight gradient.
     return alltoallv_gmm(
         x.contiguous(),
@@ -53,6 +53,8 @@ def gmm_combine(
     ep_size: int,
     output_rows: int,
 ) -> torch.Tensor:
+    from deep_ep_experimental.ep_gmm_fused import gmm_alltoallv
+
     out = x.new_empty((output_rows, weight.shape[2]))
     return gmm_alltoallv(
         x.contiguous(),
@@ -71,6 +73,8 @@ def _combine_fake(x, weight, send, recv, ep_size, output_rows):
 
 
 def _weight_grad(x_RI, dy_RO, recv, ep_size):
+    import torch_npu
+
     counts_E = recv.reshape(ep_size, -1).sum(0)
     return torch_npu.npu_grouped_matmul(
         [x_RI.T],

@@ -2,8 +2,6 @@
 """Fused FP32 interleaved RoPE with strided inputs and broadcast coefficients."""
 
 import torch
-
-import torch_npu
 import triton
 import triton.language as tl
 
@@ -67,6 +65,8 @@ def rotate(x, coeff, inverse):
 
     if x.is_neg():
         x = x.resolve_neg()
+    import torch_npu
+
     # Blocked NPU formats hide physical tiles from torch.stride().
     if torch_npu.get_npu_format(x) not in (torch_npu.Format.ND, torch_npu.Format.NCHW):
         x = torch_npu.npu_format_cast(x, torch_npu.Format.ND)

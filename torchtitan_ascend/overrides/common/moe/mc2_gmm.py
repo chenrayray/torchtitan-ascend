@@ -14,7 +14,6 @@ from weakref import WeakKeyDictionary, WeakSet
 import torch
 import spmd_types as spmd  # usort: skip  # must import after torch on NPU
 import torch.distributed as dist
-import torch_npu
 from torch._subclasses.fake_tensor import FakeTensor
 from torch.distributed import _functional_collectives as funcol
 from torch.distributed.distributed_c10d import _resolve_process_group
@@ -239,6 +238,8 @@ else:
         transpose_weight,
         permute_out_flag,
     ):
+        import torch_npu
+
         return torch_npu.npu_alltoallv_gmm(
             inputs,
             weights,
@@ -295,6 +296,8 @@ else:
         shared_weight,
         transpose_weight,
     ):
+        import torch_npu
+
         return torch_npu.npu_gmm_alltoallv(
             inputs,
             weights,
@@ -537,6 +540,8 @@ class AllToAllGroupedMatmul(torch.autograd.Function):
         send_counts = metadata.send_counts_cpu.tolist()
         recv_counts = metadata.recv_counts_cpu.tolist()
 
+        import torch_npu
+
         output, shared_output, permute_output = torch_npu.npu_alltoallv_gmm(
             inputs,
             weights,
@@ -581,6 +586,8 @@ class AllToAllGroupedMatmul(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, *grad_output):
+        import torch_npu
+
         output_grad, shared_output_grad = grad_output
         if ctx.graph_mode:
             (
@@ -765,6 +772,8 @@ class GroupedMatmulAllToAll(torch.autograd.Function):
         send_counts = metadata.recv_counts_cpu.tolist()
         recv_counts = metadata.send_counts_cpu.tolist()
 
+        import torch_npu
+
         output, shared_output = torch_npu.npu_gmm_alltoallv(
             inputs,
             weights,
@@ -786,6 +795,8 @@ class GroupedMatmulAllToAll(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, *grad_output):
+        import torch_npu
+
         output_grad, shared_output_grad = grad_output
         if ctx.graph_mode:
             (

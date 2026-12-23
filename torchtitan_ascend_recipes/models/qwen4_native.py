@@ -43,6 +43,7 @@ from torchtitan_ascend.overrides.qwen4_native import (
     host_vp_ngram_embedding,
     npu_host_ple_optimizer,
 )
+from torchtitan_ascend_recipes.models.qwen3_8_flash_next import make_dist_muon_optimizer
 
 
 def apply_npu_adapter(config: Trainer.Config) -> None:
@@ -84,7 +85,9 @@ def qwen4_35b_a3b(
     )
     model.local_compile_regions = []
     enable_qsa_fusion(model)
-    optimizer = npu_host_ple_optimizer(model, parallelism, lr)
+    optimizer = npu_host_ple_optimizer(
+        make_dist_muon_optimizer(model, parallelism=parallelism, lr=lr)
+    )
     config = Trainer.Config(
         model=model,
         parallelism=parallelism,
