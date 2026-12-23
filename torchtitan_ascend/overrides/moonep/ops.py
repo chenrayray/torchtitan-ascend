@@ -2,38 +2,23 @@
 # All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
 # Adapted from pytorch/torchtitan PR #4751. See LICENSE.
-"""Ordered MoonEP operations retained across activation checkpoint replay."""
+"""MoonEP expert computation and replay.
 
-from collections.abc import Callable
-from dataclasses import dataclass
+T: input tokens, S: padded capacity, R: dispatched rows, D: model width,
+F: expert width, K: top-k, E: experts, G: local home and prefetch groups,
+P: all plan groups. W13 stores the gate and up projections together.
+"""
 
 import torch
+import torch.nn.functional as functional
 import torch_remat as remat
-from torch import Tensor
 
-from torchtitan_ascend.overrides.common.gmm import weight_grad
-
-from .gmm import rows_mm
-from .runtime import current_runtime
+from .gmm import rows_mm, weight_grad
 
 
-@dataclass
-class _Plan:
-    comm_plan: object
-    num_valid_rows: Tensor
-    activation: Callable[..., Tensor] | None = None
-    weight_projections: tuple = ()
-
-
-_plans: dict[int, _Plan] = {}
-_next_plan_id = 0
-
-
-def _clear_tail(rows, num_valid_rows):
+def _clear_tail(rows, tail_mask):
     # masked_fill also removes NaN/Inf in undefined storage (multiplying by 0 does not).
-    return rows.masked_fill(
-        torch.arange(rows.shape[0], device=rows.device)[:, None] >= num_valid_rows, 0
-    )
+    return rows.masked_fill(tail_mask[:, None], 0)
 
 
 def _validate_plan(
@@ -67,26 +52,18 @@ def _validate_plan(
         )
 
 
-@torch.library.custom_op("ascend_moonep::dispatch", mutates_args=())
-def _dispatch(
-    source_input: Tensor,
-    topk_scores: Tensor,
-    topk_expert_ids: Tensor,
-    tokens_per_expert: Tensor,
-) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    global _next_plan_id
-    if _plans:
-        raise RuntimeError(
-            "Combine the outstanding MoonEP dispatch before starting another"
-        )
-    runtime = current_runtime()
+def dispatch_tokens(
+    runtime, source_input, topk_scores, topk_expert_ids, tokens_per_expert
+):
+    """Own the dispatch results before another layer reuses the SHMEM views."""
     dispatched_input, route_weights, full_group_end_offsets, comm_plan = runtime.call(
         "dispatch",
-        source_input,
-        topk_scores,
-        topk_expert_ids,
-        tokens_per_expert,
-        zero_copy=False,
+        source_input.contiguous(),
+        topk_scores.float().contiguous(),
+        topk_expert_ids.int().contiguous(),
+        tokens_per_expert.int().contiguous(),
+        zero_copy=True,
+        router_weights_zero_copy=True,
     )
     if runtime.communication_options.get("validate_routing"):
         _validate_plan(
@@ -96,380 +73,240 @@ def _dispatch(
             runtime.num_local_experts,
             runtime.num_experts,
         )
-    # Ascend returns global [E+B] ends, but GEMM only reads local home rows and slots.
+    # Weight reads use the global projection, with zero tokens on remote homes.
+    # Own the offsets before padding so the plan's valid row count stays intact.
+    projection_ends = full_group_end_offsets.to(torch.int64, copy=True)
+    projection_ends[-1] = dispatched_input.shape[0]
+    # Activation and dW use only the compact home and slot groups.
     home_group_start = runtime.ep_rank * runtime.num_local_experts
     group_end_offsets = torch.cat(
         (
-            full_group_end_offsets[
+            projection_ends[
                 home_group_start : home_group_start + runtime.num_local_experts
             ],
-            full_group_end_offsets[runtime.num_experts :],
+            projection_ends[runtime.num_experts :],
         )
     )
-    group_end_offsets[-1] = dispatched_input.shape[0]
-    _next_plan_id += 1
-    _plans[_next_plan_id] = _Plan(comm_plan, full_group_end_offsets[-1])
-    dispatched_input = _clear_tail(dispatched_input, full_group_end_offsets[-1])
-    route_weights = _clear_tail(
-        route_weights[:, None], full_group_end_offsets[-1]
-    ).flatten()
+    # Own both results before the next dispatch overwrites symmetric storage.
+    tail_mask = (
+        torch.arange(dispatched_input.shape[0], device=dispatched_input.device)
+        >= full_group_end_offsets[-1]
+    )
     return (
-        dispatched_input,
-        route_weights,
+        _clear_tail(dispatched_input, tail_mask),
+        route_weights.masked_fill(tail_mask, 0),
         group_end_offsets,
-        torch.tensor([_next_plan_id], device="cpu"),
+        projection_ends,
+        comm_plan,
+        tail_mask,
     )
 
 
-def _dispatch_setup(ctx, inputs, output):
-    ctx.plan_state = _plans.get(int(output[3]))
-    ctx.mark_non_differentiable(output[2], output[3])
-    ctx.set_materialize_grads(False)
+def combine_tokens(runtime, *, routed_output_RD, metadata, dtype):
+    """Combine weighted expert outputs and remove static padding."""
+    combined_SD = runtime.call(
+        "combine", plan=metadata.comm_plan, hidden_nvsh=routed_output_RD
+    )[0]
+    return combined_SD[: metadata.num_tokens].to(dtype)
 
 
-def _dispatch_backward(ctx, grad_dispatched_input, grad_route_weights, *_):
-    grad_source_input, grad_topk_scores, _ = current_runtime().call(
-        "combine",
-        plan=ctx.plan_state.comm_plan,
-        hidden_nvsh=grad_dispatched_input.contiguous(),
-        route_weights_nvs=None
-        if grad_route_weights is None
-        else grad_route_weights.float().contiguous(),
-    )
-    return grad_source_input, grad_topk_scores, None, None
+def _project(rows, weight, projection_ends_P, tail_R, *, transpose=True):
+    output = rows_mm(rows, weight, projection_ends_P, transpose=transpose)
+    # GEMM returns fresh storage. Clear undefined tail rows without a second matrix.
+    return output.masked_fill_(tail_R[:, None], 0)
 
 
-@torch.library.custom_op("ascend_moonep::experts", mutates_args=())
-def _experts(
-    dispatched_input: Tensor,
-    route_weights: Tensor,
-    w13_weight: Tensor,
-    w2_weight: Tensor,
-    group_end_offsets: Tensor,
-    plan_id: Tensor,
-) -> tuple[Tensor, Tensor, Tensor]:
-    plan_state = _plans[int(plan_id)]
-    current_runtime().trace("experts.forward.begin")
-    assert plan_state.activation is not None
-    prefetched_weights = current_runtime().prefetch(
-        plan_state.comm_plan, plan_state.weight_projections
-    )
-    w13_projection = next(prefetched_weights)
-    gate_up_features = _clear_tail(
-        rows_mm(dispatched_input, w13_projection, group_end_offsets),
-        plan_state.num_valid_rows,
-    )
-    activated_features = plan_state.activation(
-        gate_up_features.unflatten(-1, (2, -1)), offsets=group_end_offsets
-    )
-    expert_output = _clear_tail(
-        rows_mm(activated_features, next(prefetched_weights), group_end_offsets),
-        plan_state.num_valid_rows,
-    )
-    current_runtime().trace("experts.forward.end")
-    return (
-        (expert_output.float() * route_weights[:, None]).to(dispatched_input.dtype),
-        gate_up_features,
-        expert_output,
-    )
+def _route_grad(grad_weighted_RD, output_RD):
+    # Finish the FP32 reduction before allocating the expert gradient.
+    return grad_weighted_RD.to(torch.float32, copy=True).mul_(output_RD).sum(-1)
 
 
-def _experts_setup(ctx, inputs, output):
-    (
-        dispatched_input,
-        route_weights,
-        w13_weight,
-        w2_weight,
-        group_end_offsets,
-        plan_id,
-    ) = inputs
-    ctx.plan_state = _plans.get(int(plan_id))
-    ctx.mark_non_differentiable(output[1], output[2])
-    ctx.set_materialize_grads(False)
-    ctx.save_for_backward(
-        dispatched_input,
-        route_weights,
-        output[1],
-        output[2],
-        w13_weight,
-        w2_weight,
-        group_end_offsets,
-    )
+class _MoonEP(torch.autograd.Function):
+    """Keep the communication plan per call, including interleaved PP microbatches."""
 
-
-def _experts_backward(ctx, grad_weighted_output, *_):
-    return (*_expert_grads(ctx, grad_weighted_output), None, None)
-
-
-def _expert_grads(ctx, grad_output, *, recompute_dispatch: bool = False):
-    grad_weighted_output = (
-        _combine_backward(ctx, grad_output)[0] if recompute_dispatch else grad_output
-    )
-    runtime = current_runtime()
-    runtime.trace("experts.backward.begin")
-    (
-        saved_input,
-        route_weights,
-        gate_up_features,
-        expert_output,
-        w13_weight,
-        w2_weight,
-        group_end_offsets,
-    ) = ctx.saved_tensors
-    dispatched_input = saved_input
-    plan_state = ctx.plan_state
-    if recompute_dispatch:
-        dispatched_input = _clear_tail(
-            runtime.call(
-                "dispatch",
-                saved_input.contiguous(),
-                plan=plan_state.comm_plan,
-                zero_copy=False,
-            )[0],
-            plan_state.num_valid_rows,
+    @staticmethod
+    def forward(
+        ctx,
+        dispatcher,
+        activation,
+        projections,
+        x_TD,
+        scores_TK,
+        ids_TK,
+        counts_E,
+        w13_E2FD,
+        w2_EDF,
+        recompute,
+    ):
+        runtime = dispatcher.runtime
+        runtime.stage_weights(projections)
+        dispatched_RD, _, metadata = dispatcher.dispatch(
+            x_TD, scores_TK, ids_TK, counts_E
         )
-    prefetched_weights = runtime.prefetch(
-        plan_state.comm_plan, tuple(reversed(plan_state.weight_projections))
-    )
-    w2_projection = next(prefetched_weights)
-    grad_weighted_output = _clear_tail(
-        grad_weighted_output.contiguous(), plan_state.num_valid_rows
-    )
-    gate_up_features = gate_up_features.detach().requires_grad_()
-    with torch.enable_grad():
-        activated_features = plan_state.activation(
-            gate_up_features.unflatten(-1, (2, -1)), offsets=group_end_offsets
+        plan = metadata.comm_plan
+        group_ends_G = metadata.group_end_offsets
+        projection_ends_P = metadata.projection_ends
+        tail_R = metadata.tail
+        ctx.runtime = runtime
+        ctx.projections = projections
+        ctx.activation = activation
+        ctx.plan = plan
+        ctx.weight_dtypes = (w13_E2FD.dtype, w2_EDF.dtype)
+        ctx.w13_shape = w13_E2FD.shape
+        ctx.num_tokens = x_TD.shape[0]
+        ctx.capacity = dispatcher.num_max_tokens_per_rank
+        ctx.redispatch = (
+            recompute or dispatcher.communication_options["recompute_dispatch"]
         )
-    grad_route_weights = (grad_weighted_output.float() * expert_output.float()).sum(-1)
-    # Match the forward BF16 cast: scale the output gradient before the down GEMM.
-    grad_expert_output = (grad_weighted_output.float() * route_weights[:, None]).to(
-        dispatched_input.dtype
-    )
-    grad_activated_features = _clear_tail(
-        rows_mm(grad_expert_output, w2_projection, group_end_offsets, transpose=False),
-        plan_state.num_valid_rows,
-    )
-    (grad_gate_up_features,) = torch.autograd.grad(
-        activated_features, gate_up_features, grad_activated_features
-    )
-    grouped_weight_grads = (
-        weight_grad(grad_gate_up_features, dispatched_input, group_end_offsets),
-        weight_grad(grad_expert_output, activated_features.detach(), group_end_offsets),
-    )
-    grad_dispatched_input = _clear_tail(
-        rows_mm(
-            grad_gate_up_features,
-            next(prefetched_weights),
-            group_end_offsets,
+        weights = runtime.prefetch(plan, projections)
+        gate_up_R2F = _project(dispatched_RD, next(weights), projection_ends_P, tail_R)
+        hidden_RF = activation(gate_up_R2F.unflatten(-1, (2, -1)), offsets=group_ends_G)
+        output_RD = _project(hidden_RF, next(weights), projection_ends_P, tail_R)
+        del hidden_RF
+        ctx.save_for_backward(
+            x_TD if ctx.redispatch else dispatched_RD,
+            metadata.route_weights,
+            group_ends_G,
+            projection_ends_P,
+            None if recompute else gate_up_R2F,
+            None if recompute else output_RD,
+            tail_R,
+        )
+        del gate_up_R2F
+        del dispatched_RD
+        weighted_RD = (output_RD * metadata.route_weights[:, None]).to(x_TD.dtype)
+        del output_RD
+        return dispatcher.combine(weighted_RD, metadata, x_TD)
+
+    @staticmethod
+    def backward(ctx, grad_output_TD):
+        runtime = ctx.runtime
+        *state, tail_R = ctx.saved_tensors
+
+        def dispatch(rows):
+            if ctx.num_tokens < ctx.capacity:
+                rows = functional.pad(rows, (0, 0, 0, ctx.capacity - ctx.num_tokens))
+            shard_RD = runtime.call(
+                "dispatch", rows.contiguous(), plan=ctx.plan, zero_copy=True
+            )[0]
+            return shard_RD.masked_fill(tail_R[:, None], 0)
+
+        # FSDP2 has restored this layer's parameters. Dispatch publishes both
+        # homes before prefetch, also when the original plan is reused.
+        runtime.stage_weights(ctx.projections)
+        grad_weighted_RD = dispatch(grad_output_TD)
+        saved, routes_R, group_ends_G, projection_ends_P, gate_up_R2F, output_RD = state
+        del state
+        dispatched_RD = dispatch(saved) if ctx.redispatch else saved
+        del saved
+        order = (
+            ctx.projections if gate_up_R2F is None else tuple(reversed(ctx.projections))
+        )
+        weights = runtime.prefetch(ctx.plan, order)
+        gate_up_projection = None
+        if gate_up_R2F is None:
+            gate_up_projection = next(weights)
+            gate_up_R2F = _project(
+                dispatched_RD, gate_up_projection, projection_ends_P, tail_R
+            )
+        gate_up_R2F = gate_up_R2F.detach().requires_grad_()
+        with torch.enable_grad():
+            hidden_RF = ctx.activation(
+                gate_up_R2F.unflatten(-1, (2, -1)), offsets=group_ends_G
+            )
+        down_projection = next(weights)
+        if output_RD is None:
+            output_RD = _project(
+                hidden_RF.detach(), down_projection, projection_ends_P, tail_R
+            )
+
+        grad_routes_R = _route_grad(grad_weighted_RD, output_RD)
+        del output_RD
+        grad_expert_RD = (grad_weighted_RD * routes_R[:, None]).to(dispatched_RD.dtype)
+        del grad_weighted_RD
+        grad_hidden_RF = _project(
+            grad_expert_RD, down_projection, projection_ends_P, tail_R, transpose=False
+        )
+        (grad_gate_up_R2F,) = torch.autograd.grad(
+            hidden_RF, gate_up_R2F, grad_hidden_RF
+        )
+        del grad_hidden_RF, gate_up_R2F
+        runtime.stage_grad(
+            0,
+            weight_grad(
+                grad_gate_up_R2F,
+                dispatched_RD,
+                group_ends_G,
+            ),
+        )
+        runtime.stage_grad(
+            1,
+            weight_grad(
+                grad_expert_RD,
+                hidden_RF.detach(),
+                group_ends_G,
+            ),
+        )
+        del dispatched_RD, hidden_RF, grad_expert_RD
+        if gate_up_projection is None:
+            gate_up_projection = next(weights)
+        grad_input_RD = _project(
+            grad_gate_up_R2F,
+            gate_up_projection,
+            projection_ends_P,
+            tail_R,
             transpose=False,
-        ),
-        plan_state.num_valid_rows,
-    )
-    input_grads = (grad_dispatched_input, grad_route_weights)
-    grad_w13_weight, grad_w2_weight = runtime.reduce(
-        plan_state.comm_plan,
-        grouped_weight_grads,
-        (w13_weight.dtype, w2_weight.dtype),
-    )
-    grad_w13_weight = grad_w13_weight.reshape(w13_weight.shape)
-    runtime.trace("experts.backward.end")
-    if recompute_dispatch:
-        input_grads = _dispatch_backward(ctx, *input_grads)[:2]
-    return *input_grads, grad_w13_weight, grad_w2_weight
-
-
-@torch.library.custom_op("ascend_moonep::combine", mutates_args=())
-def _combine(
-    weighted_expert_output: Tensor, plan_id: Tensor, will_backward: bool
-) -> Tensor:
-    plan_key = int(plan_id)
-    plan_state = _plans[plan_key] if will_backward else _plans.pop(plan_key)
-    return current_runtime().call(
-        "combine", plan=plan_state.comm_plan, hidden_nvsh=weighted_expert_output
-    )[0]
-
-
-def _combine_setup(ctx, inputs, output):
-    ctx.plan_state = _plans.pop(int(inputs[1]), None)
-
-
-def _combine_backward(ctx, grad_combined_output):
-    current_runtime().stage_weights(ctx.plan_state.weight_projections)
-    grad_weighted_output = current_runtime().call(
-        "dispatch",
-        grad_combined_output.contiguous(),
-        plan=ctx.plan_state.comm_plan,
-        zero_copy=False,
-    )[0]
-    return _clear_tail(grad_weighted_output, ctx.plan_state.num_valid_rows), None, None
-
-
-for _op, _backward, _setup in (
-    (_dispatch, _dispatch_backward, _dispatch_setup),
-    (_experts, _experts_backward, _experts_setup),
-    (_combine, _combine_backward, _combine_setup),
-):
-    _op.register_autograd(_backward, setup_context=_setup)
-    _op.register_effect(torch.library.EffectType.ORDERED)
-
-
-def dispatch_tokens(
-    source_input, topk_scores, topk_expert_ids, tokens_per_expert, region
-):
-    """Dispatch through a retained region with owned, nonaliasing outputs."""
-    outputs = remat.region(_dispatch, region, recompute=False)(
-        source_input.contiguous(),
-        topk_scores.float().contiguous(),
-        topk_expert_ids.int().contiguous(),
-        tokens_per_expert.int().contiguous(),
-    )
-    remat.recompute_needs_tensor(*outputs)
-    return outputs
+        )
+        del grad_gate_up_R2F
+        # Combine publishes both gradient slots before owners read peer shards.
+        grad_x_SD, grad_scores_SK, _ = runtime.call(
+            "combine",
+            plan=ctx.plan,
+            hidden_nvsh=grad_input_RD,
+            route_weights_nvs=grad_routes_R,
+        )
+        del grad_input_RD, grad_routes_R
+        grad_w13_E2FD, grad_w2_EDF = runtime.reduce(ctx.plan, ctx.weight_dtypes)
+        return (
+            None,
+            None,
+            None,
+            grad_x_SD[: ctx.num_tokens],
+            grad_scores_SK[: ctx.num_tokens],
+            None,
+            None,
+            grad_w13_E2FD.reshape(ctx.w13_shape),
+            grad_w2_EDF,
+            None,
+        )
 
 
 def routed_experts(
+    dispatcher,
+    *,
     activation,
-    weight_projections,
-    dispatched_input,
-    route_weights,
-    w13_weight,
-    w2_weight,
-    group_end_offsets,
-    plan_id,
+    projections,
+    x_TD,
+    scores_TK,
+    ids_TK,
+    counts_E,
+    w13_E2FD,
+    w2_EDF,
     region,
+    recompute,
 ):
-    """Evaluate and differentiate experts using shared pools, retaining gate/up activations."""
-    plan_state = _plans.get(int(plan_id))
-    if plan_state is not None:
-        plan_state.activation = activation
-        plan_state.weight_projections = weight_projections
-    weighted_expert_output, _, _ = remat.region(_experts, region, recompute=False)(
-        dispatched_input,
-        route_weights,
-        w13_weight,
-        w2_weight,
-        group_end_offsets,
-        plan_id,
+    """Checkpoint only the combined output. Replay local experts explicitly in backward."""
+    combined_TD = remat.region(_MoonEP.apply, region, recompute=False)(
+        dispatcher,
+        activation,
+        projections,
+        x_TD,
+        scores_TK,
+        ids_TK,
+        counts_E,
+        w13_E2FD,
+        w2_EDF,
+        recompute,
     )
-    remat.recompute_needs_tensor(weighted_expert_output)
-    return weighted_expert_output
-
-
-def combine_tokens(weighted_expert_output, plan_id, region):
-    """Sum routed outputs, retaining communication across checkpoint replay."""
-    will_backward = torch.is_grad_enabled() and weighted_expert_output.requires_grad
-    combined_output = remat.region(_combine, region, recompute=False)(
-        weighted_expert_output.contiguous(), plan_id, will_backward
-    )
-    remat.recompute_needs_tensor(combined_output)
-    return combined_output
-
-
-_expert_calls: dict[int, tuple] = {}
-
-
-@torch.library.custom_op("ascend_moonep::recomputed_experts", mutates_args=())
-def _recomputed_experts(
-    source_input: Tensor,
-    topk_scores: Tensor,
-    topk_expert_ids: Tensor,
-    tokens_per_expert: Tensor,
-    w13_weight: Tensor,
-    w2_weight: Tensor,
-    call_id: int,
-    will_backward: bool,
-) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
-    dispatched_input, route_weights, group_end_offsets, plan_id = _dispatch(
-        source_input, topk_scores, topk_expert_ids, tokens_per_expert
-    )
-    plan_state = _plans[int(plan_id)]
-    plan_state.activation, plan_state.weight_projections = _expert_calls[call_id]
-    weighted_expert_output, gate_up_features, expert_output = _experts(
-        dispatched_input,
-        route_weights,
-        w13_weight,
-        w2_weight,
-        group_end_offsets,
-        plan_id,
-    )
-    combined_output = _combine(weighted_expert_output, plan_id, will_backward)
-    return (
-        combined_output,
-        route_weights,
-        gate_up_features,
-        expert_output,
-        group_end_offsets,
-        plan_id,
-    )
-
-
-def _recomputed_setup(ctx, inputs, output):
-    source_input, _, _, _, w13_weight, w2_weight, _, _ = inputs
-    ctx.plan_state = _plans.pop(int(output[5]), None)
-    ctx.mark_non_differentiable(*output[1:])
-    ctx.set_materialize_grads(False)
-    ctx.save_for_backward(
-        source_input, output[1], output[2], output[3], w13_weight, w2_weight, output[4]
-    )
-
-
-def _recomputed_backward(ctx, grad_combined_output, *_):
-    (
-        grad_source_input,
-        grad_topk_scores,
-        grad_w13_weight,
-        grad_w2_weight,
-    ) = _expert_grads(ctx, grad_combined_output, recompute_dispatch=True)
-    return (
-        grad_source_input,
-        grad_topk_scores,
-        None,
-        None,
-        grad_w13_weight,
-        grad_w2_weight,
-        None,
-        None,
-    )
-
-
-_recomputed_experts.register_autograd(
-    _recomputed_backward, setup_context=_recomputed_setup
-)
-_recomputed_experts.register_effect(torch.library.EffectType.ORDERED)
-
-
-def recomputed_experts(
-    activation,
-    weight_projections,
-    source_input,
-    topk_scores,
-    topk_expert_ids,
-    tokens_per_expert,
-    w13_weight,
-    w2_weight,
-    region,
-):
-    """Retain one ordered MoE region; only redispatch the saved source in backward."""
-    call_id = id(weight_projections)
-    _expert_calls[call_id] = (activation, weight_projections)
-    will_backward = torch.is_grad_enabled() and any(
-        tensor.requires_grad
-        for tensor in (source_input, topk_scores, w13_weight, w2_weight)
-    )
-    try:
-        combined_output, *_ = remat.region(
-            _recomputed_experts, region, recompute=False
-        )(
-            source_input.contiguous(),
-            topk_scores.float().contiguous(),
-            topk_expert_ids.int().contiguous(),
-            tokens_per_expert.int().contiguous(),
-            w13_weight,
-            w2_weight,
-            call_id,
-            will_backward,
-        )
-    finally:
-        _expert_calls.pop(call_id)
-    remat.recompute_needs_tensor(combined_output)
-    return combined_output
+    remat.recompute_needs_tensor(combined_TD)
+    return combined_TD

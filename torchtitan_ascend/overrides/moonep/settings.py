@@ -21,7 +21,6 @@ class MoonEPConfig:
     tokens_per_rank: int | None = None
     recompute_dispatch: bool = False
     validate_routing: bool = False
-    grad_publish: str = "collective"
     trace: bool = False
     trace_sync: bool = False
     allocation_diagnostics: bool = False
@@ -55,11 +54,6 @@ class MoonEPConfig:
                 )
         if type(self.comm_stream_priority) is not int:
             raise ValueError("MoonEP comm_stream_priority must be an integer")
-        if self.grad_publish not in ("collective", "shmem_host", "strong"):
-            raise ValueError(
-                "MoonEP grad_publish supports collective, shmem_host or strong; "
-                "native stream barrier is not public"
-            )
         if self.shmem_ip_port is not None:
             validate_endpoint(self.shmem_ip_port)
 

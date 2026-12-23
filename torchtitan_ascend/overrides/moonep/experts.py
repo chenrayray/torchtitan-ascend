@@ -10,7 +10,6 @@ from typing import Any, cast
 
 import torch
 import torch.nn.functional as functional
-import torch_remat as remat
 from torchtitan.config import derive, override
 from torchtitan.distributed.spmd_types import maybe_set_sparse_mesh
 from torchtitan.models.common.linear import GroupedLinear
@@ -28,9 +27,11 @@ from .settings import MoonEPConfig
 class MoonEPDispatchMetadata:
     """Retain each call's plan and original token count for combine."""
 
-    plan_id: torch.Tensor
+    comm_plan: Any
+    tail: torch.Tensor
     route_weights: torch.Tensor
     group_end_offsets: torch.Tensor
+    projection_ends: torch.Tensor
     num_tokens: int
 
 
@@ -40,7 +41,6 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
     num_experts: int
     top_k: int
     ep_mesh: Any
-    remat_region_name: Callable[[str], str]
 
     @dataclass(kw_only=True, slots=True)
     class Config(BaseEPTokenDispatcher.Config, MoonEPConfig):
@@ -150,21 +150,25 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
             dispatched_input,
             route_weights,
             group_end_offsets,
-            plan_id,
+            projection_ends,
+            comm_plan,
+            tail,
         ) = ops.dispatch_tokens(
+            self.runtime,
             source_input,
             topk_scores,
             topk_expert_ids,
             tokens_per_expert,
-            self.remat_region_name("ep_communication.dispatch"),
         )
         return (
             dispatched_input,
             group_end_offsets.diff(prepend=group_end_offsets.new_zeros(1)),
             MoonEPDispatchMetadata(
-                plan_id,
+                comm_plan,
+                tail,
                 route_weights,
                 group_end_offsets,
+                projection_ends,
                 num_tokens,
             ),
         )
@@ -172,10 +176,11 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
     def combine(self, routed_output_RD, metadata, x_TD):  # noqa: N803
         """Combine already weighted expert outputs and remove static padding."""
         return ops.combine_tokens(
-            routed_output_RD,
-            metadata.plan_id,
-            self.remat_region_name("ep_communication.combine"),
-        )[: metadata.num_tokens].to(x_TD.dtype)
+            self.runtime,
+            routed_output_RD=routed_output_RD,
+            metadata=metadata,
+            dtype=x_TD.dtype,
+        )
 
 
 class MoonEPRoutedExperts(RoutedExperts):
@@ -185,6 +190,8 @@ class MoonEPRoutedExperts(RoutedExperts):
     w2: GroupedLinear
     token_dispatcher: MoonEPTokenDispatcher
     activation_fn: Callable
+    _remat_module_fqn: str
+    remat_should_recompute: Callable[[str], bool]
     remat_region_name: Callable[[str], str]
     weight_projections: tuple
 
@@ -229,40 +236,21 @@ class MoonEPRoutedExperts(RoutedExperts):
         padding_mask_T=None,  # noqa: N803
     ):
         del padding_mask_T
-        if not remat.is_recomputing():
-            runtime = self.token_dispatcher.runtime
-            assert runtime is not None
-            runtime.stage_weights(self.weight_projections)
-        if self.token_dispatcher.communication_options["recompute_dispatch"]:
-            dispatch_inputs = self.token_dispatcher._prepare_dispatch(
-                x_TD, topk_scores_TK, topk_expert_ids_TK, num_local_tokens_per_expert_E
-            )
-            with maybe_set_sparse_mesh():
-                combined_output = ops.recomputed_experts(
-                    self.activation_fn,
-                    self.weight_projections,
-                    *dispatch_inputs,
-                    local_weight(self.w13.weight),
-                    local_weight(self.w2.weight),
-                    self.remat_region_name("moonep_experts"),
-                )
-            return combined_output[: x_TD.shape[0]].to(x_TD.dtype)
-        dispatched_input, _, metadata = self.token_dispatcher.dispatch(
-            x_TD, topk_scores_TK, topk_expert_ids_TK, num_local_tokens_per_expert_E
-        )
         with maybe_set_sparse_mesh():
-            weighted_expert_output = ops.routed_experts(
-                self.activation_fn,
-                self.weight_projections,
-                dispatched_input,
-                metadata.route_weights,
-                local_weight(self.w13.weight),
-                local_weight(self.w2.weight),
-                metadata.group_end_offsets,
-                metadata.plan_id,
-                self.remat_region_name("moonep_experts"),
+            return ops.routed_experts(
+                self.token_dispatcher,
+                activation=self.activation_fn,
+                projections=self.weight_projections,
+                x_TD=x_TD,
+                scores_TK=topk_scores_TK,
+                ids_TK=topk_expert_ids_TK,
+                counts_E=num_local_tokens_per_expert_E,
+                w13_E2FD=local_weight(self.w13.weight),
+                w2_EDF=local_weight(self.w2.weight),
+                region=self.remat_region_name("moonep_experts"),
+                recompute=bool(self._remat_module_fqn)
+                and self.remat_should_recompute("moonep_experts"),
             )
-        return self.token_dispatcher.combine(weighted_expert_output, metadata, x_TD)
 
 
 @override(

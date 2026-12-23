@@ -235,7 +235,7 @@ def kimi_k3_debugmodel_w4a8_npu(
 def kimi_k3_7b_moonep(
     *, parallelism: ParallelismConfig | None = None, attn_backend: str = "varlen"
 ) -> MoonEPTrainer.Config:
-    """Build the same 7B model and optimizer with resident Ascend MoonEP experts."""
+    """Build the same 7B model and optimizer with MoonEP expert transport."""
     if parallelism is None:
         parallelism = ParallelismConfig(
             expert_parallel_degree=2, data_parallel_shard_degree=2

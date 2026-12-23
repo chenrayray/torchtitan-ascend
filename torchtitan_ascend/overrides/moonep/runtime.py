@@ -8,7 +8,7 @@ import logging
 import os
 import socket
 import time
-from types import SimpleNamespace
+from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
@@ -27,28 +27,23 @@ def local_weight(weight):
     return weight.to_local() if isinstance(weight, DTensor) else weight
 
 
-def _projection(full_projection, **kwargs):
-    from moonep.buffer import projection_home_slice, projection_slot_slice
+@dataclass
+class _ProjectionPool:
+    """One pair of communication slots per projection, shared across layers."""
 
-    home, slots = projection_home_slice(full_projection), projection_slot_slice(
-        full_projection
-    )
-    num_elements_per_group = home.shape[1] * home.shape[2]
-    group_indices = torch.cat(
-        tuple(
-            torch.arange(group_slice.shape[0], device=group_slice.device)
-            + (group_slice.storage_offset() - full_projection.storage_offset())
-            // num_elements_per_group
-            for group_slice in (home, slots)
-        )
-    )
-    return SimpleNamespace(
-        full_projection=full_projection,
-        home=home,
-        slots=slots,
-        group_indices=group_indices,
-        **kwargs,
-    )
+    weights: torch.Tensor
+    grads: torch.Tensor
+    grad_home: torch.Tensor
+    full_grad: torch.Tensor
+    reduce_buffer: torch.Tensor
+
+
+@dataclass
+class _Projection:
+    home: torch.Tensor
+    pool: _ProjectionPool
+    full_weight: torch.Tensor
+    source: Any = None
 
 
 def _fingerprint(state_value):
@@ -197,7 +192,7 @@ class MoonEPRuntime:
         self.num_experts = num_experts
         self.num_local_experts = num_experts // ep_group.size()
         self.weight_projections = []
-        self.gradient_pools = []
+        self.pools: list[_ProjectionPool] = []
         self.buffer: Any = None
         self.owns_heap = self.started = self.closed = self.incomplete = False
 
@@ -212,7 +207,12 @@ class MoonEPRuntime:
                 )
             return
         from moonep import Buffer, ShmemRuntime
-        from moonep.buffer import create_full_grad_and_reduce_buffer, create_full_weight
+        from moonep.buffer import (
+            create_full_grad_and_reduce_buffer,
+            create_full_weight,
+            projection_home_slice,
+            projection_slot_slice,
+        )
 
         if ShmemRuntime.is_initialized():
             raise RuntimeError("MoonEP requires ownership of the process SHMEM runtime")
@@ -271,18 +271,26 @@ class MoonEPRuntime:
                 zero.expand(num_experts, *shape),
                 zero.expand(ranks, slots, *shape),
             )
-            projection = _projection(weight)
-            pool = _projection(grad, reduce_carrier=reduce_buffer)
-            self.weight_projections.append(projection)
-            self.gradient_pools.append(pool)
-            self.describe("weight", projection.home, projection.slots)
-            self.describe("gradient", pool.home, pool.slots)
+            # Only home and slot slices are mapped. Keep the original reduce
+            # carrier for communication, even though it aliases the same slots.
+            pool = _ProjectionPool(
+                weights=projection_slot_slice(weight),
+                grads=projection_slot_slice(grad),
+                grad_home=projection_home_slice(grad),
+                full_grad=grad,
+                reduce_buffer=reduce_buffer,
+            )
+            home = projection_home_slice(weight)
+            self.pools.append(pool)
+            self.weight_projections.append(_Projection(home, pool, weight))
+            self.describe("weight", home, pool.weights)
+            self.describe("gradient", pool.grad_home, pool.grads)
         self.incomplete = False
 
     def bind(self, w13, w2):
         """Reference modules, never a gathered Parameter that FSDP2 may replace."""
         return tuple(
-            SimpleNamespace(**vars(projection), source=source)
+            replace(projection, source=source)
             for projection, source in zip(
                 self.weight_projections, (w13, w2), strict=True
             )
@@ -391,55 +399,32 @@ class MoonEPRuntime:
         self.trace(f"{method}.return")
         return result
 
-    def _shmem_barrier(self):
-        """Drain device work, then take the SHMEM barrier that also completes pending RMA for remote readers."""
-        from moonep import ShmemRuntime
-
-        torch.npu.synchronize()
-        ShmemRuntime.barrier(group=self.ep_group)
-
     def prefetch(self, comm_plan, weight_projections):
         """Fetch all projections in consumption order with a single submission."""
         self.call(
             "prefetch_projections",
             plan=comm_plan,
-            projections=tuple(p.full_projection for p in weight_projections),
+            projections=tuple(p.full_weight for p in weight_projections),
         )
-        return (
-            (projection.full_projection, projection.group_indices)
-            for projection in weight_projections
-        )
+        return iter(weight_projections)
 
-    def reduce(self, comm_plan, grouped_weight_grads, weight_dtypes):
-        """Publish FP32 slots and return independent, original-dtype home gradients."""
-        for grad_pool, grouped_grad in zip(
-            self.gradient_pools, grouped_weight_grads, strict=True
-        ):
-            grad_pool.home.copy_(grouped_grad[: self.num_local_experts])
-            grad_pool.slots.copy_(grouped_grad[self.num_local_experts :])
-        self.trace("grad.publish.begin")
-        grad_publish = self.communication_options["grad_publish"]
-        if grad_publish in ("shmem_host", "strong"):
-            self._shmem_barrier()
-        if grad_publish in ("collective", "strong"):
-            dist.all_reduce(
-                torch.zeros(1, device=grouped_weight_grads[0].device),
-                group=self.ep_group,
-            )
-        self.trace("grad.publish.end")
+    def stage_grad(self, index, grad):
+        """Write only this projection before publishing its migrated gradients."""
+        pool = self.pools[index]
+        home, slots = grad.split(pool.grad_home.size(0))
+        pool.grad_home.copy_(home)
+        pool.grads.copy_(slots)
+
+    def reduce(self, comm_plan, weight_dtypes):
+        """Return independent gradients before the next layer reuses the workspace."""
         self.call(
             "reduce_projection_grads",
             plan=comm_plan,
-            projection_grads=tuple(
-                (grad_pool.full_projection, grad_pool.reduce_carrier)
-                for grad_pool in self.gradient_pools
-            ),
+            projection_grads=tuple((p.full_grad, p.reduce_buffer) for p in self.pools),
         )
         return tuple(
-            grad_pool.home.to(dtype=weight_dtype, copy=True)
-            for grad_pool, weight_dtype in zip(
-                self.gradient_pools, weight_dtypes, strict=True
-            )
+            pool.grad_home.to(dtype=dtype, copy=True)
+            for pool, dtype in zip(self.pools, weight_dtypes, strict=True)
         )
 
     def close(self):
@@ -472,7 +457,7 @@ class MoonEPRuntime:
         if not self.buffer.destroyed:
             raise RuntimeError("MoonEP Buffer release failed; exit the process")
         self.incomplete = False
-        self.gradient_pools.clear()
+        self.pools.clear()
         self.weight_projections.clear()
         self.closed = True
         self.trace("close.end")
@@ -516,8 +501,5 @@ def close_runtime():
     global _runtime, _retired
     if _runtime is not None:
         _runtime.close()
-        from .ops import _plans
-
-        _plans.clear()
         _runtime = None
         _retired = True
