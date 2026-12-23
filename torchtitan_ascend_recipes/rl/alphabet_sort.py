@@ -4,21 +4,48 @@
 # Source: TorchTitan 45e33cd4, torchtitan_recipes/rl/alphabet_sort.py. See LICENSE.
 """Compose the upstream alphabet-sort task with Ascend RL services."""
 
+from __future__ import annotations
+
 import json
 import os
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
 
-def _alphabet_sort_config(
-    trainer_devices,
-    generator_devices,
+def _require_env(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise ValueError(f"Required environment variable {name} is not set")
+    return value
+
+
+def _parse_npu_devices(raw: str) -> tuple[int, ...]:
+    parts = [item.strip() for item in raw.split(",") if item.strip()]
+    if not parts:
+        raise ValueError("TITANRL_NPU_DEVICES must list comma-separated NPU IDs")
+    return tuple(int(part) for part in parts)
+
+
+def build_ascend_rl_config(
+    trainer_devices: tuple[int, ...],
+    generator_devices: tuple[tuple[int, ...], ...],
     *,
-    seq_len,
-    steps=3,
-    architecture="AscendTorchTitanQwen3",
-    metadata_from_policy=False,
+    hf_assets_path: str,
+    dump_folder: str,
+    seq_len: int,
+    steps: int = 3,
+    architecture: str = "AscendTorchTitanQwen3",
+    metadata_from_policy: bool = False,
 ):
+    """Build an Ascend RL controller config from explicit paths and device groups."""
+    if seq_len <= 0 or seq_len % 8:
+        raise ValueError("seq_len must be a positive multiple of 8")
+    if not hf_assets_path or not dump_folder:
+        raise ValueError("hf_assets_path and dump_folder must be non-empty paths")
+    if not trainer_devices or not generator_devices:
+        raise ValueError("trainer_devices and generator_devices must be non-empty")
+
     from torchtitan.components.checkpointer import CheckpointManager
     from torchtitan.components.optim import LRSchedulersContainer
     from torchtitan.rl.generator.types import SamplingConfig
@@ -27,11 +54,9 @@ def _alphabet_sort_config(
     from torchtitan_ascend.experiments.rl.actors.monarch import AscendMonarchActorSystem
     from torchtitan_ascend.experiments.rl.generator.vllm.engine import AscendVLLMEngine
 
-    if seq_len <= 0 or seq_len % 8:
-        raise ValueError("seq_len must be a positive multiple of 8")
     config = rl_grpo_qwen3_0_6b_varlen(seq_len=seq_len)
-    config.hf_assets_path = os.environ["TITANRL_HF_ASSETS"]
-    config.dump_folder = os.environ["TITANRL_OUTPUT"]
+    config.hf_assets_path = hf_assets_path
+    config.dump_folder = dump_folder
     config.num_generators = len(generator_devices)
     config.actor_system = AscendMonarchActorSystem.Config(
         trainer_devices=trainer_devices, generator_devices=generator_devices
@@ -80,13 +105,13 @@ def _datasets(config):
     return rollout.training_dataloader.dataset, rollout.validation_dataset
 
 
-def _configure_text_reward(config):
+def _configure_text_reward(config, *, dataset_path: str):
     from torchtitan_ascend.experiments.rl.examples.alphabet_sort.rubric import (
         AlphabetSortTextReward,
     )
 
     for dataset in _datasets(config):
-        dataset.hf_dataset = os.environ["TITANRL_DATASET"]
+        dataset.hf_dataset = dataset_path
         dataset.max_turns = 1
     config.rollouter.worker.rubric.reward_fns = [AlphabetSortTextReward.Config()]
     config.generator.sampling.max_tokens = 24
@@ -94,7 +119,8 @@ def _configure_text_reward(config):
     config.rollout_recorder.log_logprobs = True
 
 
-def _set_policy_models(config, build_policy, *, dp=1):
+def set_rl_policy_models(config, build_policy: Callable, *, dp: int = 1) -> None:
+    """Configure synchronized trainer and generator policy models for RL."""
     from torchtitan.config.parallelism import ParallelismConfig
     from torchtitan.rl.generator.parallelism import InferenceParallelismConfig
 
@@ -164,9 +190,23 @@ def _qwen3_moe_checkpoint_options(hf_config):
     return {"flavor": "30B-A3B", "num_layers": hf_config["num_hidden_layers"]}
 
 
-def _qwen3_config(trainer_devices, generator_devices, *, seq_len, **options):
-    config = _alphabet_sort_config(trainer_devices, generator_devices, seq_len=seq_len)
-    _set_policy_models(
+def _qwen3_config(
+    trainer_devices,
+    generator_devices,
+    *,
+    hf_assets_path: str,
+    dump_folder: str,
+    seq_len: int,
+    **options,
+):
+    config = build_ascend_rl_config(
+        trainer_devices,
+        generator_devices,
+        hf_assets_path=hf_assets_path,
+        dump_folder=dump_folder,
+        seq_len=seq_len,
+    )
+    set_rl_policy_models(
         config, partial(_build_qwen3_policy, **options), dp=len(trainer_devices)
     )
     config.generator.debug.seed = 100
@@ -176,13 +216,17 @@ def _qwen3_config(trainer_devices, generator_devices, *, seq_len, **options):
 
 def rl_grpo_qwen3_0_6b_ascend():
     """Use the first NPU for training and one generator replica per remaining NPU."""
-    trainer, *generators = map(int, os.environ["TITANRL_NPU_DEVICES"].split(","))
+    trainer, *generators = _parse_npu_devices(_require_env("TITANRL_NPU_DEVICES"))
     if not generators:
         raise ValueError(
             "TITANRL_NPU_DEVICES needs a trainer and at least one generator"
         )
     config = _qwen3_config(
-        (trainer,), tuple((device,) for device in generators), seq_len=512
+        (trainer,),
+        tuple((device,) for device in generators),
+        hf_assets_path=_require_env("TITANRL_HF_ASSETS"),
+        dump_folder=_require_env("TITANRL_OUTPUT"),
+        seq_len=512,
     )
     if dataset_path := os.environ.get("TITANRL_DATASET"):
         for dataset in _datasets(config):
@@ -198,13 +242,21 @@ def rl_grpo_qwen3_0_6b_ascend():
 
 def rl_grpo_qwen3_moe_ep2_ascend():
     """Run the reduced Qwen3-30B-A3B checkpoint with trainer and generator EP2."""
-    devices = tuple(map(int, os.environ["TITANRL_NPU_DEVICES"].split(",")))
+    devices = _parse_npu_devices(_require_env("TITANRL_NPU_DEVICES"))
     if len(devices) != 4:
         raise ValueError("Specify two trainer NPUs followed by two generator NPUs")
-    hf_config = Path(os.environ["TITANRL_HF_ASSETS"], "config.json")
+    hf_assets_path = _require_env("TITANRL_HF_ASSETS")
+    hf_config = Path(hf_assets_path, "config.json")
     options = _qwen3_moe_checkpoint_options(json.loads(hf_config.read_text()))
-    config = _qwen3_config(devices[:2], (devices[2:],), seq_len=256, **options)
-    _configure_text_reward(config)
+    config = _qwen3_config(
+        devices[:2],
+        (devices[2:],),
+        hf_assets_path=hf_assets_path,
+        dump_folder=_require_env("TITANRL_OUTPUT"),
+        seq_len=256,
+        **options,
+    )
+    _configure_text_reward(config, dataset_path=_require_env("TITANRL_DATASET"))
     return config
 
 
@@ -228,18 +280,34 @@ def rl_grpo_kimi_k3_debug_ascend():
         model.local_compile_regions = []
         return model
 
-    trainer, generator = map(int, os.environ["TITANRL_NPU_DEVICES"].split(","))
-    config = _alphabet_sort_config(
+    devices = _parse_npu_devices(_require_env("TITANRL_NPU_DEVICES"))
+    if len(devices) != 2:
+        raise ValueError("Specify one trainer NPU followed by one generator NPU")
+    trainer, generator = devices
+    config = build_ascend_rl_config(
         (trainer,),
         ((generator,),),
+        hf_assets_path=_require_env("TITANRL_HF_ASSETS"),
+        dump_folder=_require_env("TITANRL_OUTPUT"),
         seq_len=512,
         steps=1,
         architecture="AscendTorchTitanKimiK3",
         metadata_from_policy=True,
     )
-    _set_policy_models(config, policy_config)
-    trainer = config.trainer
-    trainer.checkpointer = None
-    apply_overrides(OverrideConfig(imports=[override_target(npu_kda)]), trainer.model)
-    _configure_text_reward(config)
+    set_rl_policy_models(config, policy_config)
+    trainer_cfg = config.trainer
+    trainer_cfg.checkpointer = None
+    apply_overrides(
+        OverrideConfig(imports=[override_target(npu_kda)]), trainer_cfg.model
+    )
+    _configure_text_reward(config, dataset_path=_require_env("TITANRL_DATASET"))
     return config
+
+
+__all__ = [
+    "build_ascend_rl_config",
+    "rl_grpo_kimi_k3_debug_ascend",
+    "rl_grpo_qwen3_0_6b_ascend",
+    "rl_grpo_qwen3_moe_ep2_ascend",
+    "set_rl_policy_models",
+]

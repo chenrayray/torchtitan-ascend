@@ -13,8 +13,8 @@ import torch
 
 from torchtitan.models.deepseek_v4.compressor import SparseIndexerLoss
 
+from torchtitan_ascend.models.deepseek_v4_1.indexer import IndexerFeatures
 from torchtitan_ascend.overrides.deepseek_v4_1 import indexer_loss
-from torchtitan_ascend.overrides.deepseek_v4_1.indexer import _INDEXER_FEATURES_ATTR
 from torchtitan_ascend.overrides.deepseek_v4_1.indexer_loss import (
     _native_gradient,
     AscendSparseIndexerLoss,
@@ -165,13 +165,12 @@ class TestIndexerGradient:
 
 
 def _features(heads=HEADS, topk=TOPK):
-    """Top-K indices carrying the selector features, as ``AscendSelector`` attaches them."""
+    """Build Top-K indices and explicit ``IndexerFeatures``."""
     idx_q = torch.randn(TOKENS, heads, WIDTH)
     idx_k = torch.randn(3, WIDTH)
     idx_w = torch.randn(TOKENS, heads)
     indices = torch.arange(TOKENS * topk, dtype=torch.int32).reshape(TOKENS, topk)
-    setattr(indices, _INDEXER_FEATURES_ATTR, (idx_q, idx_k, idx_w))
-    return indices
+    return indices, IndexerFeatures(idx_q, idx_k, idx_w)
 
 
 @pytest.fixture
@@ -208,24 +207,35 @@ class TestAscendSparseIndexerLoss:
         module, _ = loss
         carrier = torch.zeros(1)
         empty = torch.zeros(TOKENS, 0)
-        forward = lambda indices, scores, cu: module(  # noqa: E731
-            None, None, indices, scores, None, cu, carrier=carrier, denominator=carrier
+        forward = lambda indices, scores, cu, features=None: module(  # noqa: E731
+            None,
+            None,
+            indices,
+            scores,
+            None,
+            cu,
+            carrier=carrier,
+            denominator=carrier,
+            indexer_features=features,
         )
         assert forward(empty, empty, None) is carrier
+        valid_indices, valid_features = _features()
         with pytest.raises(ValueError, match="packed document boundaries"):
-            forward(_features(), torch.ones(TOKENS, TOPK), None)
-        with pytest.raises(ValueError, match="selector override"):
+            forward(valid_indices, torch.ones(TOKENS, TOPK), None, valid_features)
+        with pytest.raises(ValueError, match="IndexerFeatures"):
             forward(
                 torch.zeros(TOKENS, TOPK, dtype=torch.int32),
                 torch.ones(TOKENS, TOPK),
                 torch.tensor([0, TOKENS]),
+                None,
             )
-        for indices in (_features(heads=64), _features(topk=1025)):
+        for indices, features in (_features(heads=64), _features(topk=1025)):
             with pytest.raises(ValueError, match="32x128"):
                 forward(
                     indices,
                     torch.ones(TOKENS, indices.size(-1)),
                     torch.tensor([0, TOKENS]),
+                    features,
                 )
 
     @pytest.mark.parametrize("cu, num_docs", [([0, 4, 6], 2), ([0, 5, 6], 1)])
@@ -233,8 +243,8 @@ class TestAscendSparseIndexerLoss:
         self, monkeypatch, loss, cu, num_docs
     ):
         module, state = loss
-        indices = _features()
-        idx_q, idx_k, idx_w = getattr(indices, _INDEXER_FEATURES_ATTR)
+        indices, features = _features()
+        idx_q, idx_k, idx_w = features
         scores = torch.randn(TOKENS, TOPK)
         scores[1, 0] = float("nan")
         padding = torch.zeros(TOKENS, dtype=torch.bool)
@@ -259,6 +269,7 @@ class TestAscendSparseIndexerLoss:
             carrier=carrier,
             denominator=denominator,
             padding_mask_T=padding,
+            indexer_features=features,
         )
 
         # cu=[0, 5, 6] leaves the second document without compressed entries.

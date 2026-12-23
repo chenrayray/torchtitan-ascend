@@ -18,7 +18,6 @@ from torchtitan_ascend.models.deepseek_v4_1.indexer import (
     Selector,
 )
 
-_INDEXER_FEATURES_ATTR = "_ascend_deepseek_v41_indexer_features"
 _MX_BLOCK_SIZE = 32
 _MAX_CANDIDATE_BLOCKS = 2048
 
@@ -264,16 +263,9 @@ class AscendSelector(Selector):
     ):
         if attention_metadata is None:
             raise ValueError("QLI/QSLI require packed varlen metadata.")
-        indices, scores, candidates = self._quant_forward(
+        return self._quant_forward(
             idx_q, idx_k, weights, attention_metadata, candidates
         )
-        if scores is not None:
-            setattr(
-                indices,
-                _INDEXER_FEATURES_ATTR,
-                (idx_q, idx_k, weights),
-            )
-        return indices, scores, candidates
 
     def _quant_forward(self, idx_q, idx_k, weights, attention_metadata, candidates):
         cu_seqlens = attention_metadata.cu_seq_q

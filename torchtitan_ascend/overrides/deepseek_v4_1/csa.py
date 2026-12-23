@@ -285,6 +285,52 @@ class AscendCompressedSparseAttention2(CompressedSparseAttention2):
                 model in name for model in ("ASCEND910B", "ASCEND910C", "ASCEND910_93")
             )
 
+    def _apply_aux_loss(
+        self,
+        aux_loss,
+        q_THD,
+        cmp_k_SD,
+        cmp_topk_TK,
+        topk_scores_TK,
+        lse_TH,
+        cu_seqlens,
+        *,
+        carrier,
+        denominator,
+        padding_mask_T,
+        indexer_features,
+    ) -> torch.Tensor:
+        from torchtitan_ascend.overrides.deepseek_v4_1.indexer_loss import (
+            AscendSparseIndexerLoss,
+        )
+
+        if isinstance(aux_loss, AscendSparseIndexerLoss):
+            return aux_loss(
+                q_THD,
+                cmp_k_SD,
+                cmp_topk_TK,
+                topk_scores_TK,
+                lse_TH,
+                cu_seqlens,
+                carrier=carrier,
+                denominator=denominator,
+                padding_mask_T=padding_mask_T,
+                indexer_features=indexer_features,
+            )
+        return super()._apply_aux_loss(
+            aux_loss,
+            q_THD,
+            cmp_k_SD,
+            cmp_topk_TK,
+            topk_scores_TK,
+            lse_TH,
+            cu_seqlens,
+            carrier=carrier,
+            denominator=denominator,
+            padding_mask_T=padding_mask_T,
+            indexer_features=indexer_features,
+        )
+
     def _gather_attn(
         self,
         q_THD,
@@ -298,6 +344,7 @@ class AscendCompressedSparseAttention2(CompressedSparseAttention2):
         topk_scores_TK=None,
         aux_loss_denominator=None,
         padding_mask_T=None,
+        indexer_features=None,
     ) -> torch.Tensor:
         if cu_seqlens is None or cu_seqlens_k is None:
             raise ValueError("SparseFlashMla CSA2 requires packed varlen metadata.")
@@ -336,7 +383,8 @@ class AscendCompressedSparseAttention2(CompressedSparseAttention2):
                     raise RuntimeError(
                         "SparseIndexerLoss requires aux_loss_denominator."
                     )
-                out_THD = aux_loss(
+                out_THD = self._apply_aux_loss(
+                    aux_loss,
                     q_THD.detach(),
                     cmp_k_SD.detach(),
                     cmp_topk_TK,
@@ -346,6 +394,7 @@ class AscendCompressedSparseAttention2(CompressedSparseAttention2):
                     carrier=out_THD,
                     denominator=aux_loss_denominator,
                     padding_mask_T=padding_mask_T,
+                    indexer_features=indexer_features,
                 )
         if spmd.is_type_checking():
             spmd.assert_type(

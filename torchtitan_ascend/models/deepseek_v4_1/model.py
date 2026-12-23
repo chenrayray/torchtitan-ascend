@@ -56,7 +56,10 @@ from torchtitan.models.deepseek_v4.model import (
 )
 
 from .engram import EngramLayer, NgramHashState
-from .indexer import IndexerMode  # noqa: F401  (re-exported for flavors)
+from .indexer import (  # noqa: F401  (re-exported for flavors)
+    IndexerFeatures,
+    IndexerMode,
+)
 from .mhc import HcPost, HcPre
 from .state_dict_adapter import DeepSeekV41StateDictAdapter
 
@@ -134,6 +137,7 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         topk_indices: torch.Tensor | None = None,
         topk_scores: torch.Tensor | None = None,
         candidates: torch.Tensor | None = None,
+        indexer_features: IndexerFeatures | None = None,
         padding_mask: torch.Tensor | None = None,
         aux_loss_denominator: torch.Tensor | None = None,
         engram_hashes: torch.Tensor | None = None,
@@ -146,8 +150,9 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         torch.Tensor | None,
         torch.Tensor | None,
         torch.Tensor | None,
+        IndexerFeatures | None,
     ]:
-        """Returns ``(x, pre_mix, cmp_k, idx_k, topk_indices, topk_scores, candidates)``."""
+        """Run one block and thread the cross-layer mHC and sparse-indexer state."""
         if self.engram is not None:
             if engram_hashes is None:
                 raise ValueError(
@@ -163,7 +168,15 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
             )
         residual = x
         x, attn_pre, post, comb = self.hc_attn_pre(x, pre_mix)
-        x, cmp_k, idx_k, topk_indices, topk_scores, candidates = self.attention(
+        (
+            x,
+            cmp_k,
+            idx_k,
+            topk_indices,
+            topk_scores,
+            candidates,
+            indexer_features,
+        ) = self.attention(
             self.attention_norm(x),
             attention_metadata,
             positions,
@@ -174,6 +187,7 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
             topk_indices=topk_indices,
             topk_scores=topk_scores,
             candidates=candidates,
+            indexer_features=indexer_features,
         )
         remat.recompute_needs_tensor(x)
         x = self.hc_post(x, residual, post, comb)
@@ -187,7 +201,16 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         )
         remat.recompute_needs_tensor(x)
         x = self.hc_post(x, residual, post, comb)
-        return x, ffn_pre, cmp_k, idx_k, topk_indices, topk_scores, candidates
+        return (
+            x,
+            ffn_pre,
+            cmp_k,
+            idx_k,
+            topk_indices,
+            topk_scores,
+            candidates,
+            indexer_features,
+        )
 
     if TYPE_CHECKING:
         __call__ = forward
@@ -412,6 +435,7 @@ class DeepSeekV41Model(DeepSeekV4Model):
         topk_indices: torch.Tensor | None = None
         topk_scores: torch.Tensor | None = None
         candidates: torch.Tensor | None = None
+        indexer_features: IndexerFeatures | None = None
         with spmd.no_typecheck():
             aux_loss_denominator = (
                 None if aux_loss_denominators is None else aux_loss_denominators[0]
@@ -430,6 +454,7 @@ class DeepSeekV41Model(DeepSeekV4Model):
                 topk_indices,
                 topk_scores,
                 candidates,
+                indexer_features,
             ) = layer(
                 hidden,
                 layer_attention_metadata,
@@ -440,6 +465,7 @@ class DeepSeekV41Model(DeepSeekV4Model):
                 topk_indices=topk_indices,
                 topk_scores=topk_scores,
                 candidates=candidates,
+                indexer_features=indexer_features,
                 padding_mask=padding_mask,
                 aux_loss_denominator=aux_loss_denominator,
                 engram_hashes=engram_hashes,

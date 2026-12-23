@@ -19,6 +19,7 @@ from torchtitan_ascend.models.deepseek_v4_1.indexer import (
     _selection_mask,
     _student_logits,
     FULL,
+    IndexerFeatures,
     REINDEX,
     Selector,
 )
@@ -86,11 +87,12 @@ def test_slig_matches_reference_feature_gradients_and_metric(ratio):
             idx_q_f, idx_k_f, idx_w_f = features
             indices_npu = indices.npu()
             scores = _student_logits(idx_q_f, idx_k_f, idx_w_f, indices_npu, cu, ratio)
-            if module_index == 1:
-                # The selector attaches features to the indices tensor; the
-                # grad-carrying scores tensor is replaced at FSDP boundaries.
-                setattr(indices_npu, indexer._INDEXER_FEATURES_ATTR, features)
             carrier = base_carrier.detach().npu().requires_grad_()
+            extra_kwargs = (
+                {"indexer_features": IndexerFeatures(*features)}
+                if module_index == 1
+                else {}
+            )
             output = module(
                 query,
                 compressed,
@@ -101,6 +103,7 @@ def test_slig_matches_reference_feature_gradients_and_metric(ratio):
                 carrier=carrier,
                 denominator=denominator,
                 padding_mask_T=padding,
+                **extra_kwargs,
             )
             output.sum().backward()
             gradients.append(
@@ -166,14 +169,8 @@ def test_quant_selector_matches_reference_selection_and_pool_round_trip():
         idx_q, idx_k, weights, metadata
     )
     indices, scores, candidates = quant_full(idx_q, idx_k, weights, metadata)
-
-    # The feature side channel rides on the integer indices tensor, not scores.
-    features = getattr(indices, indexer._INDEXER_FEATURES_ATTR)
-    assert all(
-        actual is expected
-        for actual, expected in zip(features, (idx_q, idx_k, weights), strict=True)
-    )
-    assert not hasattr(scores, indexer._INDEXER_FEATURES_ATTR)
+    assert not hasattr(indices, "_ascend_deepseek_v41_indexer_features")
+    assert not hasattr(scores, "_ascend_deepseek_v41_indexer_features")
 
     topk = min(full_config.index_topk, max(lengths) // ratio, compressed)
     assert indices.shape == (tokens, topk)

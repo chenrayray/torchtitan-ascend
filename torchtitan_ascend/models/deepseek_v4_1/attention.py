@@ -52,7 +52,7 @@ from torchtitan.models.deepseek_v4.attention import (
 from torchtitan.models.deepseek_v4.compressor import compressed_cu_seqlens
 
 from .compressor import Compressor
-from .indexer import HierarchicalIndexer
+from .indexer import HierarchicalIndexer, IndexerFeatures
 
 
 if TYPE_CHECKING:
@@ -77,6 +77,34 @@ class V41InnerAttention(DSV4InnerAttention):
     softmax_scale: float
     compress_ratio: int
 
+    def _apply_aux_loss(
+        self,
+        aux_loss: "SparseIndexerLoss",
+        q_THD: torch.Tensor,
+        cmp_k_SD: torch.Tensor,
+        cmp_topk_TK: torch.Tensor,
+        topk_scores_TK: torch.Tensor,
+        lse_TH: torch.Tensor,
+        cu_seqlens: torch.Tensor | None,
+        *,
+        carrier: torch.Tensor,
+        denominator: torch.Tensor,
+        padding_mask_T: torch.Tensor | None,
+        indexer_features: IndexerFeatures | None,
+    ) -> torch.Tensor:
+        del indexer_features
+        return aux_loss(
+            q_THD,
+            cmp_k_SD,
+            cmp_topk_TK,
+            topk_scores_TK,
+            lse_TH,
+            cu_seqlens,
+            carrier=carrier,
+            denominator=denominator,
+            padding_mask_T=padding_mask_T,
+        )
+
     def _gather_attn(
         self,
         q_THD,
@@ -90,6 +118,7 @@ class V41InnerAttention(DSV4InnerAttention):
         topk_scores_TK=None,
         aux_loss_denominator=None,
         padding_mask_T=None,
+        indexer_features: IndexerFeatures | None = None,
     ) -> torch.Tensor:
         """Same as V4's core, with the pool offsets taken from the caller.
 
@@ -118,7 +147,8 @@ class V41InnerAttention(DSV4InnerAttention):
                     raise RuntimeError(
                         "SparseIndexerLoss requires aux_loss_denominator."
                     )
-                out_THD = aux_loss(
+                out_THD = self._apply_aux_loss(
+                    aux_loss,
                     q_THD.detach(),
                     cmp_k_SD.detach(),
                     cmp_topk_TK,
@@ -128,6 +158,7 @@ class V41InnerAttention(DSV4InnerAttention):
                     carrier=out_THD,
                     denominator=aux_loss_denominator,
                     padding_mask_T=padding_mask_T,
+                    indexer_features=indexer_features,
                 )
         # Kernel output is opaque to SPMD typechecking; it keeps q's layout.
         if spmd.is_type_checking():
@@ -168,6 +199,7 @@ class CompressedSparseAttention2(V41InnerAttention):
         attention_metadata: VarlenAttentionMetadata | None = None,
         aux_loss_denominator=None,
         padding_mask_T=None,
+        indexer_features: IndexerFeatures | None = None,
     ) -> torch.Tensor:
         cu_seqlens = None
         cu_seqlens_k = None
@@ -185,6 +217,7 @@ class CompressedSparseAttention2(V41InnerAttention):
             topk_scores_TK=topk_scores_TK,
             aux_loss_denominator=aux_loss_denominator,
             padding_mask_T=padding_mask_T,
+            indexer_features=indexer_features,
         )
 
     if TYPE_CHECKING:
@@ -269,10 +302,11 @@ class Attention(DeepSeekV4Attention):
         topk_indices=None,
         topk_scores=None,
         candidates=None,
+        indexer_features: IndexerFeatures | None = None,
     ):
         """Apply one V4.1 attention layer.
 
-        Returns ``(o, cmp_k, idx_k, topk_indices, topk_scores, candidates)``:
+        Returns ``(o, cmp_k, idx_k, topk_indices, topk_scores, candidates, indexer_features)``:
         the attention output plus the cross-layer sparse-indexer state.
         """
         rd = self.rope_head_dim
@@ -325,7 +359,13 @@ class Attention(DeepSeekV4Attention):
         else:
             latent = None
         if self.indexer is not None:
-            idx_k, topk_indices, topk_scores, candidates = self.indexer(
+            (
+                idx_k,
+                topk_indices,
+                topk_scores,
+                candidates,
+                indexer_features,
+            ) = self.indexer(
                 x.detach(),
                 qr.detach(),
                 positions,
@@ -335,6 +375,7 @@ class Attention(DeepSeekV4Attention):
                 topk_indices=topk_indices,
                 topk_scores=topk_scores,
                 candidates=candidates,
+                indexer_features=indexer_features,
             )
 
         attn_sink_param = self.attn_sink.weight.squeeze(-1)
@@ -349,6 +390,7 @@ class Attention(DeepSeekV4Attention):
                 attention_metadata=attention_metadata,
                 aux_loss_denominator=aux_loss_denominator,
                 padding_mask_T=padding_mask,
+                indexer_features=indexer_features,
             )
         else:
             o = cast("SlidingWindowAttention", self.inner_attention)(
@@ -378,7 +420,15 @@ class Attention(DeepSeekV4Attention):
             o = o.reshape(num_tokens, -1)
             _assert_spmd_attention_type(o, tp=spmd.S(1))
         o = self.wo_b(o)
-        return o, cmp_k, idx_k, topk_indices, topk_scores, candidates
+        return (
+            o,
+            cmp_k,
+            idx_k,
+            topk_indices,
+            topk_scores,
+            candidates,
+            indexer_features,
+        )
 
     if TYPE_CHECKING:
         __call__ = forward

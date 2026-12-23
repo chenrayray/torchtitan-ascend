@@ -17,7 +17,7 @@ from torchtitan.models.deepseek_v4.compressor import (
     SparseIndexerLoss,
 )
 
-from torchtitan_ascend.overrides.deepseek_v4_1.indexer import _INDEXER_FEATURES_ATTR
+from torchtitan_ascend.models.deepseek_v4_1.indexer import IndexerFeatures
 
 _MAX_Q_REF: weakref.ReferenceType | None = None
 _MAX_Q: int | None = None
@@ -243,18 +243,18 @@ class AscendSparseIndexerLoss(SparseIndexerLoss):
         padding_mask_T: torch.Tensor | None = None,
         carrier: torch.Tensor,
         denominator: torch.Tensor,
+        indexer_features: IndexerFeatures | None = None,
     ) -> torch.Tensor:
         """Distill the fused teacher into ``carrier`` with native SLIG gradients."""
         if not topk_scores_TK.numel():
             return carrier
         if cu_seqlens is None:
             raise ValueError("SLIG requires packed document boundaries.")
-        try:
-            idx_q, idx_k, idx_w = getattr(topk_indices_TK, _INDEXER_FEATURES_ATTR)
-        except AttributeError as error:
+        if indexer_features is None:
             raise ValueError(
-                "SLIG requires the matching DeepSeek V4.1 selector override."
-            ) from error
+                "SLIG requires explicit IndexerFeatures from HierarchicalIndexer."
+            )
+        idx_q, idx_k, idx_w = indexer_features
         if idx_q.shape[-2:] != (32, 128) or topk_indices_TK.size(-1) > 1024:
             raise ValueError("SLIG requires 32x128 indexer features and Top-K <= 1024.")
 

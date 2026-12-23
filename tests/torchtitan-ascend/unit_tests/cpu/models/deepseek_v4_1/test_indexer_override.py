@@ -10,9 +10,19 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from torchtitan_ascend.models.deepseek_v4_1.indexer import FULL, REINDEX, Selector
+from torchtitan.models.common.linear import Linear
+from torchtitan.models.common.nn_modules import RMSNorm
+from torchtitan.models.common.rope import ComplexRoPE
+
+from torchtitan_ascend.models.deepseek_v4_1.indexer import (
+    FULL,
+    HierarchicalIndexer,
+    IndexerFeatures,
+    REINDEX,
+    REUSE,
+    Selector,
+)
 from torchtitan_ascend.overrides.deepseek_v4_1 import indexer
-from torchtitan_ascend.overrides.deepseek_v4_1.indexer import _INDEXER_FEATURES_ATTR
 
 HEADS, WIDTH, TOPK, RATIO = 32, 128, 512, 4
 
@@ -138,7 +148,7 @@ class TestAscendSelector:
         with pytest.raises(ValueError, match=message):
             indexer.npu_quant_lightning_indexer(_config(**overrides)).build()
 
-    def test_forward_requires_metadata_and_attaches_features(self, monkeypatch):
+    def test_forward_requires_metadata_without_hidden_tensor_attrs(self, monkeypatch):
         selector = indexer.npu_quant_lightning_indexer(_config()).build()
         idx_q, idx_k = torch.randn(8, HEADS, WIDTH), torch.randn(4, WIDTH)
         weights = torch.randn(8, HEADS)
@@ -152,11 +162,71 @@ class TestAscendSelector:
         out_indices, scores, _ = selector(idx_q, idx_k, weights, SimpleNamespace())
 
         assert out_indices is indices and torch.equal(scores, indices.float())
-        features = getattr(out_indices, _INDEXER_FEATURES_ATTR)
-        assert all(
-            actual is expected
-            for actual, expected in zip(features, (idx_q, idx_k, weights))
+        assert not hasattr(out_indices, "_ascend_deepseek_v41_indexer_features")
+
+    def test_hierarchical_indexer_emits_and_reuses_explicit_features(self):
+        dim, lora_rank, rope_dim = 64, 32, 16
+        full_cfg = HierarchicalIndexer.Config(
+            mode=FULL,
+            compress_ratio=2,
+            num_index_heads=4,
+            index_head_dim=32,
+            rope_head_dim=rope_dim,
+            index_topk=4,
+            selector=Selector.Config(
+                mode=FULL,
+                compress_ratio=2,
+                num_index_heads=4,
+                index_head_dim=32,
+                index_topk=4,
+            ),
+            rope=ComplexRoPE.Config(dim=rope_dim, max_context_length=16),
+            wq_b=Linear.Config(in_features=lora_rank, out_features=4 * 32),
+            weights_proj=Linear.Config(in_features=dim, out_features=4),
+            wk=Linear.Config(in_features=dim, out_features=32),
+            k_norm=RMSNorm.Config(normalized_shape=32),
         )
+        reuse_cfg = HierarchicalIndexer.Config(
+            mode=REUSE,
+            compress_ratio=2,
+            num_index_heads=4,
+            index_head_dim=32,
+            rope_head_dim=rope_dim,
+            index_topk=4,
+            selector=Selector.Config(
+                mode=REUSE,
+                compress_ratio=2,
+                num_index_heads=4,
+                index_head_dim=32,
+                index_topk=4,
+            ),
+        )
+        full_indexer = full_cfg.build()
+        reuse_indexer = reuse_cfg.build()
+
+        x = torch.randn(8, dim)
+        qr = torch.randn(8, lora_rank)
+        latent = torch.randn(4, dim)
+        positions = torch.arange(8, dtype=torch.int32)
+        idx_k, topk_indices, topk_scores, candidates, features = full_indexer(
+            x, qr, positions, None, latent=latent
+        )
+        assert isinstance(features, IndexerFeatures)
+        assert features.query.shape == (8, 4, 32)
+        assert features.key is idx_k and features.weights.shape == (8, 4)
+
+        reused = reuse_indexer(
+            x,
+            qr,
+            positions,
+            None,
+            idx_k=idx_k,
+            topk_indices=topk_indices,
+            topk_scores=topk_scores,
+            candidates=candidates,
+            indexer_features=features,
+        )
+        assert reused[-1] is features
 
     @pytest.mark.parametrize("mode, pool", [(FULL, 0), (FULL, 16), (REINDEX, 16)])
     def test_quant_forward_slices_documents_and_restores_topk(

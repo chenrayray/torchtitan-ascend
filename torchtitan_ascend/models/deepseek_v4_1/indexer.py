@@ -36,7 +36,7 @@ dim, ``N`` = compressed pool size, ``K`` = selected slots.
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import NamedTuple, TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
@@ -71,6 +71,14 @@ class IndexerMode(StrEnum):
 FULL = IndexerMode.FULL
 REINDEX = IndexerMode.REINDEX
 REUSE = IndexerMode.REUSE
+
+
+class IndexerFeatures(NamedTuple):
+    """Projected indexer tensors passed explicitly to fused KL loss kernels."""
+
+    query: torch.Tensor
+    key: torch.Tensor
+    weights: torch.Tensor
 
 
 def _document_intervals(
@@ -394,13 +402,15 @@ class HierarchicalIndexer(Indexer):
         topk_indices: torch.Tensor | None = None,
         topk_scores: torch.Tensor | None = None,
         candidates: torch.Tensor | None = None,
+        indexer_features: IndexerFeatures | None = None,
     ) -> tuple[
         torch.Tensor | None,
         torch.Tensor | None,
         torch.Tensor | None,
         torch.Tensor | None,
+        IndexerFeatures | None,
     ]:
-        """The mode adapter: emit or reuse the shared index keys and top-k."""
+        """The mode adapter: emit or reuse the shared index keys, top-k, and features."""
         if self.mode is REUSE:
             if self.compress_ratio > 0:
                 assert topk_indices is not None, (
@@ -408,7 +418,7 @@ class HierarchicalIndexer(Indexer):
                     f"index source precedes this one (compress_ratio="
                     f"{self.compress_ratio})."
                 )
-            return idx_k, topk_indices, topk_scores, candidates
+            return idx_k, topk_indices, topk_scores, candidates, indexer_features
 
         if self.mode is FULL:
             assert (
@@ -460,7 +470,8 @@ class HierarchicalIndexer(Indexer):
             attention_metadata,
             candidates=candidates,
         )
-        return idx_k, topk_indices, topk_scores, candidates
+        features = IndexerFeatures(query=idx_q, key=idx_k, weights=weights)
+        return idx_k, topk_indices, topk_scores, candidates, features
 
     if TYPE_CHECKING:
         __call__ = forward
