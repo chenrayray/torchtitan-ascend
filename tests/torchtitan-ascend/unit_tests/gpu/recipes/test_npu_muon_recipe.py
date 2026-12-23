@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Recipe-level tests for the DSv4.1 DistMuon debug recipe.
-
-Covers the optimizer grouping (427 Muon params + AdamW no-decay/decay
-fallback) and the conditional TP guard from the RFC.
-"""
+"""Recipe-level tests for the DSv4.1 DistMuon debug recipe: optimizer
+grouping (427 Muon params + AdamW no-decay/decay fallback) and the
+conditional TP guard."""
 
 import dataclasses
 
@@ -30,7 +28,7 @@ def _recipe_config(tp: int = 1, ep: int = 1):
 
 
 def test_debug_recipe_groups_params():
-    """The optimizer block splits 427 Muon / 200 no-decay / 251 decay params."""
+    """The optimizer block splits 427 Muon / 204 no-decay / 255 decay params."""
     config = _recipe_config()
     muon, no_decay, decay = config.optim.optimizer.optimizers
     assert isinstance(muon, DistMuon.Config)
@@ -55,7 +53,7 @@ def test_debug_recipe_groups_params():
         else:
             if param.requires_grad:
                 raise AssertionError(f"unmatched parameter {name}")
-    assert counts == {"muon": 427, "no_decay": 200, "decay": 251}, counts
+    assert counts == {"muon": 427, "no_decay": 204, "decay": 255}, counts
 
 
 def test_tp_guard_rejects_muon_only():

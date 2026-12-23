@@ -77,6 +77,18 @@ class V41Spec:
     index_source_layers: tuple[int, ...]
     candidate_source_layer: int
     candidate_topk_blocks: int
+    # engram (conditional n-gram memory); field names are the config.json
+    # keys. Empty engram_layer_ids disables the feature; an empty
+    # engram_num_embeddings derives the sizes from the prime allocation.
+    engram_layer_ids: tuple[int, ...] = ()
+    engram_num_embeddings: tuple[int, ...] = ()
+    engram_max_ngram_size: int = 4
+    engram_vocab_size: int = 16_000_000
+    engram_n_heads: int = 8
+    engram_head_dim: int = 256
+    engram_pad_id: int = 2
+    # None: derive the hash space from the tokenizer; an int is asserted
+    engram_compressed_vocab_size: int | None = None
 
     def validate_topology(self) -> None:
         """Validate static consistency of the compression topology."""
@@ -88,12 +100,22 @@ class V41Spec:
         for name, sources in (
             ("kv_source_layers", self.kv_source_layers),
             ("index_source_layers", self.index_source_layers),
+            ("engram_layer_ids", self.engram_layer_ids),
         ):
             outside = sorted({s for s in sources if s < 0 or s >= self.n_layers})
             if outside:
                 raise ValueError(
                     f"{name} outside the {self.n_layers}-layer crop: {outside}"
                 )
+        if self.engram_layer_ids and len(self.engram_num_embeddings) not in (
+            0,
+            len(self.engram_layer_ids),
+        ):
+            raise ValueError(
+                "engram_num_embeddings must be empty (derived) or carry one "
+                f"table size per engram layer ({len(self.engram_layer_ids)}), "
+                f"got {len(self.engram_num_embeddings)}"
+            )
         if any(ratio < 0 for ratio in self.compress_ratios):
             raise ValueError("compress_ratios must be non-negative")
         if not set(self.kv_source_layers).issubset(self.index_source_layers):

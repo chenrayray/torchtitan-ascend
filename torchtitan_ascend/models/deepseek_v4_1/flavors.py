@@ -48,6 +48,7 @@ from torchtitan.models.deepseek_v4.flavors import (
 
 from .attention import Attention, CompressedSparseAttention2
 from .compressor import Compressor
+from .engram import build_engram_layout, EngramLayer, NgramHashState
 from .indexer import FULL, HierarchicalIndexer, REINDEX, REUSE, Selector
 from .mhc import HcPost, HcPre
 from .model import DeepSeekV41Model, DeepSeekV41TransformerBlock
@@ -347,9 +348,20 @@ def _make_moe_config(spec: V41Spec, layer_id: int, parallelism: ParallelismConfi
 
 
 def _make_v41_config(
-    spec: V41Spec, parallelism: ParallelismConfig
+    spec: V41Spec,
+    parallelism: ParallelismConfig,
+    *,
+    engram_tokenizer_path: str | None = None,
 ) -> DeepSeekV41Model.Config:
     policies = layer_policies(spec)
+
+    # one shared layout: the engram layers, the hash state and the
+    # state-dict adapter all consume this single EngramLayout instance
+    engram_layout = (
+        build_engram_layout(spec, derive_num_embeddings=not spec.engram_num_embeddings)
+        if spec.engram_layer_ids
+        else None
+    )
 
     rope = ComplexRoPE.Config(
         dim=spec.rope_head_dim,
@@ -376,6 +388,27 @@ def _make_v41_config(
             rope_compress if policy.compress_ratio >= 1 else rope,
         )
         moe_cfg = _make_moe_config(spec, policy.layer_id, parallelism)
+        engram_cfg = None
+        if policy.layer_id in spec.engram_layer_ids:
+            engram_cfg = EngramLayer.Config(
+                layer_id=policy.layer_id,
+                dim=spec.dim,
+                hc_mult=spec.hc_mult,
+                norm_eps=spec.norm_eps,
+                engram_layer_ids=spec.engram_layer_ids,
+                engram_num_embeddings=spec.engram_num_embeddings,
+                engram_max_ngram_size=spec.engram_max_ngram_size,
+                engram_vocab_size=spec.engram_vocab_size,
+                engram_n_heads=spec.engram_n_heads,
+                engram_head_dim=spec.engram_head_dim,
+                engram_pad_id=spec.engram_pad_id,
+                fp8_embed=True,
+                derive_num_embeddings=not spec.engram_num_embeddings,
+                # pad the table rows to the TP multiple (dead rows; the
+                # release sizes are not TP-divisible)
+                pad_table_rows_to=parallelism.tensor_parallel_degree,
+                layout=engram_layout,
+            )
         layers.append(
             DeepSeekV41TransformerBlock.Config(
                 attention=attn_cfg,
@@ -407,7 +440,24 @@ def _make_v41_config(
                     param_init=_HC_PARAM_INIT,
                 ),
                 hc_post=HcPost.Config(),
+                engram=engram_cfg,
             )
+        )
+
+    engram_hash_cfg = None
+    if spec.engram_layer_ids:
+        engram_hash_cfg = NgramHashState.Config(
+            engram_layer_ids=spec.engram_layer_ids,
+            engram_num_embeddings=spec.engram_num_embeddings,
+            engram_max_ngram_size=spec.engram_max_ngram_size,
+            engram_vocab_size=spec.engram_vocab_size,
+            engram_n_heads=spec.engram_n_heads,
+            engram_head_dim=spec.engram_head_dim,
+            engram_pad_id=spec.engram_pad_id,
+            engram_compressed_vocab_size=spec.engram_compressed_vocab_size,
+            tokenizer_path=engram_tokenizer_path,
+            derive_num_embeddings=not spec.engram_num_embeddings,
+            layout=engram_layout,
         )
 
     return DeepSeekV41Model.Config(
@@ -437,6 +487,7 @@ def _make_v41_config(
         candidate_source_layer=spec.candidate_source_layer,
         candidate_topk_blocks=spec.candidate_topk_blocks,
         candidate_block_size=CANDIDATE_BLOCK_SIZE,
+        engram_hash=engram_hash_cfg,
     )
 
 
@@ -476,6 +527,16 @@ def _flash_spec(num_experts: int = 384, max_context_length: int = 4096) -> V41Sp
         index_source_layers=V41_FULL_INDEX_SOURCE_LAYERS,
         candidate_source_layer=V41_CANDIDATE_SOURCE_LAYER,
         num_experts=num_experts,
+        # engram: released config.json values, verbatim (the prime
+        # allocation must reproduce the table sizes exactly)
+        engram_layer_ids=(1, 14),
+        engram_num_embeddings=(384006168, 384016682),
+        engram_max_ngram_size=4,
+        engram_vocab_size=16_000_000,
+        engram_n_heads=8,
+        engram_head_dim=256,
+        engram_pad_id=2,
+        engram_compressed_vocab_size=99092,
     )
 
 
@@ -496,6 +557,28 @@ def _debug_spec(num_experts: int = 16) -> V41Spec:
         index_topk=32,
         moe_inter_dim=256,
         candidate_topk_blocks=4,
+        # Engram: released semantics at debug scale -- the prime base and
+        # head_dim shrink, the table sizes are derived from the primes, and
+        # the hash space comes from whatever tokenizer the recipe supplies
+        # (nothing here is weight-compatible with the release).
+        engram_vocab_size=5_000,
+        engram_head_dim=64,
+        engram_num_embeddings=(),
+        engram_compressed_vocab_size=None,
+    )
+
+
+def _debug_ctx4096_spec(
+    num_experts: int = 16, max_context_length: int = 4096
+) -> V41Spec:
+    # The debug model at a longer operating context: identical dimensions
+    # and engram layout (tables derive from the primes, not the context),
+    # only the 512 bound lifted. The long-context engram validation and
+    # reference-checkpoint runs (8192-token microbatches = two 4096-token
+    # documents) train on this flavor.
+    return dataclasses.replace(
+        _debug_spec(num_experts=num_experts),
+        max_context_length=max_context_length,
     )
 
 
@@ -525,11 +608,14 @@ def _stripped_spec(num_experts: int = 4, max_context_length: int = 4096) -> V41S
         kv_source_layers=V41_STRIPPED_KV_SOURCE_LAYERS,
         index_source_layers=V41_STRIPPED_INDEX_SOURCE_LAYERS,
         candidate_source_layer=V41_STRIPPED_CANDIDATE_SOURCE_LAYER,
+        # The 3-layer crop has no published engram layout; keep it off.
+        engram_layer_ids=(),
     )
 
 
 MODEL_FLAVORS = {
     "debugmodel": (_debug_spec, 512),
+    "debugmodel_ctx4096": (_debug_ctx4096_spec, 4096),
     "deepseek_v4_1_flash": (_flash_spec, 4096),
     "deepseek_v4_1_stripped": (_stripped_spec, 4096),
     "debugmodel_head512": (_debug_head512_spec, 512),
@@ -542,7 +628,18 @@ def build_model_config(
     parallelism: ParallelismConfig,
     seq_len: int | None = None,
     converters: list | None = None,
+    engram_tokenizer_path: str | None = None,
 ) -> DeepSeekV41Model.Config:
+    """Build the model config for a V4.1 flavor.
+
+    ``engram_tokenizer_path``: directory holding ``tokenizer.json`` for the
+    tokenizer whose compressed vocab defines the engram hash space. Required
+    by flavors with engram layers (debugmodel, debugmodel_ctx4096,
+    deepseek_v4_1_flash) at buffer-init time (``init_states``) -- not at
+    module construction time (the tokenizer is read when the model-level
+    ``NgramHashState`` builds its buffers, so a meta-only construction needs
+    no local tokenizer files).
+    """
     if flavor not in MODEL_FLAVORS:
         raise ValueError(
             f"Unknown deepseek_v4_1 flavor: {flavor}. "
@@ -560,7 +657,9 @@ def build_model_config(
         if flavor != "debugmodel"
         else get_spec()
     )
-    config = _make_v41_config(spec, parallelism)
+    config = _make_v41_config(
+        spec, parallelism, engram_tokenizer_path=engram_tokenizer_path
+    )
     from .sharding import set_deepseek_v4_1_sharding_config
 
     set_deepseek_v4_1_sharding_config(

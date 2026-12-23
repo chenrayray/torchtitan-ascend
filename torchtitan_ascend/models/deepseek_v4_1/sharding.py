@@ -43,6 +43,14 @@ from torchtitan.models.deepseek_v4.sharding import (
 )
 
 _replicated_weight = replicated_state_sharding_config("weight")
+# SP off: every rank consumes the full (boundary-reduced) activations, so
+# the gradient is already complete -- declaring TP-local (I) states skips
+# the TP gradient collective an R declaration would double. SP on: the
+# token-sharded stream makes the per-rank contributions partial, so R (and
+# its all-reduce) is required.
+_local_weight = ShardingConfig(
+    state_shardings={"weight": dense_param_placement(tp=spmd.I)}
+)
 _rope_cache_sharding = rope_cache_sharding_config()
 
 
@@ -166,6 +174,59 @@ def _set_attention_sharding(attention_cfg, *, enable_sp: bool) -> None:
         _set_indexer_sharding(attention_cfg.indexer)
 
 
+def engram_sharding_config(*, enable_sp: bool) -> ShardingConfig:
+    """Sharding contract for the engram layer boundary.
+
+    The layer consumes and returns the hc residual stream;
+    ``q_weight``/``k_weight`` (SP: R like the hc head's scale states; no SP:
+    I, complete gradients without a collective) take ``scale_state``. The
+    table and the fused projection shard by their own submodule configs.
+    """
+    hc_stream = _hc_branch_placement(enable_sp=enable_sp)
+    scale_state = dense_param_placement(tp=spmd.R if enable_sp else spmd.I)
+    # Each TP rank needs all hash IDs before the embedding reduce-scatter.
+    ids = token_id_placement()
+    mask_dst = token_id_placement(enable_sp=enable_sp)
+    return ShardingConfig(
+        in_src_shardings={"x": hc_stream, "hash_ids": ids, "token_mask": ids},
+        in_dst_shardings={"x": hc_stream, "hash_ids": ids, "token_mask": mask_dst},
+        out_src_shardings=hc_stream,
+        out_dst_shardings=hc_stream,
+        state_shardings={"q_weight": scale_state, "k_weight": scale_state},
+    )
+
+
+def ngram_hash_sharding_config() -> ShardingConfig:
+    """Identity contract for the model-level n-gram hash computation: the
+    token placement flows in and out unchanged, bringing the hash ops
+    under the SPMD type system. The buffers are per-rank constants (the
+    hash-space definition), declared TP-local (I)."""
+    ids = token_id_placement()
+    constant = dense_param_placement(tp=spmd.I)
+    return ShardingConfig(
+        in_src_shardings={"input_ids": ids, "doc_ids": ids, "token_mask": ids},
+        in_dst_shardings={"input_ids": ids, "doc_ids": ids, "token_mask": ids},
+        out_src_shardings=ids,
+        out_dst_shardings=ids,
+        state_shardings={
+            "primes": constant,
+            "offsets": constant,
+            "multipliers": constant,
+            "token_map": constant,
+        },
+    )
+
+
+def _set_engram_sharding(engram_cfg, *, enable_sp: bool) -> None:
+    engram_cfg.sharding_config = engram_sharding_config(enable_sp=enable_sp)
+    engram_cfg.embed.sharding_config = token_embedding_sharding_config(
+        enable_sp=enable_sp
+    )
+    # R with SP (partial per-rank contributions summed); I without (each
+    # rank's gradient is already complete on the boundary-reduced stream).
+    engram_cfg.wkv.sharding_config = _replicated_weight if enable_sp else _local_weight
+
+
 def set_deepseek_v4_1_sharding_config(
     config,
     *,
@@ -178,6 +239,10 @@ def set_deepseek_v4_1_sharding_config(
     )
     config.norm.sharding_config = pre_lm_head_norm_sharding_config(enable_sp=enable_sp)
     config.lm_head.sharding_config = lm_head_sharding_config()
+    # The model-level NgramHashState gets an identity token-placement
+    # contract so the hash computation is covered by the SPMD type system.
+    if config.engram_hash is not None:
+        config.engram_hash.sharding_config = ngram_hash_sharding_config()
     for layer_cfg in config.layers:
         hc_pre = hc_pre_sharding_config(enable_sp=enable_sp)
         layer_cfg.hc_attn_pre.sharding_config = hc_pre
@@ -187,14 +252,18 @@ def set_deepseek_v4_1_sharding_config(
         layer_cfg.attention_norm.sharding_config = norm
         layer_cfg.ffn_norm.sharding_config = norm
         _set_attention_sharding(layer_cfg.attention, enable_sp=enable_sp)
+        if layer_cfg.engram is not None:
+            _set_engram_sharding(layer_cfg.engram, enable_sp=enable_sp)
 
 
 __all__ = [
     "attention_sharding_config",
     "csa2_inner_attention_sharding_config",
+    "engram_sharding_config",
     "hc_post_sharding_config",
     "hc_pre_sharding_config",
     "indexer_sharding_config",
+    "ngram_hash_sharding_config",
     "selector_sharding_config",
     "set_deepseek_v4_1_sharding_config",
 ]

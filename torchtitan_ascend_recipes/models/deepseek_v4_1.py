@@ -18,6 +18,7 @@ from collections.abc import Callable
 from functools import partial
 
 import torch
+
 from torch.distributed.tensor import Shard
 from torchtitan.components.data import ConcatThenSplitPackingConfig, GrainDataLoader
 from torchtitan.components.data.text_datasets import DATASETS
@@ -60,6 +61,11 @@ from torchtitan_ascend.overrides.quantization.hif8.config import validate_hif8_c
 _NS_STAGE_A = (3.4445, -4.7750, 2.0315)
 _NS_STAGE_B = (2.0, -1.5, 0.5)
 _NS_SCHEDULE = (_NS_STAGE_A,) * 8 + (_NS_STAGE_B,) * 2
+
+# The debug recipe's HF assets directory: the dataloader tokenizer and the
+# engram compressed-vocab tokenizer are the same C4 test tokenizer (the
+# path resolves from the run directory, like hf_assets_path upstream).
+HF_ASSETS_PATH = "./tests/assets/tokenizer"
 
 
 def npu_changes(config: Trainer.Config) -> None:
@@ -323,9 +329,12 @@ def _muon_optimizer_block(
                 ns_steps=len(_NS_SCHEDULE),
                 ns_coefficients=_NS_SCHEDULE,
             ),
-            # Biases and scaling factors do not use weight decay.
+            # biases and scaling factors do not use weight decay: the engram
+            # q/k gates are scale parameters like the hc coefficients, while
+            # their table and fused projection stay on AdamW like every
+            # other embedding (Muon takes the hidden projections only)
             AdamW.Config(
-                pattern=r".*(?:\.bias|expert_bias|attn_sink\.weight|hc_(?:base|scale))$",
+                pattern=r".*(?:\.bias|expert_bias|attn_sink\.weight|hc_(?:base|scale)|engram\.(?:q|k)_weight)$",
                 lr=8e-4,
                 betas=(0.9, 0.95),
                 eps=1e-20,
@@ -369,10 +378,18 @@ def _deepseek_v4_1_debugmodel_npu(
         expert_parallel_degree=ep,
         enable_sequence_parallel=(tp > 1),
     )
-    model = build_model_config(flavor, parallelism=parallelism, seq_len=seq_len)
+    # the engram hash space derives from this tokenizer's compressed vocab
+    # (a weight-space constant): the upstream C4 test tokenizer (not the
+    # dataloader assets, which are downloaded at runtime)
+    model = build_model_config(
+        flavor,
+        parallelism=parallelism,
+        seq_len=seq_len,
+        engram_tokenizer_path=HF_ASSETS_PATH,
+    )
     config = Trainer.Config(
         model=model,
-        hf_assets_path="./tests/assets/tokenizer",
+        hf_assets_path=HF_ASSETS_PATH,
         loss=ChunkedLossWrapper.Config(
             loss_fn=CrossEntropyLoss.Config(
                 global_vocab_size=decoder_vocab_size(model),

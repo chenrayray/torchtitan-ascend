@@ -12,8 +12,8 @@
 
 | CONFIG | 模型 | 默认上下文长度 | 默认优化器 | 数据 |
 |---|---|---|---|---|
-| `deepseek_v4_1_debugmodel_npu` | 40 层 debug，`head_dim=64` | 512 | DistMuon + AdamW | 上游自带 tokenizer 和 C4 测试数据 |
-| `deepseek_v4_1_debugmodel_head512_npu` | 40 层 debug，`head_dim=512`，32x128 indexer，`index_topk=512` | 512 | DistMuon + AdamW | 同上 |
+| `deepseek_v4_1_debugmodel_npu` | 40 层 debug，`head_dim=64`，含 Engram | 512 | DistMuon + AdamW | 上游自带 tokenizer 和 C4 测试数据 |
+| `deepseek_v4_1_debugmodel_head512_npu` | 40 层 debug，`head_dim=512`，32x128 indexer，`index_topk=512`，含 Engram | 512 | DistMuon + AdamW | 同上 |
 | `deepseek_v4_1_debugmodel_hyper_npu` | 40 层 debug，HyperParallel FSDP2 | 512 | AdamW | 同上 |
 | `deepseek_v4_1_debugmodel_npu_mxfp8` | 40 层 debug，MXFP8 | 512 | AdamW | 同上 |
 | `deepseek_v4_1_debugmodel_npu_hif8` | 40 层 debug，HIF8 | 512 | AdamW | 同上 |
@@ -86,6 +86,16 @@ swap_override(config, remove=npu_real_cache_rope, add=npu_partial_rotary_rope)
 
 数值上该逆旋转由 eager fp32 计算改为按输入精度计算（系数按输入精度转换）；精度与耗时对照用例见 `tests/torchtitan-ascend/unit_tests/gpu/models/deepseek_v4_1/test_partial_rotary.py`。
 
+## Engram 条件 n-gram 记忆
+
+`deepseek_v4_1_flash` 与全部 debug 配方启用 Engram：block 1/14 的开头在 hc 残差流上按最近 1-3 阶 n-gram（逐 head）哈希查素数桶表，经融合投影与门控加回残差。数学以官方推理代码（deepseek-ai/DeepSeek-V4.1-Flash-1017）为基准 vendored（`engram.py`/`engram_fp8.py`），表复用 torchtitan 词表并行 `Embedding`（权重 `Shard(0)`@TP、本地掩码查表、边界归约），训练侧 fp8 直通估计（STE，前向等于精确反量化值）使训练前向与推理前向 bit-exact；`deepseek_v4_1_stripped` 为 3 层裁剪，无发布 engram 布局，显式关闭。
+
+带 Engram 的 flavor 构建时需 `engram_tokenizer_path` 指向含 `tokenizer.json` 的目录（配方与 `hf_assets_path` 共用同一路径——两者要的是同一份 tokenizer，按运行目录解析）：压缩词表大小决定全部哈希乘子，tokenizer 是权重空间常数，与 `engram_compressed_vocab_size` 不一致会在构建时断言失败。debug 系的素数基与压缩词表与发布模型不同，debug 训练产物不兼容发布权重。
+
+checkpoint 兼容 hub 存储格式：`engram.embed` 为 fp8 E4M3 加行向 32 元素 UE8M0 网格，`engram.wkv` 为 fp8 E4M3 加 32x32 块网格；加载时精确反量化折叠为 bf16 master（键走 V4 同名映射，仅折叠值），导出直接量化，后端不支持 fp8 存储 dtype 时量化转换直接报错。表行数在配置期补齐到 TP 倍数（补齐行为死行：哈希 id 不超过素数和；adapter 加载补零、导出裁剪），flash 表（每层 3.84 亿行，bf16 约 197 GB）按 `Shard(0)`@TP 词表并行放置。
+
+大 microbatch（8192 token 级）长程验证时，NPU token 轴归约核不逐位可复现（原子累加的舍入平局），跨 run 对比须用统计判据；`debugmodel_ctx4096` flavor 本身保留在模型栈，仅不上库配套配方。
+
 ## 数据准备
 
 默认使用 `tests/assets/tokenizer` 和 `tests/assets/c4_test`，无需下载。
@@ -119,4 +129,4 @@ HIF8 配方通过 `quantization` 参数为所有启用 HIF8 的投影设置相�
 
 ## 支持范围
 
-配方支持 packed 文本训练，不提供 Engram、图像或视频输入，不支持上下文并行（CP）和流水线并行（PP）。完整训练需自行配置数据、训练步数、学习率计划和检查点。
+配方支持 packed 文本训练，含 Engram 条件 n-gram 记忆（见上文）；不提供图像或视频输入，不支持上下文并行（CP）和流水线并行（PP）。完整训练需自行配置数据、训练步数、学习率计划和检查点。

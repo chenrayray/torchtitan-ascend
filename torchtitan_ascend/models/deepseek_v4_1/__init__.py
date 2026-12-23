@@ -12,6 +12,7 @@
 
 """DeepSeek V4.1 model flavors and public config builders."""
 
+from .engram import EngramLayer, NgramHashState
 from .flavors import (
     Attention,
     build_model_config,
@@ -37,7 +38,9 @@ __all__ = [
     "V41Spec",
     "Attention",
     "DeepSeekV41Model",
+    "EngramLayer",
     "MODEL_FLAVORS",
+    "NgramHashState",
     "build_model_config",
     "layer_policies",
 ]

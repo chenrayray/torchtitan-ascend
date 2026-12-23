@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import cast, TYPE_CHECKING
 
 import spmd_types as spmd
 import torch
@@ -55,6 +55,7 @@ from torchtitan.models.deepseek_v4.model import (
     DeepSeekV4TransformerBlock,
 )
 
+from .engram import EngramLayer, NgramHashState
 from .indexer import IndexerMode  # noqa: F401  (re-exported for flavors)
 from .mhc import HcPost, HcPre
 from .state_dict_adapter import DeepSeekV41StateDictAdapter
@@ -86,6 +87,12 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
     V4.1 threads the mHC pre-mixing coefficients and the sparse-indexer
     state (compressed KV, index keys, top-k selection, candidate pool)
     across layers, so forward takes and returns them explicitly.
+
+    Blocks at ``engram_layer_ids`` (1 and 14 in the released model) own an
+    ``EngramLayer`` -- the conditional n-gram memory -- which runs at the
+    very start of the block, on the hc residual streams, before the mHC
+    attention sublayer (upstream ``Transformer.forward`` call order). The
+    residual add lives inside the engram layer.
     """
 
     hc_attn_pre: HcPre
@@ -95,6 +102,7 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
     attention_norm: RMSNorm
     ffn_norm: RMSNorm
     feed_forward: MoE
+    engram: EngramLayer | None
 
     @dataclass(kw_only=True, slots=True)
     class Config(DeepSeekV4TransformerBlock.Config):
@@ -103,11 +111,16 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         hc_attn_pre: HcPre.Config
         hc_ffn_pre: HcPre.Config
         hc_post: HcPost.Config
+        engram: "EngramLayer.Config | None" = None
 
         if TYPE_CHECKING:
             # Inherited from TorchTitan; keep runtime dataclass fields unchanged.
             attention_norm: Module.Config
             ffn_norm: Module.Config
+
+    def __init__(self, config: Config):
+        DeepSeekV4TransformerBlock.__init__(self, config)
+        self.engram = None if config.engram is None else config.engram.build()
 
     def forward(
         self,
@@ -123,6 +136,8 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         candidates: torch.Tensor | None = None,
         padding_mask: torch.Tensor | None = None,
         aux_loss_denominator: torch.Tensor | None = None,
+        engram_hashes: torch.Tensor | None = None,
+        engram_token_mask: torch.Tensor | None = None,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -133,6 +148,19 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         torch.Tensor | None,
     ]:
         """Returns ``(x, pre_mix, cmp_k, idx_k, topk_indices, topk_scores, candidates)``."""
+        if self.engram is not None:
+            if engram_hashes is None:
+                raise ValueError(
+                    f"layer {self.engram.layer_id} owns an engram layer but the "
+                    "model passed no engram_hashes; the model-level "
+                    "NgramHashState must be built (engram_tokenizer_path)"
+                )
+            # the Module __call__ surface is opaque to the type checker
+            x = cast(nn.Module, self.engram)(
+                x,
+                engram_hashes[:, self.engram.layer_hash_index, :],
+                engram_token_mask,
+            )
         residual = x
         x, attn_pre, post, comb = self.hc_attn_pre(x, pre_mix)
         x, cmp_k, idx_k, topk_indices, topk_scores, candidates = self.attention(
@@ -181,6 +209,7 @@ class DeepSeekV41Model(DeepSeekV4Model):
     norm: RMSNorm | None
     lm_head: Linear | None
     layers: ModuleDict[DeepSeekV41TransformerBlock]
+    engram_hash: NgramHashState | None
     _skip_lm_head: bool
 
     state_dict_adapter_cls = DeepSeekV41StateDictAdapter
@@ -198,6 +227,8 @@ class DeepSeekV41Model(DeepSeekV4Model):
         candidate_source_layer: int = 20
         candidate_topk_blocks: int = 2048
         candidate_block_size: int = 8
+        # the model-level engram hasher, shared by every engram layer
+        engram_hash: "NgramHashState.Config | None" = None
 
         def get_nparams_and_flops(
             self, model: nn.Module, seq_len: int
@@ -318,6 +349,30 @@ class DeepSeekV41Model(DeepSeekV4Model):
         self.n_main_layers = cfg.n_layers
         self.compress_ratios = tuple(cfg.compress_ratios)
         self.mtp_layers = ModuleList()
+        self.engram_hash = None if cfg.engram_hash is None else cfg.engram_hash.build()
+
+    def _engram_hashes(
+        self,
+        tokens: torch.Tensor,
+        positions: torch.Tensor | None,
+        padding_mask: torch.Tensor | None,
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        """Hash the step's n-grams once, upstream ``Transformer.forward`` order.
+
+        Returns ``(hashes [T, n_engram_layers, n_hash_cols], token_mask)``;
+        look-back never crosses a document boundary or a masked position.
+        """
+        if self.engram_hash is None:
+            return None, None
+        if positions is not None:
+            doc_ids = torch.cumsum(positions.eq(0).long(), 0) - 1
+        else:
+            doc_ids = torch.zeros(
+                tokens.shape[0], dtype=torch.int64, device=tokens.device
+            )
+        token_mask = None if padding_mask is None else ~padding_mask.to(torch.bool)
+        hashes = cast(nn.Module, self.engram_hash)(tokens, doc_ids, token_mask)
+        return hashes, token_mask
 
     def _embedded_inputs(
         self,
@@ -348,6 +403,9 @@ class DeepSeekV41Model(DeepSeekV4Model):
         if hidden.ndim == 2:
             hidden = hidden.unsqueeze(1).repeat(1, self.hc_mult, 1)
 
+        engram_hashes, engram_token_mask = self._engram_hashes(
+            tokens, positions, padding_mask
+        )
         pre_mix = HcPre.identity_pre_mix(hidden, self.hc_mult)
         cmp_k: torch.Tensor | None = None
         idx_k: torch.Tensor | None = None
@@ -384,6 +442,8 @@ class DeepSeekV41Model(DeepSeekV4Model):
                 candidates=candidates,
                 padding_mask=padding_mask,
                 aux_loss_denominator=aux_loss_denominator,
+                engram_hashes=engram_hashes,
+                engram_token_mask=engram_token_mask,
             )
 
         main_hidden = HcPre.collapse(hidden, pre_mix)
