@@ -9,10 +9,10 @@ import torch
 from torchtitan.config import derive, override
 
 from torchtitan_ascend.device import require_device
-from torchtitan_ascend.models.qwen4.model import Qwen4TextModel
 from torchtitan_ascend.overrides.common.linear.grouped_linear import (
     _AscendGroupedMatmul,
 )
+from ..model import Qwen4TextModel
 
 
 def frozen_experts_forward(experts, hidden, expert_indices, routing_weights):

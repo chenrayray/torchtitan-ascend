@@ -15,10 +15,10 @@ from torch.distributed.tensor import DTensor, Shard
 from torch.nn import functional as F
 
 from torchtitan_ascend.device import require_device
-from torchtitan_ascend.models.qwen4.model import Qwen4TextModel
-from torchtitan_ascend.models.qwen4.ple import Qwen4VocabEmbedding
-from torchtitan_ascend.models.qwen4.vq4 import FrozenExperts, PTQ_INDEX_SHA256
-from torchtitan_ascend.overrides.qwen4.mxfp8 import AscendQwen4MXFP8
+from ..model import Qwen4TextModel
+from ..ple import Qwen4VocabEmbedding
+from ..vq4 import FrozenExperts, PTQ_INDEX_SHA256
+from .mxfp8 import AscendQwen4MXFP8
 
 
 def quantize_mxfp4(weight):

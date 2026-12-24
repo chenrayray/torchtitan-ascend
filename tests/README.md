@@ -79,7 +79,8 @@ tests/
 
 `tests/{torchtitan,torchtitan-ascend}/unit_tests/{cpu,gpu}/` 下的子目录与源码结构一一对应，按被测代码所在的源码模块归组，沿用目录内既有命名：
 
-- `models/<模型名>/`：对应 `torchtitan_ascend/models/<模型名>/` 等模型源码（如 `kimi_k3_1/`、`deepseek_v4_1/`、`qwen4/`）；`models/common/` 对应跨模型共享组件。
+- `models/<模型名>/`：对应 `torchtitan_ascend/models/<模型名>/` 等模型源码（如 `kimi_k3_1/`、`deepseek_v4_1/`）；`models/common/` 对应跨模型共享组件。
+- `experiments/<实验名>/`：对应 `torchtitan_ascend/experiments/<实验名>/` 下的实验，如 `qwen4_sft/`。
 - `distributed/`：对应 `torchtitan/distributed/` 及本仓并行适配（含 `flex_shard/` 等子域）。
 - `components/`、`config/`、`overrides/`、`recipes/`、`observability/`：分别对应上游 `torchtitan/` 同名模块与本仓 `torchtitan_ascend/overrides/`、`torchtitan_ascend_recipes/` 等源码位置。
 - 无明确源码模块归属时才放 `unit_tests/<设备>/` 根；建议新文件优先归入对应源码模块子目录。

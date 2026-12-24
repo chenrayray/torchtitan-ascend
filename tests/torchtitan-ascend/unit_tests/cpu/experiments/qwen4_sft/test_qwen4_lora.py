@@ -10,13 +10,20 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from torch.distributed.checkpoint.state_dict import get_state_dict, set_state_dict
 
-from torchtitan_ascend.models.qwen4.checkpoint import digest, INDEX_NAME, TEXT_PREFIX
-from torchtitan_ascend.models.qwen4.data import Qwen4AssistantTokens
-from torchtitan_ascend.models.qwen4.model import (
+from torchtitan_ascend.experiments.qwen4_sft.checkpoint import (
+    digest,
+    INDEX_NAME,
+    TEXT_PREFIX,
+)
+from torchtitan_ascend.experiments.qwen4_sft.data import Qwen4AssistantTokens
+from torchtitan_ascend.experiments.qwen4_sft.model import (
     Qwen4ActivationRematConfig,
     Qwen4TextModel,
 )
-from torchtitan_ascend.models.qwen4.prepare_bf16 import block_dequantize, write_ngram
+from torchtitan_ascend.experiments.qwen4_sft.prepare_bf16 import (
+    block_dequantize,
+    write_ngram,
+)
 
 
 def test_checkpoint_scales_are_applied_in_fp32(tmp_path):
@@ -251,3 +258,20 @@ def test_single_card_ple_placement_and_recomputation(reference_fixture):
     assert all(
         param.grad is not None for param in model.parameters() if param.requires_grad
     )
+
+
+def test_single_device_lora_resolves_frozen_experts(tmp_path, monkeypatch):
+    from torchtitan.config.override import apply_overrides
+
+    from torchtitan_ascend.experiments.qwen4_sft.overrides.frozen_experts import (
+        AscendQwen4FrozenExperts,
+    )
+    from torchtitan_ascend_recipes.sft.qwen4 import qwen4_fp8_source_lora_sft_one_npu
+
+    (tmp_path / "config.json").write_text('{"text_config": {"vocab_size": 256}}')
+    monkeypatch.setenv("QWEN4_BF16_WEIGHTS", str(tmp_path))
+    monkeypatch.setenv("QWEN4_SFT_TOKEN_DATA", str(tmp_path / "tokens.jsonl"))
+    config = qwen4_fp8_source_lora_sft_one_npu()
+    apply_overrides(config.override, config)
+    assert isinstance(config.model, AscendQwen4FrozenExperts.Config)
+    assert config.model.ple_cpu_offload and not config.model.ple_vocab_shard

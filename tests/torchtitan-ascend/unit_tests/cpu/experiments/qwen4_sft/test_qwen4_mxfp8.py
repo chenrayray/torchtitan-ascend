@@ -2,18 +2,17 @@
 """Test dispatch and layout on CPU. Native arithmetic is covered on Ascend 950."""
 
 import sys
-from pathlib import PurePosixPath
 from types import SimpleNamespace
 
 import pytest
 import torch
 
-from torchtitan_ascend.overrides.qwen4 import mxfp8 as mx
-from torchtitan_ascend.overrides.qwen4.quantized_sft import (
+from torchtitan_ascend.experiments.qwen4_sft.overrides import mxfp8 as mx
+from torchtitan_ascend.experiments.qwen4_sft.overrides.quantized_sft import (
     _routed_forward,
     AscendQwen4QuantizedSFT,
 )
-from torchtitan_ascend_recipes.models import qwen4
+from torchtitan_ascend_recipes.sft import semeval
 
 
 def _unpack(values, scales):
@@ -143,24 +142,19 @@ def test_backward_switch_only_for_mxfp8():
         AscendQwen4QuantizedSFT(SimpleNamespace(mode="mxfp4", bf16_backward=True))
 
 
-def test_paired_recipes(monkeypatch):
-    class FixturePath(PurePosixPath):
-        def read_text(self):
-            assert self.name == "config.json"
-            return '{"text_config": {"vocab_size": 256}}'
-
-    monkeypatch.setattr(qwen4, "Path", FixturePath)
-    monkeypatch.setenv("QWEN4_BF16_WEIGHTS", "/weights")
+def test_paired_recipes(tmp_path, monkeypatch):
+    (tmp_path / "config.json").write_text('{"text_config": {"vocab_size": 256}}')
+    monkeypatch.setenv("QWEN4_BF16_WEIGHTS", str(tmp_path))
     monkeypatch.setenv("QWEN4_SFT_TOKEN_DATA", "/data/tokens.jsonl")
     monkeypatch.setattr(
-        qwen4,
+        semeval,
         "digest",
         lambda path: "8fa34d6c65993285eb59d5164cea64b2efdbcc5ca91a2b1cd4dd303f14ea72f4",
     )
     monkeypatch.delenv("QWEN4_SFT_STOP_STEP", raising=False)
     monkeypatch.delenv("QWEN4_MXFP8_OPTIMIZER_SWAP", raising=False)
-    native = qwen4.qwen4_35b_a3b_mxfp8_semeval_sft()
-    control = qwen4.qwen4_35b_a3b_mxfp8_bf16_backward_semeval_sft()
+    native = semeval.qwen4_35b_a3b_mxfp8_semeval_sft()
+    control = semeval.qwen4_35b_a3b_mxfp8_bf16_backward_semeval_sft()
     assert native.model.mode == control.model.mode == "mxfp8"
     assert not native.model.bf16_backward and control.model.bf16_backward
     assert native.debug.seed == control.debug.seed == 139
@@ -178,8 +172,8 @@ def test_paired_recipes(monkeypatch):
         == 8
     )
     monkeypatch.setenv("QWEN4_SFT_STOP_STEP", "2")
-    probe = qwen4.qwen4_35b_a3b_mxfp8_semeval_sft()
+    probe = semeval.qwen4_35b_a3b_mxfp8_semeval_sft()
     assert probe.training.steps == 2 and probe.optim.lr_scheduler.total_steps == 99
     monkeypatch.setenv("QWEN4_MXFP8_OPTIMIZER_SWAP", "invalid")
     with pytest.raises(ValueError, match="must be 0 or 1"):
-        qwen4.qwen4_35b_a3b_mxfp8_semeval_sft()
+        semeval.qwen4_35b_a3b_mxfp8_semeval_sft()

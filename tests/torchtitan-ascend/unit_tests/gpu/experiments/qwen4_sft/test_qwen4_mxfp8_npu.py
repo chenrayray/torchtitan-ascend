@@ -8,7 +8,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from torchtitan_ascend.overrides.qwen4 import mxfp8 as mx
+from torchtitan_ascend.experiments.qwen4_sft.overrides import mxfp8 as mx
 
 pytestmark = pytest.mark.npu
 

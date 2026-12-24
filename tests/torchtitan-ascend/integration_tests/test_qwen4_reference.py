@@ -13,7 +13,7 @@ import pytest
 import torch
 import torch.distributed.checkpoint as dcp
 
-from torchtitan_ascend.models.qwen4.model import (
+from torchtitan_ascend.experiments.qwen4_sft.model import (
     Qwen4TextModel,
     Qwen4TextStateDictAdapter,
 )
