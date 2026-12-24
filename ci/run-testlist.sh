@@ -61,7 +61,7 @@ deps_ready() {
     cmp -s "$source_dir/constraints.txt" "$image_repo/constraints.txt" || return 1
     cmp -s "$source_dir/overrides.txt" "$image_repo/overrides.txt" || return 1
     case "$TARGET" in
-        cpu) TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import dist_moe, hyper_parallel, torchao, triton' >/dev/null 2>&1 ;;
+        cpu) TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import dist_moe, fsdp_turbo, hyper_parallel, torchao, triton' >/dev/null 2>&1 ;;
         a2-2card) TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import torchao' >/dev/null 2>&1 ;;
         *) return 0 ;;
     esac
@@ -72,7 +72,7 @@ deps_ready() {
 test_deps=()
 if [[ -n "${ATOMGIT_WORKSPACE:-}" ]] && ! deps_ready; then
     case "$TARGET" in
-        cpu) test_deps=(--group ci-cpu -r pyproject.toml --extra hyper-parallel --excludes requirements.txt) ;;
+        cpu) test_deps=(--group ci-cpu -r pyproject.toml --extra hyper-parallel --extra fsdpturbo --excludes requirements.txt) ;;
         a2-2card) test_deps=(--group ci) ;;
     esac
 fi

@@ -22,9 +22,9 @@ quant = [
 ]
 mxfp8 = ["torchtitan-ascend[quant]"]
 hif8 = ["torchtitan-ascend[quant]"]
-fsdpturbo = ["fsdp-turbo @ git+https://gitcode.com/Ascend/FSDPTurbo.git@55dfe8e86a2778448a4bcefa7db6e8471aef262f"]
+fsdpturbo = ["fsdp-turbo @ git+https://gitcode.com/Ascend/FSDPTurbo.git@f904bd85a54be5c6f2b1e83b0acd15e8719020a8"]
 hyper-parallel = [
-    "hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/ec4a291d8590c581dd0fbc55b2eab2db883bb7e1.tar.gz",
+    "hyper-parallel @ git+https://gitcode.com/MindSpore/hyper-parallel.git@ec4a291d8590c581dd0fbc55b2eab2db883bb7e1",
 ]
 ft = [
     "torchft @ git+https://github.com/meta-pytorch/torchft.git@eff90963bcbb7d85313308fabffd365d449bc93f",

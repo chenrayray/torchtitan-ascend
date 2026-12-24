@@ -19,6 +19,8 @@ _DEVICE = torch.accelerator.current_accelerator().type
 @unittest.skipUnless(torch.accelerator.is_available(), "accelerator required")
 class TestSwiGLULocalCompile(unittest.TestCase):
     def setUp(self):
+        self.enterContext(torch.random.fork_rng(device_type=_DEVICE))
+        torch.manual_seed(0)
         apply_local_compile(["fused_binary_activation"])
 
     def tearDown(self):

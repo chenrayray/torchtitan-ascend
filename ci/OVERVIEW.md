@@ -72,7 +72,7 @@ GitCode A2 jobs run [the installer](../scripts/build-npu-wheels.sh) with `--ensu
 
 ### Test-Specific Dependencies
 
-CPU and NPU images both install TorchAO from the `ci` dependency group. CPU images also install Triton and Dist-MoE from `ci-cpu` and HyperParallel from the project extra. The pins are in [pyproject.toml](../pyproject.toml). CI installs these packages with `--no-deps` to avoid pulling in accelerator runtimes.
+CPU and NPU images both install TorchAO from the `ci` dependency group. CPU images also install Triton and Dist-MoE from `ci-cpu` and both HyperParallel and FSDPTurbo from the project extras. The pins are in [pyproject.toml](../pyproject.toml). CI installs these packages with `--no-deps` to avoid pulling in accelerator runtimes.
 
 In GitCode's CPU and two-card A2 jobs, [`ci/run-testlist.sh`](run-testlist.sh) refreshes the test dependencies declared in the PR when dependency pins change or packages are missing, and reuses the preinstalled image packages otherwise. Local runs use the packages in the image.
 

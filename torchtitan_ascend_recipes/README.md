@@ -13,6 +13,8 @@
 
 MXFP8、HIF8 和 W4A8 的接入示例及与 LoRA、Async TP 的组合规则见[低精度训练](../docs/features/quantization.md)。
 
+`models.vocab_parallel.apply_vocab_parallel` 支持从已有配方派生 Host 或 Device VP 配置，选表规则和旧接口迁移见[词表并行](../docs/features/vocab_parallel.md)。
+
 ## 启动
 
 完成[基础安装](../INSTALL.md)后，在 `torchtitan-ascend/` 根目录运行示例。

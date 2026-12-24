@@ -9,12 +9,12 @@ trap 'rm -rf "$build_dir"' EXIT
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0 MAX_JOBS="${MAX_JOBS:-16}"
 
 # GitCode rejects uv's HEAD request, so download the pinned wheel with GET.
-pin=$(sed -n 's/^torch-npu @ //p' "$repo/constraints.txt")
+pin='https://gitcode.com/Ascend/pytorch/releases/download/v26.3.0-pytorch2.15.0/torch_npu-2.15.0-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=a5a3668e084fa9b15419881009fe74cd3c9a62f57e6209b4888f5aa091f1321c'
 url=${pin%#sha256=*}
 wheel="$build_dir/${url##*/}"
 curl -fsSL --proto '=https' --retry 3 -o "$wheel" "$url"
 echo "${pin##*#sha256=}  $wheel" | sha256sum --check -
-UV_CONSTRAINT= uv pip install --python "$(command -v python)" --no-deps --force-reinstall "$wheel"
+"${install[@]}" --python "$(command -v python)" --no-deps --force-reinstall "$wheel"
 if [[ "${1:-}" == --ensure-torch-npu ]]; then exit 0; fi
 
 "${install[@]}" pyyaml typing-extensions 'setuptools>=81' wheel 'cmake>=3.20,<4' \

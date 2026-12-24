@@ -14,6 +14,7 @@ from functools import wraps
 from typing import TYPE_CHECKING
 
 from torchtitan_ascend.patches import patch
+from torchtitan_ascend.patches.distributed.host_cpu_backend import needs_host_gloo
 
 if TYPE_CHECKING:
     from torchtitan.config import CommConfig
@@ -55,7 +56,7 @@ def apply(original):
         try:
             return original(
                 comm_config,
-                enable_cpu_backend,
+                enable_cpu_backend or needs_host_gloo(comm_config),
                 base_folder,
                 ranks,
                 pipeline_parallel_degree=pipeline_parallel_degree,

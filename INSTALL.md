@@ -7,7 +7,7 @@ git clone https://gitcode.com/Ascend/torchtitan-ascend.git
 cd torchtitan-ascend
 ```
 
-本仓使用 CANN 9.3.0-beta.2。[torch_npu 2.15.0 官方发行说明](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0)列出的配套版本为 CANN 9.3.0。[constraints.txt](constraints.txt) 固定使用 CPython 3.12、Linux aarch64 的 WHL，下载后校验 SHA-256。
+本仓使用 CANN 9.3.0-beta.2。[torch_npu 2.15.0 官方发行说明](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0)列出的配套版本为 CANN 9.3.0。[安装脚本](scripts/build-npu-wheels.sh)下载指定的 CPython 3.12、Linux aarch64 官方 WHL 并校验 SHA-256。[constraints.txt](constraints.txt) 锁定版本，让 FLA 等依赖复用已验证的安装。
 
 ## 构建 Docker 镜像
 
@@ -91,7 +91,7 @@ source .venv/bin/activate
 | attn-gym | `0.0.17` |
 | FLA NPU | [`26.11.0.dev20261207+db3d36b`](https://github.com/flashserve/flash-linear-attention-npu/commit/db3d36b36560687f1c119fa155fa6694ab9a4df6) |
 | HyperParallel（可选） | `ec4a291d` |
-| FSDPTurbo（可选） | `55dfe8e8` |
+| FSDPTurbo（可选） | `f904bd85` |
 
 ## 可选依赖
 

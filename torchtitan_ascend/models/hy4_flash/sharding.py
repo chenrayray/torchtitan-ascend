@@ -5,6 +5,10 @@
 
 """Declarative Hy4 sharding contracts used during Config construction."""
 
+from dataclasses import replace
+
+import spmd_types as spmd
+
 from torchtitan.models.common.decoder_sharding import (
     colwise_sharding_config,
     lm_head_sharding_config,
@@ -61,7 +65,16 @@ def _set_replicated_components(config) -> None:
 
 
 def _set_engram_sharding(config) -> None:
-    config.multi_head_embedding.embedding.sharding_config = _REPLICATED_WEIGHT
+    # [tokens, heads] -> [tokens, heads, dim]. Only the token axis is sharded.
+    layout = replicated_activation_placement()
+    config.multi_head_embedding.embedding.sharding_config = replace(
+        _REPLICATED_WEIGHT,
+        in_src_shardings={"input": layout},
+        out_src_shardings=spmd.SpmdType(
+            layout.local_type,
+            partition_spec=spmd.PartitionSpec(*layout.partition_spec, None),
+        ),
+    )
     config.multi_head_embedding.sharding_config = replicated_state_sharding_config(
         "offsets"
     )

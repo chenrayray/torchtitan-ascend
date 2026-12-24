@@ -1,59 +1,75 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""CPU contracts for vocabulary-parallel recipes."""
+"""CPU contracts for vocabulary-parallel component overrides."""
 
+import json
+import os
+import subprocess
+import sys
+from copy import deepcopy
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import torch.distributed as dist
-
-pytest.importorskip("fsdp_turbo")
-
-from fsdp_turbo.fsdp_turbo_config import FSDPPlanConfig, VPPlanConfig
 from torchtitan.components.optim import LRSchedulersContainer
 from torchtitan.config import override
-from torchtitan.config.override import apply_overrides
+from torchtitan.config.override import apply_overrides, parse_cli_imports
 from torchtitan.models.common.embedding import Embedding
 
-from torchtitan_ascend.config.override_utils import add_override
-from torchtitan_ascend.overrides.vocab_parallel import apply_vocab_parallel
+from torchtitan_ascend.config.override_utils import add_override, override_target
+from torchtitan_ascend.overrides.vocab_parallel import (
+    AscendVocabParallelEmbedding,
+    npu_host_vocab_clipper,
+    npu_host_vocab_optim,
+    npu_vocab_parallel_embedding,
+)
 from torchtitan_ascend.overrides.vocab_parallel.host_vocab_optimizer import (
     _HostVocabGradientClipper,
+    _HostVocabOptimizersContainer,
 )
-from torchtitan_ascend.overrides.vocab_parallel.vocab_sharded_embedding import (
-    AscendVocabParallelEmbedding,
+from torchtitan_ascend.patches.distributed.host_cpu_backend import (
+    _validate_vocab_parallel_engine_config,
 )
 from torchtitan_ascend_recipes.models.hy4_flash import hy4_flash_debugmodel
+from torchtitan_ascend_recipes.models.vocab_parallel import apply_vocab_parallel
 
-_TABLE = "layers.{*}.engram_layer.multi_head_embedding.embedding"
+
+def _needs_gloo(config):
+    return _validate_vocab_parallel_engine_config(
+        SimpleNamespace(config=config, model_config=config.model)
+    )
+
+
+def test_incomplete_host_overrides():
+    config = hy4_flash_debugmodel()
+    add_override(config, npu_host_vocab_optim)
+    apply_overrides(config.override, config)
+    with pytest.raises(ValueError, match="together"):
+        _needs_gloo(config)
 
 
 def test_device_vp_selects_only_engram_and_preserves_the_recipe():
     base = hy4_flash_debugmodel()
-    plan = VPPlanConfig(apply_modules=[_TABLE, _TABLE])
-    config = apply_vocab_parallel(
-        base, vocab_parallel_size=2, vp_plan=plan, vocab_fsdp_plan=FSDPPlanConfig()
-    )
+    plan = {}
+    config = apply_vocab_parallel(base, vocab_parallel_size=2, vp_plan=plan)
     assert type(config) is type(base)
     assert not base.override.imports
     with pytest.raises(ValueError, match="one VP plan"):
-        apply_vocab_parallel(
-            config,
-            vocab_parallel_size=2,
-            vp_plan=plan,
-            vocab_fsdp_plan=FSDPPlanConfig(),
-        )
+        apply_vocab_parallel(config, vocab_parallel_size=2)
     apply_overrides(config.override, config)
+    assert not _needs_gloo(config)
     ((name, table, _, _),) = config.model.traverse(AscendVocabParallelEmbedding.Config)
     assert name.endswith(".engram_layer.multi_head_embedding.embedding")
+    assert type(config.model.tok_embeddings) is Embedding.Config
     original = next(
         node for fqn, node, _, _ in base.model.traverse(Embedding.Config) if fqn == name
     )
     assert type(original) is Embedding.Config
     assert table.num_embeddings == original.num_embeddings
-    assert table.table_index == 0
-    assert table.vp_plan.apply_modules == [""]
-    assert table.vp_plan.gradient_divide_factor == 1.0
-    assert plan.apply_modules == [_TABLE, _TABLE]
+    assert table.vp_plan["apply_modules"] == [""]
+    assert table.vp_plan["apply_vfsdp_modules"] == [""]
+    assert table.vp_plan["gradient_divide_factor"] == 1.0
+    assert plan == {}
     assert not dist.is_initialized()
 
 
@@ -66,71 +82,159 @@ def _short_warmup(config):
 def test_host_vp_preserves_optim_and_composes_with_lr_override(ep):
     base = hy4_flash_debugmodel(ep=ep)
     host = apply_vocab_parallel(
-        base,
-        vocab_parallel_size=2,
-        vp_plan=VPPlanConfig(apply_modules=[_TABLE], host_by_cpu=True),
-        vocab_fsdp_plan=FSDPPlanConfig(),
+        base, vocab_parallel_size=2, vp_plan={"host_by_cpu": True}
     )
     add_override(host, _short_warmup)
     apply_overrides(host.override, host)
+    assert _needs_gloo(host)
     assert host._owner is base._owner
     assert not dist.is_initialized()
     assert host.optim._owner is base.optim._owner
     assert host.optim.lr_scheduler.warmup_steps == 1
     assert base.optim.lr_scheduler.warmup_steps == 2
+    assert type(host.optim.optimizer) is _HostVocabOptimizersContainer.Config
     assert type(host.optim.gradient_clipper) is _HostVocabGradientClipper.Config
     assert not isinstance(base.optim.gradient_clipper, _HostVocabGradientClipper.Config)
 
 
-def test_invalid_device_vp_options():
-    config = hy4_flash_debugmodel()
-    plan = VPPlanConfig(apply_modules=[_TABLE])
-    defaults = dict(
-        vocab_parallel_size=2, vp_plan=plan, vocab_fsdp_plan=FSDPPlanConfig()
-    )
-    for changes, message in (
-        ({"vp_plan": VPPlanConfig(apply_modules=["missing"])}, "matched no"),
-        ({"vp_plan": VPPlanConfig(apply_modules=["tok_embeddings"])}, "tok_embeddings"),
+@pytest.mark.parametrize(
+    "options, message",
+    [
         ({"vocab_parallel_size": 1}, "vocab_parallel_size"),
-        ({"vp_plan": VPPlanConfig(apply_modules=[])}, "apply_modules"),
-        ({"vp_plan": replace(plan, prefetch=True)}, "host_by_cpu"),
-        ({"vp_plan": replace(plan, prefetch_split=True)}, "host_by_cpu"),
-        (
-            {"vp_plan": replace(plan, apply_vfsdp_modules=[])},
-            "apply_vfsdp_modules",
-        ),
-        (
-            {"vocab_fsdp_plan": FSDPPlanConfig(fsdp_implementation="custom")},
-            "native FSDP",
-        ),
-        (
-            {"vocab_fsdp_plan": FSDPPlanConfig(hook_modules=["embedding"])},
-            "hook_modules",
-        ),
-        (
-            {"vp_plan": replace(plan, gradient_divide_factor=2)},
-            "gradient_divide_factor",
-        ),
-    ):
-        with pytest.raises(ValueError, match=message):
-            apply_vocab_parallel(config, **(defaults | changes))
+        ({"vp_plan": {"dedpu": True}}, "dedpu"),
+        ({"vp_plan": {"apply_modules": []}}, "apply_modules"),
+        ({"vp_plan": {"apply_vfsdp_modules": []}}, "apply_vfsdp_modules"),
+        ({"vp_plan": {"gradient_divide_factor": True}}, "gradient_divide_factor"),
+        ({"vp_plan": {"gradient_divide_factor": 2}}, "gradient_divide_factor"),
+        ({"vp_plan": {"prefetch": True}}, "host_by_cpu"),
+        ({"vp_plan": {"prefetch_split": True}}, "host_by_cpu"),
+        ({"vocab_fsdp_plan": {"fsdp_implementation": "custom"}}, "native FSDP"),
+        ({"vocab_fsdp_plan": {"hook_modules": ["embedding"]}}, "hook_modules"),
+        ({"vp_plan": {"host_by_cpu": "false"}}, "host_by_cpu"),
+    ],
+)
+def test_invalid_device_vp_options(options, message):
+    config = hy4_flash_debugmodel()
+    kwargs = {"vocab_parallel_size": 2, **options}
+    with pytest.raises(ValueError, match=message):
+        apply_vocab_parallel(config, **kwargs)
+    config.override.imports = parse_cli_imports(
+        [override_target(npu_vocab_parallel_embedding) + "=" + json.dumps(kwargs)]
+    )
+    with pytest.raises(ValueError, match=message):
+        apply_overrides(config.override, config)
 
-    with pytest.raises(ValueError, match="CPU offload"):
-        apply_vocab_parallel(
-            replace(
-                config,
-                training=replace(config.training, enable_cpu_offload=True),
-                debug=replace(config.debug, distinct_seed_mesh_axes=["dp_shard"]),
-            ),
-            **defaults,
+
+@pytest.mark.parametrize(
+    "section, field, value, message",
+    [
+        ("training", "enable_cpu_offload", True, "CPU offload"),
+        ("training", "disable_cuda_graphs", False, "graph"),
+        ("parallelism", "pipeline_parallel_degree", 2, "TP=CP=PP=1"),
+    ],
+)
+def test_vp_engine_rejects_unsupported_modes(section, field, value, message):
+    cfg = apply_vocab_parallel(hy4_flash_debugmodel(), vocab_parallel_size=2)
+    apply_overrides(cfg.override, cfg)
+    setattr(getattr(cfg, section), field, value)
+    with pytest.raises(ValueError, match=message):
+        _needs_gloo(cfg)
+
+
+def test_vp_cli_cold_application_in_fresh_worker():
+    # A warm interpreter may have loaded Turbo via another optimizer test.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from torchtitan_ascend import setup
+setup()
+setup()
+from torchtitan.config.override import apply_overrides, parse_cli_imports
+from torchtitan_ascend_recipes.models.hy4_flash import hy4_flash_debugmodel
+
+target = "torchtitan_ascend.overrides.vocab_parallel.vocab_sharded_embedding.npu_vocab_parallel_embedding"
+for args in ('{"vocab_parallel_size":2}', '{"vocab_parallel_size":2,"vp_plan":{"host_by_cpu":false}}'):
+    config = hy4_flash_debugmodel()
+    config.override.imports = parse_cli_imports([target + "=" + args])
+    assert len(apply_overrides(config.override, config)) == 1
+assert "fsdp_turbo.fsdp_turbo_config" not in sys.modules
+assert "torch_npu" not in sys.modules
+""",
+        ],
+        check=True,
+        env={**os.environ, "TORCH_DEVICE_BACKEND_AUTOLOAD": "0"},
+    )
+
+
+def test_explicit_device_vp_must_match_even_with_other_overrides():
+    from torchtitan_ascend.overrides.common.norm import npu_rmsnorm
+    from torchtitan_ascend_recipes.models.qwen3 import qwen3_debugmodel_npu
+
+    base = qwen3_debugmodel_npu()
+    add_override(base, npu_rmsnorm)
+    assert not _needs_gloo(base)
+    cfg = apply_vocab_parallel(base, vocab_parallel_size=2)
+    assert apply_overrides(cfg.override, cfg)
+    with pytest.raises(ValueError, match="matched no"):
+        _needs_gloo(cfg)
+
+
+def test_recipe_preserves_ordered_patterns_and_excludes_other_tables():
+    ft = pytest.importorskip("fsdp_turbo.fsdp_turbo_config")
+    base = hy4_flash_debugmodel()
+    for index in (0, 3):
+        base.model.layers[index].engram_layer = deepcopy(
+            base.model.layers[1].engram_layer
         )
-    with pytest.raises(ValueError, match="graph"):
+    suffix = "engram_layer.multi_head_embedding.embedding"
+    patterns = [f"layers.3.{suffix}", f"layers.{{1-1}}.{suffix}"]
+    plan = ft.VPPlanConfig(apply_modules=patterns, apply_vfsdp_modules=patterns)
+    cfg = apply_vocab_parallel(
+        base,
+        vocab_parallel_size=2,
+        vp_plan=plan,
+        vocab_fsdp_plan=ft.FSDPPlanConfig(),
+    )
+    apply_overrides(cfg.override, cfg)
+    selected = {
+        name: table.selection_index
+        for name, table, *_ in cfg.model.traverse(AscendVocabParallelEmbedding.Config)
+    }
+    assert selected == {f"layers.1.{suffix}": 1, f"layers.3.{suffix}": 0}
+    assert (
+        type(cfg.model.layers[0].engram_layer.multi_head_embedding.embedding)
+        is Embedding.Config
+    )
+    assert plan.apply_modules == patterns
+    with pytest.raises(ValueError, match="matched no"):
         apply_vocab_parallel(
-            replace(
-                config, training=replace(config.training, disable_cuda_graphs=False)
-            ),
-            **defaults,
+            base, vocab_parallel_size=2, vp_plan={"apply_modules": ["layers.*.typo"]}
         )
-    config.parallelism.pipeline_parallel_degree = 2
-    with pytest.raises(ValueError, match="TP=CP=PP=1"):
-        apply_vocab_parallel(config, **defaults)
+
+
+@pytest.mark.parametrize("host", [True, False])
+def test_gloo_request_is_scoped_to_the_current_engine(host):
+    from torchtitan_ascend.patches.distributed import host_cpu_backend
+
+    cfg = hy4_flash_debugmodel()
+    options = {"vocab_parallel_size": 2, "vp_plan": {"host_by_cpu": host}}
+    add_override(cfg, npu_vocab_parallel_embedding, kwargs=options)
+    if host:
+        add_override(cfg, npu_host_vocab_optim)
+        add_override(cfg, npu_host_vocab_clipper)
+    apply_overrides(cfg.override, cfg)
+    engine = SimpleNamespace(config=cfg, model_config=cfg.model)
+
+    def runtime(current):
+        comm = current.config.comm
+        assert host_cpu_backend.needs_host_gloo(comm) is host
+        assert not host_cpu_backend.needs_host_gloo(replace(comm))
+        raise RuntimeError("init failed")
+
+    wrap = host_cpu_backend._init_runtime_with_host_cpu_backend.__wrapped__
+    with pytest.raises(RuntimeError, match="init failed"):
+        wrap(runtime)(engine)
+    assert not host_cpu_backend.needs_host_gloo(cfg.comm)

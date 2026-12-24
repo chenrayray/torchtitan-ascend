@@ -70,7 +70,7 @@ bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 
 ### 单测专用依赖
 
-CPU 和 NPU 镜像均安装 `ci` 依赖组中的 TorchAO。CPU 镜像还安装 `ci-cpu` 组中的 Triton、Dist-MoE 和项目可选依赖 HyperParallel。版本统一在 [pyproject.toml](../pyproject.toml) 声明，安装使用 `--no-deps` 跳过加速器运行时依赖。
+CPU 和 NPU 镜像均安装 `ci` 依赖组中的 TorchAO。CPU 镜像还安装 `ci-cpu` 组中的 Triton、Dist-MoE 和项目可选依赖 HyperParallel 和 FSDPTurbo。版本统一在 [pyproject.toml](../pyproject.toml) 声明，安装使用 `--no-deps` 跳过加速器运行时依赖。
 
 在 GitCode 的 CPU 和 A2 双卡任务中，当 PR 修改了依赖声明或镜像尚未预装对应包时，[`ci/run-testlist.sh`](run-testlist.sh) 按 PR 声明的版本刷新测试依赖；版本未变化且包已就绪时直接复用镜像内环境。本地运行清单直接使用镜像中的依赖。
 

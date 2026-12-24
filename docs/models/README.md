@@ -27,3 +27,5 @@ cd /path/to/torchtitan-ascend
 | [FLUX](flux.md) | 复用 TorchTitan FLUX | [flux.py](../../torchtitan_ascend_recipes/models/flux.py) | debug 最小运行与配置派生 |
 
 配方组织、启动接口及旧模块路径迁移见[配方说明](../../torchtitan_ascend_recipes/README.md)。
+
+在 Hy4 等配方中用 `apply_vocab_parallel` 选择层内词表并配置 Host 或 Device VP，见[词表并行](../features/vocab_parallel.md)。

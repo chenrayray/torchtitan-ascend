@@ -21,6 +21,7 @@ SHARED_OVERRIDE_PACKAGES = {
     "memory",
     "moonep",
     "quantization",
+    "vocab_parallel",
 }
 
 OPTIONAL_RUNTIMES = {
@@ -206,7 +207,7 @@ def _resolve_imports(
     return {t for t in targets if t.split(".")[0] in FIRST_PARTY and t != module}
 
 
-def _imported_roots(stmt: ast.stmt) -> set[str]:
+def _imported_roots(stmt: ast.AST) -> set[str]:
     if isinstance(stmt, ast.Import):
         return {alias.name.split(".")[0] for alias in stmt.names}
     if isinstance(stmt, ast.ImportFrom) and not stmt.level and stmt.module:

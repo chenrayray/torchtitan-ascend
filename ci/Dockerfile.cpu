@@ -16,9 +16,9 @@ ENV CXX=clang++-15
 COPY . .
 RUN --mount=type=cache,target=/root/.cache uv pip install -c constraints.txt --override overrides.txt --no-build-isolation -e . \
     && bash scripts/install-training-assets.sh /opt/torchtitan
-# Read the HyperParallel pin from the project extra. Base requirements are already installed.
+# Read the HyperParallel and FSDPTurbo pins from the project extras. Base requirements are already installed.
 RUN --mount=type=cache,target=/root/.cache uv pip install -c constraints.txt --override overrides.txt --no-deps \
-    --group ci-cpu --no-build-isolation -r pyproject.toml --extra hyper-parallel --excludes requirements.txt
+    --group ci-cpu --no-build-isolation -r pyproject.toml --extra hyper-parallel --extra fsdpturbo --excludes requirements.txt
 
 ENTRYPOINT ["bash", "/opt/torchtitan-ascend/ci/entrypoint.sh"]
 CMD ["bash"]

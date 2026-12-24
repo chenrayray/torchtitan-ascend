@@ -15,6 +15,9 @@ uv pip install -c constraints.txt --override overrides.txt \
     --index-url https://download.pytorch.org/whl/cpu torch torchvision
 uv pip install -c constraints.txt --override overrides.txt \
     --group cpu -e '.[hyper-parallel]' -r requirements-dev.txt
+# 词表并行测试使用与 CI 相同的 FSDPTurbo，跳过设备运行时依赖。
+uv pip install -c constraints.txt --override overrides.txt --no-deps \
+    -r pyproject.toml --extra fsdpturbo --excludes requirements.txt
 ```
 
 ### NPU

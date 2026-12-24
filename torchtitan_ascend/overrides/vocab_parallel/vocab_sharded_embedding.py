@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Apply Turbo vocabulary sharding to a TorchTitan embedding."""
+"""Apply Turbo vocabulary sharding to internal TorchTitan embeddings."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, is_dataclass, replace
+from typing import Any, ClassVar, TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 import spmd_types as spmd
@@ -23,25 +23,86 @@ if TYPE_CHECKING:
     from torchtitan.distributed.parallelism_context import ParallelismContext
 
 
+def plan_kwargs(plan) -> dict[str, Any]:
+    """Copy a user plan without importing Turbo (which probes the active device)."""
+    if plan is None:
+        return {}
+    if isinstance(plan, Mapping):
+        return dict(plan)
+    if is_dataclass(plan) and not isinstance(plan, type):
+        return asdict(plan)
+    raise ValueError("Expected a Turbo plan dataclass or a mapping")
+
+
+_VP_FLAGS = {
+    "host_by_cpu",
+    "dedup",
+    "prefetch",
+    "prefetch_split",
+    "async_offload",
+    "device_merge",
+    "device_sort",
+}
+
+
+def validate_vp_options(
+    *,
+    vocab_parallel_size: int,
+    vp_plan: Mapping[str, Any],
+    vocab_fsdp_plan: Mapping[str, Any],
+) -> None:
+    """Check the plan before selecting Host components or building a leaf."""
+    if type(vocab_parallel_size) is not int or vocab_parallel_size <= 1:
+        raise ValueError("Vocabulary parallelism requires vocab_parallel_size > 1")
+    for name, value in vp_plan.items():
+        if name in ("apply_modules", "apply_vfsdp_modules", "gradient_divide_factor"):
+            continue
+        if name not in _VP_FLAGS:
+            raise ValueError(f"Unknown vp_plan option: {name}")
+        if not isinstance(value, bool):
+            raise ValueError(f"vp_plan.{name} must be a boolean")
+    if not vp_plan.get("host_by_cpu", False) and (
+        vp_plan.get("prefetch") or vp_plan.get("prefetch_split")
+    ):
+        raise ValueError("VP prefetch and prefetch_split require host_by_cpu")
+    implementation = vocab_fsdp_plan.get("fsdp_implementation", "native")
+    if implementation != "native" or vocab_fsdp_plan.get("hook_modules"):
+        raise ValueError(
+            "Vocabulary parallelism requires native FSDP without hook_modules"
+        )
+    for name in ("cast_forward_inputs", "cpu_offload", "pin_memory"):
+        if name in vocab_fsdp_plan and not isinstance(vocab_fsdp_plan[name], bool):
+            raise ValueError(f"vocab_fsdp_plan.{name} must be a boolean")
+    for name in ("param_dtype", "reduce_dtype", "output_dtype"):
+        dtype = vocab_fsdp_plan.get(name)
+        if dtype is not None:
+            # Integer casts detach the lookup result from autograd.
+            from fsdp_turbo.utils.dtype import get_dtype
+
+            if not isinstance(dtype, str) or not get_dtype(dtype).is_floating_point:
+                raise ValueError(f"vocab_fsdp_plan.{name} must be floating point")
+    factor = vp_plan.get("gradient_divide_factor")
+    if isinstance(factor, bool) or factor not in (None, 1.0):
+        raise ValueError("Titan vocabulary gradients require gradient_divide_factor=1")
+
+
 @dataclass(kw_only=True, slots=True)
 class VocabParallelTarget(Embedding.Config):
-    """Mark only the tables claimed by VP for Titan's override conflict checks."""
+    """An embedding selected in explicit recipe pattern order."""
 
-    vocab_parallel_size: int
-    table_index: int
-    seed: int | None
-    vp_plan: VPPlanConfig
-    fsdp_plan: FSDPPlanConfig
+    selection_index: int
 
 
 class _VocabGroup:
-    """Share a mesh and a base seed within one parallelization context."""
+    """Share a mesh, base seed, and table counter within one parallelization context."""
 
     _groups: WeakValueDictionary = WeakValueDictionary()
 
     @classmethod
     def for_context(
-        cls, context: ParallelismContext, config: VocabParallelTarget
+        cls,
+        context: ParallelismContext,
+        config: AscendVocabParallelEmbedding.Config,
     ) -> _VocabGroup:
         key = (id(context), config.vocab_parallel_size)
         group = cls._groups.get(key)
@@ -51,17 +112,25 @@ class _VocabGroup:
         return group
 
     def __init__(
-        self, context: ParallelismContext, config: VocabParallelTarget
+        self,
+        context: ParallelismContext,
+        config: AscendVocabParallelEmbedding.Config,
     ) -> None:
         self.context = context
+        self._next_table_index = 0
+        if (context.tp, context.cp, context.pp) != (1, 1, 1):
+            raise ValueError("Vocabulary parallelism currently requires TP=CP=PP=1")
         size = config.vocab_parallel_size
         device_type = context.world_mesh.device_type
         if device_type != "npu":
             raise RuntimeError("Vocabulary parallelism requires an Ascend NPU")
-        if "npu:hccl" not in dist.get_backend_config().split(","):
+        backends = dist.get_backend_config().split(",")
+        if "npu:hccl" not in backends:
             raise RuntimeError(
                 "Vocabulary parallelism requires a real NPU process group"
             )
+        if config.requires_cpu_backend and "cpu:gloo" not in backends:
+            raise RuntimeError("Host VP requires CPU Gloo on the default process group")
         if context.world_size % size:
             raise ValueError("vocab_parallel_size must divide the training world size")
         self.mesh = init_device_mesh(
@@ -69,16 +138,18 @@ class _VocabGroup:
             (context.world_size // size, 1, size),
             mesh_dim_names=("vdp", "vfsdp", "vp"),
         )
-        seed = config.seed
-        if seed is None:
-            # Titan can offset the worker seed by mesh rank. VDP replicas must
-            # always initialize the same rows from the same seed.
-            seed_tensor = torch.tensor(
-                torch.initial_seed() % (2**63), dtype=torch.int64, device=device_type
-            )
-            dist.broadcast(seed_tensor, src=0)
-            seed = int(seed_tensor.item())
-        self.seed = seed
+        # Titan can offset the worker seed by mesh rank, while global rank 0
+        # always carries offset 0. VDP replicas must initialize identical rows.
+        seed_tensor = torch.tensor(
+            torch.initial_seed() % (2**63), dtype=torch.int64, device=device_type
+        )
+        dist.broadcast(seed_tensor, src=0)
+        self.seed = int(seed_tensor.item())
+
+    def claim_table_index(self) -> int:
+        index = self._next_table_index
+        self._next_table_index += 1
+        return index
 
 
 class AscendVocabParallelEmbedding(Embedding):
@@ -88,14 +159,34 @@ class AscendVocabParallelEmbedding(Embedding):
     padding_idx: int | None
     _param_init: dict[str, Callable] | None = None
     _vp_vocab_start_index: int
+    _table_index: int | None
 
     @dataclass(kw_only=True, slots=True)
-    class Config(VocabParallelTarget):
-        pass
+    class Config(Embedding.Config):
+        is_vocab_parallel_embedding: ClassVar[bool] = True
+        vocab_parallel_size: int
+        vp_plan: dict[str, Any]
+        fsdp_plan: dict[str, Any]
+        selection_index: int | None = None
+
+        @property
+        def requires_cpu_backend(self) -> bool:
+            return self.vp_plan.get("host_by_cpu", False)
+
+        def __post_init__(self) -> None:
+            validate_vp_options(
+                vocab_parallel_size=self.vocab_parallel_size,
+                vp_plan=self.vp_plan,
+                vocab_fsdp_plan=self.fsdp_plan,
+            )
+            for name in ("apply_modules", "apply_vfsdp_modules"):
+                if self.vp_plan.get(name) != [""]:
+                    raise ValueError(f"VP requires leaf-scoped vp_plan.{name}")
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._vocab_config = config
+        self._table_index = config.selection_index
 
     def _parallelize(self, parallelism_context: ParallelismContext) -> None:
         config = self._vocab_config
@@ -105,14 +196,17 @@ class AscendVocabParallelEmbedding(Embedding):
             vocab_fully_shard_modules,
             vocab_parallelize_modules,
         )
+        from fsdp_turbo.fsdp_turbo_config import FSDPPlanConfig, VPPlanConfig
 
+        vp_plan = VPPlanConfig(**config.vp_plan)
+        fsdp_plan = FSDPPlanConfig(**config.fsdp_plan)
         vp_mesh = mesh["vp"]
-        vocab_parallelize_modules(self, vp_mesh, config.vp_plan)
+        vocab_parallelize_modules(self, vp_mesh, vp_plan)
         vocab_fully_shard_modules(
             self,
             mesh["vdp", "vfsdp"],
-            config.vp_plan,
-            config.fsdp_plan,
+            vp_plan,
+            fsdp_plan,
         )
         # Keep Embedding's keyword contract for Titan's activation wrapper.
         self._turbo_vocab_lookup = self.forward
@@ -149,7 +243,7 @@ class AscendVocabParallelEmbedding(Embedding):
     def _apply(self, fn, recurse=True):
         # Turbo materialized the CPU parameter before Titan's to_empty(NPU).
         # Keep both the parameter identity and its host storage.
-        if self._vocab_config.vp_plan.host_by_cpu and isinstance(self.weight, DTensor):
+        if self._vocab_config.requires_cpu_backend and isinstance(self.weight, DTensor):
             return self
         return super()._apply(fn, recurse=recurse)
 
@@ -162,9 +256,13 @@ class AscendVocabParallelEmbedding(Embedding):
             local_weight, requires_grad=self.weight.requires_grad
         )
         mesh = self._vocab_group.mesh
-        table_seed = (
-            self._vocab_group.seed + self._vocab_config.table_index * mesh.size()
-        ) % (2**63)
+        # Titan parallelizes siblings in reverse order, but initializes them
+        # in model order. Keep the assigned index for repeated init_states.
+        if self._table_index is None:
+            self._table_index = self._vocab_group.claim_table_index()
+        table_seed = (self._vocab_group.seed + self._table_index * mesh.size()) % (
+            2**63
+        )
         seed = (table_seed + mesh.get_local_rank("vp")) % (2**64)
         on_host = local_weight.device.type == "cpu"
         with torch.random.fork_rng(
@@ -187,18 +285,47 @@ class AscendVocabParallelEmbedding(Embedding):
                 local_weight[local_index].zero_()
 
 
-@override(target=VocabParallelTarget, exact=True)
+@override(
+    target=Embedding.Config,
+    exact=True,
+    fqns=["*.layers.*"],
+    description="Ascend FSDPTurbo vocabulary-parallel internal embedding",
+)
 def npu_vocab_parallel_embedding(
-    config: VocabParallelTarget,
+    config: Embedding.Config,
+    *,
+    vocab_parallel_size: int,
+    vp_plan: VPPlanConfig | Mapping[str, Any] | None = None,
+    vocab_fsdp_plan: FSDPPlanConfig | Mapping[str, Any] | None = None,
 ) -> AscendVocabParallelEmbedding.Config:
-    """Scope Turbo's plan to the selected leaf, with Titan-normalized gradients."""
+    """Scope Turbo's plan to matched internal layer embeddings."""
+    options = plan_kwargs(vp_plan)
+    for name in ("apply_modules", "apply_vfsdp_modules"):
+        if options.get(name) is not None:
+            raise ValueError(
+                "Target embeddings are selected by @override fqns; "
+                f"leave vp_plan.{name}=None or use apply_vocab_parallel"
+            )
+        options[name] = [""]
+    if options.get("gradient_divide_factor") is None:
+        options["gradient_divide_factor"] = 1.0
     return derive(
         config,
         AscendVocabParallelEmbedding.Config,
-        vp_plan=replace(
-            config.vp_plan,
-            apply_modules=[""],
-            apply_vfsdp_modules=[""],
-            gradient_divide_factor=1.0,
-        ),
+        vocab_parallel_size=vocab_parallel_size,
+        vp_plan=options,
+        fsdp_plan=plan_kwargs(vocab_fsdp_plan),
     )
+
+
+@override(
+    target=VocabParallelTarget,
+    exact=True,
+    description="Ascend FSDPTurbo vocabulary parallelism for recipe-selected tables",
+)
+def npu_selected_vocab_parallel_embedding(
+    config: VocabParallelTarget,
+    **kwargs: Any,
+) -> AscendVocabParallelEmbedding.Config:
+    """Use the same leaf contract for an explicit selection of tables."""
+    return npu_vocab_parallel_embedding(config, **kwargs)

@@ -4,7 +4,7 @@
 -r requirements.txt
 # Keep the PyTorch / torch_npu ABI baseline when resolving dependencies.
 torch==2.15.0+cpu
-torch-npu @ https://gitcode.com/Ascend/pytorch/releases/download/v26.3.0-pytorch2.15.0/torch_npu-2.15.0-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=affe647d689def4da165d1ee693e00543062b590487962e5b2233ee2049df0f3
+torch-npu==2.15.0
 torchvision==0.29.2+cpu
 # Keep optional installs and the test environment on the same versions.
 pytest==8.3.5

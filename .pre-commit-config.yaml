@@ -96,10 +96,8 @@ repos:
       require_serial: true
       stages: [pre-commit, pre-merge-commit, pre-push, manual]
       language: python
-      additional_dependencies: &pyrefly-deps
-        - --no-deps
+      additional_dependencies:
         - pyrefly == 1.4.1
-        - hyper-parallel @ https://github.com/mindspore-ai/hyper-parallel/archive/ec4a291d8590c581dd0fbc55b2eab2db883bb7e1.tar.gz
       args:
         - "--remove-unused-ignores"
         - "--summarize-errors"
@@ -111,12 +109,15 @@ repos:
     - id: hyper-pyrefly-check
       name: Pyrefly (HyperParallel integration)
       entry: python pre-commit/check_hyper_pyrefly.py
-      types_or: [python, pyi]
+      types_or: [python, pyi, toml, yaml, diff]
       pass_filenames: false
       require_serial: true
       stages: [pre-commit, pre-merge-commit, pre-push, manual]
       language: python
-      additional_dependencies: *pyrefly-deps
+      additional_dependencies:
+        - --no-deps
+        - pyrefly == 1.4.1
+        - hyper-parallel @ git+https://gitcode.com/MindSpore/hyper-parallel.git@ec4a291d8590c581dd0fbc55b2eab2db883bb7e1
 
 
 - repo: local
