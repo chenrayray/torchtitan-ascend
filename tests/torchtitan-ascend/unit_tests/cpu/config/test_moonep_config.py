@@ -56,6 +56,9 @@ def test_parallel_recipe_composition(tp, cp, replicate, enable_sp, schedule):
     from torchtitan.config import apply_overrides
     from torchtitan.models.common.attention.kda import KDA
 
+    from torchtitan_ascend.overrides.common.linear.grouped_linear import (
+        AscendGroupedLinear,
+    )
     from torchtitan_ascend.overrides.moonep.experts import MoonEPRoutedExperts
     from torchtitan_ascend_recipes.models.kimi_k3 import (
         apply_cp_transform,
@@ -90,6 +93,10 @@ def test_parallel_recipe_composition(tp, cp, replicate, enable_sp, schedule):
     assert config.dist_moe_runtime is not None
     experts = list(config.model.traverse(MoonEPRoutedExperts.Config))
     assert len(experts) == 12
+    assert all(
+        type(expert.w13) is type(expert.w2) is AscendGroupedLinear.Config
+        for _, expert, *_ in experts
+    )
     assert all(
         expert.token_dispatcher.num_max_tokens_per_rank == 2048 // (tp * cp)
         for _, expert, *_ in experts

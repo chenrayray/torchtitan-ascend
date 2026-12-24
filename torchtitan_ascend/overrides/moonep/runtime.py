@@ -18,6 +18,7 @@ from torch.distributed.tensor import DTensor
 from .settings import MoonEPConfig, validate_endpoint
 
 logger = logging.getLogger(__name__)
+# SHMEM is process-wide. Retain its owner on incomplete native initialization.
 _runtime: MoonEPRuntime | None = None
 _retired = False
 
@@ -179,6 +180,10 @@ class MoonEPRuntime:
         num_experts,
         **options,
     ):
+        if ep_group.size() < 2 or num_experts % ep_group.size():
+            raise ValueError(
+                "MoonEP requires EP > 1 and an expert count divisible by EP"
+            )
         self.resource_key = (
             ep_group,
             num_max_tokens_per_rank,
@@ -198,14 +203,11 @@ class MoonEPRuntime:
 
     def allocate(self, projection_shapes):
         """Register all communication and gradient resources before heap initialization."""
+        global _runtime
         if self.closed:
             raise RuntimeError("MoonEP runtime is closed")
-        if self.owns_heap:
-            if self.incomplete or self.projection_shapes != projection_shapes:
-                raise ValueError(
-                    "MoonEP allocation is incomplete or has different projection shapes"
-                )
-            return
+        if _retired or _runtime is not None:
+            raise RuntimeError("Start a fresh process for a new MoonEP runtime")
         from moonep import Buffer, ShmemRuntime
         from moonep.buffer import (
             create_full_grad_and_reduce_buffer,
@@ -217,6 +219,7 @@ class MoonEPRuntime:
         if ShmemRuntime.is_initialized():
             raise RuntimeError("MoonEP requires ownership of the process SHMEM runtime")
         _, num_max_tokens_per_rank, hidden_dim, top_k, num_experts = self.resource_key
+        _runtime = self
         self.owns_heap = self.incomplete = True
         self.projection_shapes = projection_shapes
         if self.communication_options["planning_use_udma"]:
@@ -303,7 +306,7 @@ class MoonEPRuntime:
             projection.home.view_as(weight).copy_(weight)
 
     def start(self):
-        """Freeze descriptors after every layer has initialized its buffers."""
+        """Freeze descriptors after execution has bound every local expert layer."""
         if not self.started:
             from moonep import ShmemRuntime
 
@@ -408,12 +411,11 @@ class MoonEPRuntime:
         )
         return iter(weight_projections)
 
-    def stage_grad(self, index, grad):
-        """Write only this projection before publishing its migrated gradients."""
+    def stage_grad(self, index, grad, *, active):
+        """Scatter compact gradients into home and migration slots before combine."""
         pool = self.pools[index]
-        home, slots = grad.split(pool.grad_home.size(0))
-        pool.grad_home.copy_(home)
-        pool.grads.copy_(slots)
+        active.scatter_bank(grad, 0, pool.grad_home)
+        active.scatter_bank(grad, 1, pool.grads)
 
     def reduce(self, comm_plan, weight_dtypes):
         """Return independent gradients before the next layer reuses the workspace."""
@@ -429,6 +431,7 @@ class MoonEPRuntime:
 
     def close(self):
         """Drain work and use public teardown; uncertain construction requires process exit."""
+        global _runtime, _retired
         if self.closed:
             return
         if not self.owns_heap:
@@ -459,47 +462,15 @@ class MoonEPRuntime:
         self.incomplete = False
         self.pools.clear()
         self.weight_projections.clear()
+        self.buffer = None
         self.closed = True
+        _runtime = None
+        _retired = True
         self.trace("close.end")
 
 
-def get_runtime(
-    ep_group, num_max_tokens_per_rank, hidden_dim, top_k, num_experts, **options
-):
-    """Share one process runtime; all layers must use identical communication settings."""
-    global _runtime
-    resource_key = (ep_group, num_max_tokens_per_rank, hidden_dim, top_k, num_experts)
-    communication_options = MoonEPConfig(**options).options()
-    if _retired:
-        raise RuntimeError("Start a fresh process for a new MoonEP runtime")
-    if _runtime is None:
-        if ep_group.size() < 2 or num_experts % ep_group.size():
-            raise ValueError(
-                "MoonEP requires EP > 1 and an expert count divisible by EP"
-            )
-        _runtime = MoonEPRuntime(*resource_key, **communication_options)
-    elif (
-        _runtime.resource_key != resource_key
-        or _runtime.communication_options != communication_options
-        or _runtime.closed
-    ):
-        raise ValueError(
-            "All MoonEP layers must share shapes, EP group and communication settings"
-        )
-    return _runtime
-
-
 def current_runtime():
-    """Return the initialized process runtime."""
+    """Return the process transport for diagnostics."""
     if _runtime is None:
-        raise RuntimeError("Initialize MoonEP model buffers before dispatch")
+        raise RuntimeError("No active MoonEP execution")
     return _runtime
-
-
-def close_runtime():
-    """Release MoonEP before the process group; public teardown is not a re-init contract."""
-    global _runtime, _retired
-    if _runtime is not None:
-        _runtime.close()
-        _runtime = None
-        _retired = True

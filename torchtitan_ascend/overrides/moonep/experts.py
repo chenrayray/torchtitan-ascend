@@ -16,10 +16,13 @@ from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.models.common.moe.token_dispatcher import BaseEPTokenDispatcher
 
-from torchtitan_ascend.overrides.common.linear.grouped_linear import AscendGroupedLinear
+from torchtitan_ascend.overrides.common.linear.grouped_linear import (
+    AscendGroupedLinear,
+    npu_grouped_linear,
+)
 
 from . import ops
-from .runtime import get_runtime, local_weight
+from .runtime import local_weight, MoonEPRuntime
 from .settings import MoonEPConfig
 
 
@@ -29,9 +32,9 @@ class MoonEPDispatchMetadata:
 
     comm_plan: Any
     tail: torch.Tensor
+    host_ends: tuple
     route_weights: torch.Tensor
     group_end_offsets: torch.Tensor
-    projection_ends: torch.Tensor
     num_tokens: int
 
 
@@ -66,21 +69,24 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
         self.hidden_dim = config.hidden_dim
         self.num_max_tokens_per_rank = config.num_max_tokens_per_rank
         self.communication_options = config.options()
-        self.runtime = None
+        self.runtime: MoonEPRuntime | None = None
 
     def init_buffer(self):
-        """Resolve the ordinary expert-parallel group before model execution."""
+        """Capture the EP mesh while the model's sparse mesh is active."""
         self.ep_device_mesh = self.ep_mesh
         if self.ep_device_mesh is None:
             raise ValueError("MoonEP requires expert parallelism")
-        self.runtime = get_runtime(
-            self.ep_device_mesh.get_group(),
-            self.num_max_tokens_per_rank,
-            self.hidden_dim,
-            self.top_k,
-            self.num_experts,
+
+    def runtime_options(self):
+        """Describe the shared transport without creating any device resources."""
+        return {
+            "ep_group": self.ep_device_mesh.get_group(),
+            "num_max_tokens_per_rank": self.num_max_tokens_per_rank,
+            "hidden_dim": self.hidden_dim,
+            "top_k": self.top_k,
+            "num_experts": self.num_experts,
             **self.communication_options,
-        )
+        }
 
     def _prepare_dispatch(
         self, x_TD, topk_scores_TK, topk_expert_ids_TK, num_local_tokens_per_expert_E
@@ -150,9 +156,9 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
             dispatched_input,
             route_weights,
             group_end_offsets,
-            projection_ends,
             comm_plan,
             tail,
+            host_ends,
         ) = ops.dispatch_tokens(
             self.runtime,
             source_input,
@@ -166,9 +172,9 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
             MoonEPDispatchMetadata(
                 comm_plan,
                 tail,
+                host_ends,
                 route_weights,
                 group_end_offsets,
-                projection_ends,
                 num_tokens,
             ),
         )
@@ -193,7 +199,7 @@ class MoonEPRoutedExperts(RoutedExperts):
     _remat_module_fqn: str
     remat_should_recompute: Callable[[str], bool]
     remat_region_name: Callable[[str], str]
-    weight_projections: tuple
+    weight_projections: tuple = ()
 
     @dataclass(kw_only=True, slots=True)
     class Config(RoutedExperts.Config):
@@ -216,15 +222,25 @@ class MoonEPRoutedExperts(RoutedExperts):
         if self.w2.weight.device.type != "npu":
             raise ValueError("MoonEP expert pools require NPU initialization")
         super()._init_self_buffers(buffer_device=buffer_device)
-        runtime = self.token_dispatcher.runtime
-        assert runtime is not None
-        runtime.allocate(
-            (
-                (2 * self.w13.out_features, self.w13.in_features),
-                (self.w2.out_features, self.w2.in_features),
-            )
+
+    @property
+    def projection_shapes(self):
+        """Describe logical projections independently of FSDP parameter shards."""
+        return (
+            (2 * self.w13.out_features, self.w13.in_features),
+            (self.w2.out_features, self.w2.in_features),
         )
+
+    def bind_runtime(self, runtime: MoonEPRuntime):
+        """Bind this layer's FSDP-managed modules to the shared projections."""
         self.weight_projections = runtime.bind(self.w13, self.w2)
+        self.token_dispatcher.runtime = runtime
+
+    def unbind_runtime(self, runtime: MoonEPRuntime):
+        """Drop borrowed projection views before their shared storage is released."""
+        if self.token_dispatcher.runtime is runtime:
+            self.token_dispatcher.runtime = None
+            self.weight_projections = ()
 
     def forward(
         self,
@@ -236,6 +252,8 @@ class MoonEPRoutedExperts(RoutedExperts):
         padding_mask_T=None,  # noqa: N803
     ):
         del padding_mask_T
+        if not self.weight_projections:
+            raise RuntimeError("MoonEP experts require an active MoonEPExecution")
         with maybe_set_sparse_mesh():
             return ops.routed_experts(
                 self.token_dispatcher,
@@ -263,4 +281,9 @@ def npu_moonep(config):
         raise ValueError(
             "Configure MoonEP through MoonEPTrainer.Config before applying its override"
         )
-    return derive(config, MoonEPRoutedExperts.Config)
+    experts = derive(config, MoonEPRoutedExperts.Config)
+    if type(experts.w13) is GroupedLinear.Config:
+        experts.w13 = npu_grouped_linear(experts.w13)
+    if type(experts.w2) is GroupedLinear.Config:
+        experts.w2 = npu_grouped_linear(experts.w2)
+    return experts

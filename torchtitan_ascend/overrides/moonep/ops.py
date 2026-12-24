@@ -5,15 +5,14 @@
 """MoonEP expert computation and replay.
 
 T: input tokens, S: padded capacity, R: dispatched rows, D: model width,
-F: expert width, K: top-k, E: experts, G: local home and prefetch groups,
-P: all plan groups. W13 stores the gate and up projections together.
+F: expert width, K: top-k, E: experts, I/O: projection input/output widths. W13 stores the gate and up projections together.
 """
 
 import torch
 import torch.nn.functional as functional
 import torch_remat as remat
 
-from .gmm import rows_mm, weight_grad
+from .gmm import ActiveGroups, copy_group_ends
 
 
 def _clear_tail(rows, tail_mask):
@@ -73,7 +72,6 @@ def dispatch_tokens(
             runtime.num_local_experts,
             runtime.num_experts,
         )
-    # Weight reads use the global projection, with zero tokens on remote homes.
     # Own the offsets before padding so the plan's valid row count stays intact.
     projection_ends = full_group_end_offsets.to(torch.int64, copy=True)
     projection_ends[-1] = dispatched_input.shape[0]
@@ -87,6 +85,7 @@ def dispatch_tokens(
             projection_ends[runtime.num_experts :],
         )
     )
+    host_ends = copy_group_ends(group_end_offsets, full_group_end_offsets[-1])
     # Own both results before the next dispatch overwrites symmetric storage.
     tail_mask = (
         torch.arange(dispatched_input.shape[0], device=dispatched_input.device)
@@ -96,9 +95,9 @@ def dispatch_tokens(
         _clear_tail(dispatched_input, tail_mask),
         route_weights.masked_fill(tail_mask, 0),
         group_end_offsets,
-        projection_ends,
         comm_plan,
         tail_mask,
+        host_ends,
     )
 
 
@@ -110,15 +109,109 @@ def combine_tokens(runtime, *, routed_output_RD, metadata, dtype):
     return combined_SD[: metadata.num_tokens].to(dtype)
 
 
-def _project(rows, weight, projection_ends_P, tail_R, *, transpose=True):
-    output = rows_mm(rows, weight, projection_ends_P, transpose=transpose)
-    # GEMM returns fresh storage. Clear undefined tail rows without a second matrix.
-    return output.masked_fill_(tail_R[:, None], 0)
-
-
 def _route_grad(grad_weighted_RD, output_RD):
     # Finish the FP32 reduction before allocating the expert gradient.
     return grad_weighted_RD.to(torch.float32, copy=True).mul_(output_RD).sum(-1)
+
+
+def _project(ctx, dispatched_RD, tail_mask_R, *, host_ends=None, record_grad: bool):
+    """Run each configured projection on the same active groups."""
+    gate_up_projection, down_projection = ctx.runtime.prefetch(
+        ctx.plan, ctx.projections
+    )
+    if host_ends is not None:
+        # Wait after prefetch. Backward replay reuses the forward group plan.
+        host_offsets_and_count, copy_done = host_ends
+        if copy_done is not None:
+            copy_done.synchronize()
+        ctx.active_groups = ActiveGroups.build(
+            group_end_offsets=host_offsets_and_count[:-1],
+            num_valid_rows=host_offsets_and_count[-1],
+            device=dispatched_RD.device,
+        )
+    active_groups = ctx.active_groups
+    w13_EOI = active_groups.select(gate_up_projection, allow_weight_view=ctx.redispatch)
+    w2_EOI = active_groups.select(down_projection, allow_weight_view=ctx.redispatch)
+    projection_inputs = (dispatched_RD, w13_EOI, w2_EOI)
+    if record_grad:
+        projection_inputs = tuple(
+            tensor.detach().requires_grad_() for tensor in projection_inputs
+        )
+    with torch.set_grad_enabled(record_grad):
+        dispatched_RD, w13_EOI, w2_EOI = projection_inputs
+        group_end_offsets = active_groups.ends
+        if group_end_offsets.numel() == 0:
+            # Keep both empty projections connected to the autograd graph.
+            zero_weight_sum = w13_EOI.sum() + w2_EOI.sum()
+            output_RD = dispatched_RD.masked_fill(
+                tail_mask_R[:, None], 0
+            ) + zero_weight_sum.to(dispatched_RD.dtype)
+        else:
+            gate_up_R2F = gate_up_projection.source._grouped_mm(
+                input_RI=dispatched_RD, weight_EOI=w13_EOI, offsets_E=group_end_offsets
+            )
+            if active_groups.padded:
+                gate_up_R2F = gate_up_R2F.masked_fill(tail_mask_R[:, None], 0)
+            hidden_RF = ctx.activation(
+                gate_up_R2F.unflatten(-1, (2, -1)), offsets=group_end_offsets
+            )
+            del gate_up_R2F
+            output_RD = down_projection.source._grouped_mm(
+                input_RI=hidden_RF, weight_EOI=w2_EOI, offsets_E=group_end_offsets
+            )
+            del hidden_RF
+            if active_groups.padded:
+                output_RD = output_RD.masked_fill(tail_mask_R[:, None], 0)
+    return output_RD, projection_inputs if record_grad else ()
+
+
+def _experts_forward(ctx, metadata, x_TD, dispatched_RD):
+    """Save the source input for replay or retain the active projections' graph."""
+    output_RD, projection_inputs = _project(
+        ctx,
+        dispatched_RD,
+        metadata.tail,
+        host_ends=metadata.host_ends,
+        record_grad=not ctx.redispatch,
+    )
+    if ctx.redispatch:
+        ctx.save_for_backward(x_TD, metadata.route_weights, metadata.tail)
+    else:
+        ctx.save_for_backward(
+            metadata.route_weights, output_RD, *projection_inputs, metadata.tail
+        )
+    return output_RD
+
+
+def _experts_backward(ctx, dispatch, grad_output_TD, state, tail_mask_R):
+    """Restore the expert graph and stage both projections before the common combine."""
+    grad_weighted_RD = dispatch(grad_output_TD)
+    if ctx.redispatch:
+        saved_input_TD, route_weights_R = state
+        output_RD, projection_inputs = _project(
+            ctx, dispatch(saved_input_TD), tail_mask_R, record_grad=True
+        )
+    else:
+        route_weights_R, output_RD, *projection_inputs = state
+    # The outer backward still holds the list. Release its activation references.
+    state.clear()
+
+    # Keep only the edge once the output has supplied the routing gradient.
+    output_edge = torch.autograd.graph.get_gradient_edge(output_RD)
+    grad_routes_R = _route_grad(grad_weighted_RD, output_RD)
+    output_dtype = output_RD.dtype
+    del output_RD
+    grad_expert_RD = (grad_weighted_RD * route_weights_R[:, None]).to(output_dtype)
+    del grad_weighted_RD
+    grad_input_RD, grad_w13_EOI, grad_w2_EOI = torch.autograd.grad(
+        output_edge, projection_inputs, grad_expert_RD
+    )
+    ctx.runtime.stage_grad(0, grad_w13_EOI, active=ctx.active_groups)
+    del grad_w13_EOI
+    ctx.runtime.stage_grad(1, grad_w2_EOI, active=ctx.active_groups)
+    grad_input_RD = grad_input_RD.contiguous()
+    del grad_w2_EOI, projection_inputs, output_edge, grad_expert_RD
+    return grad_input_RD, grad_routes_R
 
 
 class _MoonEP(torch.autograd.Function):
@@ -143,14 +236,10 @@ class _MoonEP(torch.autograd.Function):
         dispatched_RD, _, metadata = dispatcher.dispatch(
             x_TD, scores_TK, ids_TK, counts_E
         )
-        plan = metadata.comm_plan
-        group_ends_G = metadata.group_end_offsets
-        projection_ends_P = metadata.projection_ends
-        tail_R = metadata.tail
         ctx.runtime = runtime
         ctx.projections = projections
         ctx.activation = activation
-        ctx.plan = plan
+        ctx.plan = metadata.comm_plan
         ctx.weight_dtypes = (w13_E2FD.dtype, w2_EDF.dtype)
         ctx.w13_shape = w13_E2FD.shape
         ctx.num_tokens = x_TD.shape[0]
@@ -158,21 +247,7 @@ class _MoonEP(torch.autograd.Function):
         ctx.redispatch = (
             recompute or dispatcher.communication_options["recompute_dispatch"]
         )
-        weights = runtime.prefetch(plan, projections)
-        gate_up_R2F = _project(dispatched_RD, next(weights), projection_ends_P, tail_R)
-        hidden_RF = activation(gate_up_R2F.unflatten(-1, (2, -1)), offsets=group_ends_G)
-        output_RD = _project(hidden_RF, next(weights), projection_ends_P, tail_R)
-        del hidden_RF
-        ctx.save_for_backward(
-            x_TD if ctx.redispatch else dispatched_RD,
-            metadata.route_weights,
-            group_ends_G,
-            projection_ends_P,
-            None if recompute else gate_up_R2F,
-            None if recompute else output_RD,
-            tail_R,
-        )
-        del gate_up_R2F
+        output_RD = _experts_forward(ctx, metadata, x_TD, dispatched_RD)
         del dispatched_RD
         weighted_RD = (output_RD * metadata.route_weights[:, None]).to(x_TD.dtype)
         del output_RD
@@ -194,70 +269,9 @@ class _MoonEP(torch.autograd.Function):
         # FSDP2 has restored this layer's parameters. Dispatch publishes both
         # homes before prefetch, also when the original plan is reused.
         runtime.stage_weights(ctx.projections)
-        grad_weighted_RD = dispatch(grad_output_TD)
-        saved, routes_R, group_ends_G, projection_ends_P, gate_up_R2F, output_RD = state
-        del state
-        dispatched_RD = dispatch(saved) if ctx.redispatch else saved
-        del saved
-        order = (
-            ctx.projections if gate_up_R2F is None else tuple(reversed(ctx.projections))
+        grad_input_RD, grad_routes_R = _experts_backward(
+            ctx, dispatch, grad_output_TD, state, tail_R
         )
-        weights = runtime.prefetch(ctx.plan, order)
-        gate_up_projection = None
-        if gate_up_R2F is None:
-            gate_up_projection = next(weights)
-            gate_up_R2F = _project(
-                dispatched_RD, gate_up_projection, projection_ends_P, tail_R
-            )
-        gate_up_R2F = gate_up_R2F.detach().requires_grad_()
-        with torch.enable_grad():
-            hidden_RF = ctx.activation(
-                gate_up_R2F.unflatten(-1, (2, -1)), offsets=group_ends_G
-            )
-        down_projection = next(weights)
-        if output_RD is None:
-            output_RD = _project(
-                hidden_RF.detach(), down_projection, projection_ends_P, tail_R
-            )
-
-        grad_routes_R = _route_grad(grad_weighted_RD, output_RD)
-        del output_RD
-        grad_expert_RD = (grad_weighted_RD * routes_R[:, None]).to(dispatched_RD.dtype)
-        del grad_weighted_RD
-        grad_hidden_RF = _project(
-            grad_expert_RD, down_projection, projection_ends_P, tail_R, transpose=False
-        )
-        (grad_gate_up_R2F,) = torch.autograd.grad(
-            hidden_RF, gate_up_R2F, grad_hidden_RF
-        )
-        del grad_hidden_RF, gate_up_R2F
-        runtime.stage_grad(
-            0,
-            weight_grad(
-                grad_gate_up_R2F,
-                dispatched_RD,
-                group_ends_G,
-            ),
-        )
-        runtime.stage_grad(
-            1,
-            weight_grad(
-                grad_expert_RD,
-                hidden_RF.detach(),
-                group_ends_G,
-            ),
-        )
-        del dispatched_RD, hidden_RF, grad_expert_RD
-        if gate_up_projection is None:
-            gate_up_projection = next(weights)
-        grad_input_RD = _project(
-            grad_gate_up_R2F,
-            gate_up_projection,
-            projection_ends_P,
-            tail_R,
-            transpose=False,
-        )
-        del grad_gate_up_R2F
         # Combine publishes both gradient slots before owners read peer shards.
         grad_x_SD, grad_scores_SK, _ = runtime.call(
             "combine",

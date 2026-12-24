@@ -10,7 +10,7 @@ from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.trainer import Trainer
 
 from .experts import MoonEPRoutedExperts, MoonEPTokenDispatcher
-from .runtime import close_runtime, current_runtime
+from .runtime import MoonEPRuntime
 from .settings import MoonEPConfig
 
 _SPLIT_BACKWARD = {"dualpipev", "zbvzerobubble", "interleavedzerobubble"}
@@ -35,7 +35,7 @@ def _topology_tokens(parallelism, num_tokens_per_dp_rank):
 
 
 class MoonEPExecution(Configurable):
-    """Start the local experts' shared transport after FSDP and PP setup."""
+    """Own the local experts' transport from engine build through teardown."""
 
     @dataclass(kw_only=True, slots=True)
     class Config(Configurable.Config):
@@ -44,27 +44,56 @@ class MoonEPExecution(Configurable):
     def __init__(self, config, *, model_parts, pp_schedule, **kwargs):
         from torch.distributed.pipelining.schedules import BACKWARD_WEIGHT
 
-        self.active = any(
-            isinstance(module, MoonEPRoutedExperts)
-            for part in model_parts
-            for module in part.modules()
+        # Custom CSV schedules can introduce independent W actions.
+        for steps in (getattr(pp_schedule, "pipeline_order", None) or {}).values():
+            if any(
+                a is not None and a.computation_type == BACKWARD_WEIGHT for a in steps
+            ):
+                raise ValueError("MoonEP requires full backward per microbatch")
+
+        self.runtime: MoonEPRuntime | None = None
+        self._experts = tuple(
+            dict.fromkeys(
+                module
+                for part in model_parts
+                for module in part.modules()
+                if isinstance(module, MoonEPRoutedExperts)
+            )
         )
+        if not self._experts:
+            return
+
+        # Reject incompatible layers before allocating the process-wide heap.
+        first = self._experts[0]
+        options = first.token_dispatcher.runtime_options()
+        projection_shapes = first.projection_shapes
+        for expert in self._experts[1:]:
+            if (
+                expert.token_dispatcher.runtime_options() != options
+                or expert.projection_shapes != projection_shapes
+            ):
+                raise ValueError(
+                    "All MoonEP layers must share shapes, EP group and communication settings"
+                )
+        self.runtime = MoonEPRuntime(**options)
         try:
-            # Custom CSV schedules can introduce independent W actions.
-            for steps in (getattr(pp_schedule, "pipeline_order", None) or {}).values():
-                for action in steps:
-                    if action and action.computation_type == BACKWARD_WEIGHT:
-                        raise ValueError("MoonEP requires full backward per microbatch")
-            if self.active:
-                current_runtime().start()
+            self.runtime.allocate(projection_shapes)
+            for expert in self._experts:
+                expert.bind_runtime(self.runtime)
+            self.runtime.start()
         except Exception:
             # The engine can only close this runtime after build() returns.
             self.close()
             raise
 
     def close(self):
-        if self.active:
-            close_runtime()
+        if self.runtime is None:
+            return
+        for expert in self._experts:
+            expert.unbind_runtime(self.runtime)
+        self.runtime.close()
+        self.runtime = None
+        self._experts = ()
 
 
 class MoonEPTrainer(Trainer):
