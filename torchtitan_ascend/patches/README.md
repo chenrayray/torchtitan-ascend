@@ -39,6 +39,7 @@
 
 | 分类 | 修复 | 当前行为 |
 | --- | --- | --- |
+| `rl/` | [_qwen4.py](rl/_qwen4.py) | 仅用于 Qwen4 专用生成进程。构造引擎时临时跳过 vLLM 0.34 的未绑定代理，退出上下文即恢复。[生成端](../experiments/rl/generator/vllm/qwen4_kernels.py)在设备与策略就绪、GDN 能力校验通过后提供内核，由 `setup_qwen4_rollout()` 按需注册并安装 GDN 预填充、残差和 QSA 补丁。每个进程只运行一个引擎，补丁持续至进程退出。vLLM-Ascend 提供相应确定性实现后移除。 |
 | `common/` | [attention_gym.py](common/attention_gym.py) | 对可选 CUDA 后端缺失复用 Attention Gym 的占位实现；实际构造缺失内核及基础依赖缺失时仍报错。 |
 | `common/` | [gather_attn.py](common/gather_attn.py) | NPU 上将 packed gather attention 的 KV advanced indexing 改为展平表的 F.embedding 查表：前向避开 AI_CPU Index 慢算子，反向走 embedding_dense_backward 的 index_add 路径；数值与上游 reference 一致，非 NPU 设备沿用原实现。 |
 | `common/` | [kimi_vision_scatter.py](common/kimi_vision_scatter.py) | Kimi K3/K3.1 将有序的多个视觉占位段合并为一次索引写入，减少反向的整张文本梯度复制。仅替换 Kimi 模块的绑定，保留 v0.4.0 公共函数的原地写入接口。TorchTitan 基线包含 [#6217](https://github.com/pytorch/torchtitan/pull/6217) 或等价实现后可删除。 |

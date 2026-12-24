@@ -12,6 +12,8 @@ from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
+from torchtitan_ascend_recipes.rl.common import apply_ascend_rl
+
 
 def _require_env(name: str) -> str:
     value = os.environ.get(name, "").strip()
@@ -61,18 +63,14 @@ def build_ascend_rl_config(
     config.actor_system = AscendMonarchActorSystem.Config(
         trainer_devices=trainer_devices, generator_devices=generator_devices
     )
-    config.generator_router.hot_swap = False
+    apply_ascend_rl(config)
     loop = config.async_loop
-    loop.target_offpolicy_steps = 0
-    loop.windowed_fifo_batches = 1
     loop.num_training_steps = steps
     loop.num_prompts_per_train_step = 2
     loop.validation.steps = 2
-    config.rollouter.worker_pool_size = 1
     for dataset in _datasets(config):
         dataset.max_turns = 2
         dataset.max_names_per_turn = 3
-    config.metrics.enable_wandb = False
     trainer, generator = config.trainer, config.generator
     trainer.training.steps = steps
     trainer.training.num_tokens_per_microbatch_per_dp_rank = seq_len
@@ -83,9 +81,6 @@ def build_ascend_rl_config(
     trainer.checkpointer = CheckpointManager.Config(
         initial_load_in_hf=True, load_only=True
     )
-    trainer.debug.seed = 100
-    for role in (trainer, generator):
-        role.debug.enable_structured_logging = True
     generator.engine = AscendVLLMEngine.Config(
         model_architecture=architecture,
         model_wrapper="torchtitan_ascend.experiments.rl.generator.vllm.model_wrapper:AscendTorchTitanModel",
@@ -95,7 +90,6 @@ def build_ascend_rl_config(
     generator.sampling = SamplingConfig(
         temperature=1.0, max_tokens=min(128, seq_len // 2), seed=100
     )
-    generator.reset_kv_cache_on_model_state_dict_load = True
     generator.gpu_memory_limit = 0.25
     return config
 

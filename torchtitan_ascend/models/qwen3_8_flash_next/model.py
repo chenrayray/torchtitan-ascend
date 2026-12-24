@@ -129,6 +129,12 @@ class Qwen38FlashNextBlock(TransformerBlock):
         self.mlp_hyper_connection = config.mlp_hyper_connection.build()
         self.ple = config.ple.build() if config.ple is not None else None
 
+    @staticmethod
+    def _apply_ple(ple: PLELayer, x_TC: torch.Tensor, **kwargs) -> torch.Tensor:
+        # PLE runs TP-replicated. Restore the residual layout on the update.
+        update_TC = ple(maybe_gather_tp_input(ple, x_TC), **kwargs)
+        return x_TC + replicate_to_residual(update_TC)
+
     def forward(
         self,
         x_TC: torch.Tensor,
@@ -142,16 +148,14 @@ class Qwen38FlashNextBlock(TransformerBlock):
         aux_loss_denominator: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if self.ple is not None:
-            # PLE runs TP-replicated: gather the residual stream in and restore
-            # the residual layout on the update.
-            update_TC = self.ple(
-                maybe_gather_tp_input(self.ple, x_TC),
+            x_TC = self._apply_ple(
+                self.ple,
+                x_TC,
                 input_ids_T=ple_input_ids_T,
                 document_positions_T=document_positions_T,
                 routing=ple_routing,
                 padding_mask_T=padding_mask_T,
             )
-            x_TC = x_TC + replicate_to_residual(update_TC)
         mixed_TD, residual_TC, write_TS = self.attn_hyper_connection(x_TC)
         mixed_TD = self.attention_norm(mixed_TD)
         if isinstance(self.attention, QSAAttention):

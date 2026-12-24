@@ -203,16 +203,40 @@ def attend_documents(
     ratio,
 ):
     """Run masked attention independently for each right-padded document."""
+    blocks = _mask_blocks(
+        selected_indices_TJ, seq_len=seq_len, budget=budget, ratio=ratio
+    )
+    return attend_blocks(
+        query_THK,
+        key_THK,
+        value_THV,
+        blocks,
+        scale=scale,
+        padding_mask_T=padding_mask_T,
+        seq_len=seq_len,
+        budget=budget,
+        ratio=ratio,
+    )
+
+
+def attend_blocks(
+    query_THK,
+    key_THK,
+    value_THV,
+    blocks,
+    *,
+    scale,
+    padding_mask_T,
+    seq_len,
+    budget,
+    ratio,
+):
+    """Apply attention given local four-token block IDs for the sparse suffix."""
     import torch_npu
     from fsdp_turbo.ops.qsa_id2mask.qsa_id2mask_triton import qsa_id2mask
 
     mask_B1TT = qsa_id2mask(
-        _mask_blocks(
-            selected_indices_TJ,
-            seq_len=seq_len,
-            budget=budget,
-            ratio=ratio,
-        ),
+        blocks,
         query_length=seq_len,
         kv_length=seq_len,
         token_budget=budget,

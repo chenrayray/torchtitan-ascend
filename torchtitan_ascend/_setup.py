@@ -21,3 +21,20 @@ def setup(*, apply_patches: bool = True) -> None:
 
         apply_all()
     _configured = apply_patches
+
+
+def qwen4_dispatcher_context(dispatcher):
+    """Limit the proxy workaround to vLLM engine construction."""
+    from torchtitan_ascend.patches.rl._qwen4 import skip_context_proxies
+
+    return skip_context_proxies(dispatcher)
+
+
+def setup_qwen4_rollout(*, prefill, projection, attention) -> None:
+    """Install Qwen4 kernels only in the dedicated generator process."""
+    from torchtitan_ascend.patches.rl._qwen4 import rollout_patches
+
+    for install in rollout_patches(
+        prefill=prefill, projection=projection, attention=attention
+    ):
+        install()

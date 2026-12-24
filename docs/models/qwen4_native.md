@@ -108,3 +108,32 @@ def multimodal_config(assets, tokenizer, dataloader, *, fused=False):
 ```
 
 `apply_multimodal_fusions(cfg)` 同时配置分块交叉熵（CCE）和配套的输出头。调用后可通过 `cfg.loss.loss_fn.vt` 设置词表分块大小（默认 8192），通过 `cfg.loss.loss_fn.store_logits` 控制是否保留 logits（默认 `True`）。
+
+## 7. 单机同步 GRPO（实验性）
+
+用于 8 张 Ascend 950DT 上的 Qwen4-35B-A3B 文本策略RL训练。训练端使用 FSDP4、EP4，生成端使用独立的 vLLM TP4。需要 TorchTitan 0.4.0 的 RL 和 DAPO-Math 依赖、Monarch、vLLM 0.34.0、带 A5 自定义算子的 vLLM-Ascend `2bd343b`、本仓的 `fsdpturbo` 依赖及 CANN 9.3。
+
+`TITANRL_HF_ASSETS` 使用权重目录的绝对路径，目录下的 `tokenizer-compat/` 应包含 HuggingFace 分词器和对话模板。数据为 JSONL，每行包含单条用户消息组成的 `prompt` 列表和整数 `label`。按原顺序读取，过滤模板渲染后超过 1024 token 的问题，保留最后 30 个不同问题用于验证。仅对思考结束后最后一个 `\boxed{整数}` 计分。
+
+```bash
+(
+    export TITANRL_HF_ASSETS=/path/to/Qwen4-35B-A3B
+    export TITANRL_DATASET=/path/to/dapo-math-17k.jsonl
+    export TITANRL_OUTPUT=/path/to/new-output
+    export HCCL_DETERMINISTIC=strict LCCL_DETERMINISTIC=1
+    export VLLM_RELOAD_MODE=direct VLLM_BATCH_INVARIANT=0
+    export ASCEND_CUSTOM_OPP_PATH="$VIRTUAL_ENV/lib/python3.12/site-packages/fla_npu/opp/vendors/fla_npu_transformer:${ASCEND_CUSTOM_OPP_PATH:-}"
+    export MONARCH_RDMA_DISABLE_IBVERBS=1 GLOO_SOCKET_IFNAME=lo
+    python -m torchtitan_ascend.experiments.rl.train \
+        --module torchtitan_ascend_recipes.rl.qwen4_dapo \
+        --config rl_grpo_qwen4_35b_a3b_dapo_math
+)
+```
+
+`rl_grpo_qwen4_35b_a3b_dapo_math` 训练 60 步，每步 16 个问题、每题 5 个回答。将 `--config` 改为 `rl_grpo_qwen4_35b_a3b_dapo_math_smoke` 可运行两步检查，每步 2 个问题、每题 4 个回答。
+
+两种配方均从 HF 权重启动，在训练开始前和最后一次更新后各验证一次。完整配方每次使用全部 30 个留出问题，两步检查每次使用其中前 2 个问题。验证时每题贪心生成一个回答。
+
+每个训练槽只放一条右填充至 3072 token 的序列。启用 `torch_npu.npu.set_deterministic_level(3)`，关闭前缀缓存和路由回放（R3），不使用冻结的参考模型。
+
+训练端独立选路并模拟 TP4 的 BF16 归约顺序，训练和生成端的 QSA 前向均使用相同的 Triton 内核，对所有有效位置按固定顺序做 FP32 归约，包括前 2048 个位置。反向仍使用掩码融合注意力重算。GRPO 裁剪前逐位核对所有回答 token 的 FP32 对数概率，包括零优势样本。非有限值或训推不bitwise一致会中止更新。检查 `bit_wise/checked_tokens/frac` 接近 1、`bit_wise/logprob_diff/max` 为 0，且第二步使用更新后的策略。该检查不覆盖其他词表项或反向梯度。
