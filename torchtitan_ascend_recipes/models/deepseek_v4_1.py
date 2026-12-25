@@ -598,3 +598,36 @@ def deepseek_v4_1_stripped_npu_hif8(
         linear=linear,
         grouped=grouped if experts_in_hif8 else None,
     )
+
+
+def apply_w4a8(config: Trainer.Config) -> Trainer.Config:
+    """Convert only native routed expert projections in an isolated config."""
+    from torchtitan.config.transform import apply_transforms
+
+    from torchtitan_ascend.overrides.quantization.w4a8 import W4A8QATTransform
+
+    return apply_transforms(
+        config,
+        [
+            W4A8QATTransform(
+                include=[
+                    "layers.*.feed_forward.routed_experts.w13",
+                    "layers.*.feed_forward.routed_experts.w2",
+                ]
+            )
+        ],
+    )
+
+
+def deepseek_v4_1_debugmodel_npu_w4a8(*, tp: int = 1, ep: int = 1) -> Trainer.Config:
+    """Use W4A8 QAT only for the debug model's routed expert projections."""
+    return apply_w4a8(deepseek_v4_1_debugmodel_npu(tp=tp, ep=ep, muon=False))
+
+
+def deepseek_v4_1_stripped_npu_w4a8(
+    *, tp: int = 1, ep: int = 1, seq_len: int = 4096
+) -> Trainer.Config:
+    """Use W4A8 QAT only for the full-width recipe's routed expert projections."""
+    return apply_w4a8(
+        deepseek_v4_1_stripped_npu(tp=tp, ep=ep, seq_len=seq_len, muon=False)
+    )

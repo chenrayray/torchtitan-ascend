@@ -27,13 +27,13 @@ MXFP8 和 HIF8 配方使用纯 AdamW（`muon=False`）。stripped 配方通过 `
 
 mHC 的 AscendC 实现在模块构造时完成配置和设备检查，随后加载 `cann_ops_transformer`。仅导入 override 或生成配方配置不会触发 mHC 算子加载。
 
-上述配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 与 `deepseek_v4_1_debugmodel_head512_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 DSv4 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
+上述配方共用上游 loss 和训练入口。`deepseek_v4_1_debugmodel_npu` 与 `deepseek_v4_1_debugmodel_head512_npu` 使用 DistMuon（ns_steps=10）与 AdamW 分工：Muon 接管 attention、compressor、indexer 的 2D 权重与 MoE 参数，其余参数交给 AdamW；per-step Newton-Schulz 系数与 update RMS 0.18 由本仓的 override 与 patch 提供；head 布局在本配方中用上游 `BlockShard` 声明。`deepseek_v4_1_debugmodel_hyper_npu` 使用纯 AdamW，DistMuon 与 HyperParallel FSDP 的组合尚未验证。
 
 DeepSeek V4.1 的 Hyper 配方当前支持 TP=EP=1。`deepseek_v4_1_debugmodel_npu` 应用 `npu_changes`，CSA2 稀疏注意力复用上游 `_gather_attn` 和 `SparseIndexerLoss`，归一化分母由训练引擎通过 `aux_loss_denominators` 传入。`deepseek_v4_1_debugmodel_head512_npu` 应用 `npu_fused_changes(config, fused_compressor=False)`，在 `npu_changes` 之上叠加 `npu_csa_with_indexer_kl` 与 `npu_quant_lightning_indexer`，依赖 Ascend 侧的 CSA2 与量化 indexer 融合算子（见下文）。
 
 ## 可选 CSA2 融合 override
 
-`deepseek_v4_1_debugmodel_head512_npu` 已通过 `npu_fused_changes` 启用该路径。`deepseek_v4_1_flash` 等 512 维模型可在自己的配方中调用 `npu_fused_changes`，或单独叠加：
+`deepseek_v4_1_debugmodel_head512_npu` 已通过 `npu_fused_changes` 启用该路径。自定义配方可调用 `npu_fused_changes`，或单独叠加：
 
 ```python
 from torchtitan_ascend.config.override_utils import add_override
@@ -130,3 +130,22 @@ HIF8 配方通过 `quantization` 参数为所有启用 HIF8 的投影设置相�
 ## 支持范围
 
 配方支持 packed 文本训练，含 Engram 条件 n-gram 记忆（见上文）；不提供图像或视频输入，不支持上下文并行（CP）和流水线并行（PP）。完整训练需自行配置数据、训练步数、学习率计划和检查点。
+
+## W4A8 QAT
+
+环境预检、CPU / NPU 用例、BF16 对照、并行调测示例及结果记录见 [W4A8 调测文档](../features/w4a8.md)。
+
+W4A8 配方要求 Ascend 950，使用本仓 `W4A8QATTransform` 和公开 `torchao.w4a8.w4a8_grouped_mm` 接口。固定 TorchAO、TorchAO-Ascend 版本及 CANN 算子安装步骤见 [W4A8 调测文档](../features/w4a8.md)。完成依赖准备后，沿用上述训练入口，将 `CONFIG` 设置为下列配方：
+
+| CONFIG | 模型 | 默认上下文长度 |
+|---|---|---|
+| `deepseek_v4_1_debugmodel_npu_w4a8` | 40 层 debug，路由专家 W4A8 QAT | 512 |
+| `deepseek_v4_1_stripped_npu_w4a8` | 3 层完整宽度，4 个路由专家，W4A8 QAT | 4096 |
+
+量化范围仅包含每层路由专家的 `w13`、`w2` 投影，debug 配方共 40 层，stripped 配方共 3 层。注意力、路由器、共享专家、压缩器、indexer、mHC、LM head 和 embedding 保留原实现。转换保留上游专家参数、初始化与 dispatcher 配置；缺少依赖或不满足硬件要求时直接报错。
+
+共享实现位于 [`quantization/w4a8/`](../../torchtitan_ascend/overrides/quantization/w4a8/__init__.py)，分别由 `backend.py`、`grouped.py` 和 `transform.py` 管理后端加载、投影计算和配置转换。
+
+两份 W4A8 配方使用纯 AdamW 和上述 C4 测试数据。BF16 对照调用对应基础配方时需显式设置 `muon=False`，避免同时改变优化器；数值对照还需对齐输入、初态、精度和并行配置，并预先约定指标与容差。`tp`、`ep` 参数沿用基础配方，stripped 配方还接受 `seq_len`。W4A8 与 DistMuon 的组合尚未验证。
+
+CPU [配置用例](../../tests/torchtitan-ascend/unit_tests/cpu/models/deepseek_v4_1/test_deepseek_v4_1_w4a8.py)检查量化范围、配置隔离和分片声明，不证明 NPU 数值或多卡正确性。[W4A8 组件用例](../../tests/torchtitan-ascend/unit_tests/gpu/overrides/test_npu_w4a8.py)保留一个泛化 grouped 投影的输出及梯度精度对照，覆盖合并投影布局与空专家。DeepSeek V4.1 的完整训练、真实 TP/FSDP/EP 组合、训练质量和 checkpoint 续训仍待验证。stripped 配方仅有 4 个路由专家，不代表完整 384 专家模型。
