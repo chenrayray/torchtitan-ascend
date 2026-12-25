@@ -8,13 +8,13 @@ import torch.multiprocessing as mp
 from torch.distributed.device_mesh import init_device_mesh
 from torch.nn import functional as F
 
-from torchtitan_ascend.experiments.qwen4_sft.overrides.quantized_sft import (
+from torchtitan_ascend.experiments.sft.qwen4.overrides.quantized_sft import (
     _register_expert_rate_hooks,
     _VQ4StraightThrough,
 )
 
-from torchtitan_ascend.experiments.qwen4_sft.ple import Qwen4VocabEmbedding
-from torchtitan_ascend.experiments.qwen4_sft.vq4 import nearest_codes, nearest_codes_npu
+from torchtitan_ascend.experiments.sft.qwen4.ple import Qwen4VocabEmbedding
+from torchtitan_ascend.experiments.sft.qwen4.vq4 import nearest_codes, nearest_codes_npu
 
 
 def test_vq4_boundary_reassigns_and_keeps_tied_original_codes():

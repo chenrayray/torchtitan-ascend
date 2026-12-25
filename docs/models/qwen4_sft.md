@@ -23,7 +23,7 @@ mkdir -p "$qwen4_dir"
 将固定 revision 的完整权重放在 `$qwen4_dir/fp8/`，准备 `$qwen4_dir/official-fp8.sha256` 清单。清单每行包含一个官方 LFS SHA-256、两个空格和分片文件名，按文件名排序。清单自身的 SHA-256 为 `dc930bbb60fb864a4562b0cfae2e7ad8668d20cc20e74e967ceaf86485cbf19b`。下载和生成清单的命令见[独立 SemEval 文本 LoRA 配方](#独立-semeval-文本-lora-配方)。
 
 ```bash
-python -m torchtitan_ascend.experiments.qwen4_sft.prepare_bf16 \
+python -m torchtitan_ascend.experiments.sft.qwen4.prepare_bf16 \
   --source "$qwen4_dir/fp8" \
   --manifest "$qwen4_dir/official-fp8.sha256" \
   --output "$qwen4_dir/bf16"
@@ -42,7 +42,7 @@ python -m torchtitan_ascend.experiments.qwen4_sft.prepare_bf16 \
 ```bash
 QWEN4_BF16_WEIGHTS="$qwen4_dir/bf16" QWEN4_SFT_TOKEN_DATA="$qwen4_dir/tokens/train.jsonl" \
 NGPU=4 ENTRYPOINT=torchtitan_ascend.train \
-  MODULE=torchtitan_ascend_recipes.sft.qwen4 CONFIG=qwen4_fp8_source_lora_sft \
+  MODULE=torchtitan_ascend_recipes.experiments.sft.qwen4 CONFIG=qwen4_fp8_source_lora_sft \
   ./run_train.sh --output-dir "$qwen4_dir/outputs/lora"
 ```
 
@@ -53,7 +53,7 @@ NGPU=4 ENTRYPOINT=torchtitan_ascend.train \
 ```bash
 QWEN4_BF16_WEIGHTS="$qwen4_dir/bf16" QWEN4_SFT_TOKEN_DATA="$qwen4_dir/tokens/train.jsonl" \
 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
-  MODULE=torchtitan_ascend_recipes.sft.qwen4 CONFIG=qwen4_fp8_source_lora_sft_one_npu \
+  MODULE=torchtitan_ascend_recipes.experiments.sft.qwen4 CONFIG=qwen4_fp8_source_lora_sft_one_npu \
   ./run_train.sh --output-dir "$qwen4_dir/outputs/lora-one-npu"
 ```
 
@@ -66,7 +66,7 @@ NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 示例导出第 250 步的 DCP checkpoint。可按实际保存的步数替换该目录。LoRA 默认 rank 8、alpha 16，导出时使用训练对应的参数。
 
 ```bash
-python -m torchtitan_ascend.experiments.qwen4_sft.export_fp8 \
+python -m torchtitan_ascend.experiments.sft.qwen4.export_fp8 \
   --source "$qwen4_dir/fp8" \
   --manifest "$qwen4_dir/official-fp8.sha256" \
   --checkpoint "$qwen4_dir/outputs/lora/checkpoint/step-250" \
@@ -103,13 +103,13 @@ if hashlib.sha256(data).hexdigest() != 'dc930bbb60fb864a4562b0cfae2e7ad8668d20cc
     raise ValueError('Unexpected Qwen4 FP8 weight manifest')
 Path(sys.argv[1]).write_bytes(data)
 PY
-python -m torchtitan_ascend.experiments.qwen4_sft.prepare_bf16 \
+python -m torchtitan_ascend.experiments.sft.qwen4.prepare_bf16 \
   --source "$qwen4_dir/fp8" --manifest "$qwen4_dir/official-fp8.sha256" --output "$qwen4_dir/bf16"
 
 git clone --no-checkout https://github.com/neuro-symbolic-ai/semeval_2026_task_11.git "$qwen4_dir/semeval"
 git -C "$qwen4_dir/semeval" checkout --detach 6f71ea846770f9418c7d2845ec6c25e59f885bd7
 export HF_HUB_OFFLINE=1
-python -m torchtitan_ascend.experiments.qwen4_sft.prepare_semeval --semeval "$qwen4_dir/semeval" \
+python -m torchtitan_ascend.experiments.sft.qwen4.prepare_semeval --semeval "$qwen4_dir/semeval" \
   --model "$qwen4_dir/fp8" --output "$qwen4_dir/semeval-tokens"
 ```
 
@@ -121,9 +121,9 @@ for step in 24 60 99; do
   QWEN4_BF16_WEIGHTS="$qwen4_dir/bf16" QWEN4_SFT_TOKEN_DATA="$qwen4_dir/semeval-tokens/logic-train.jsonl" \
   QWEN4_SFT_STOP_STEP="$step" python -m torch.distributed.run --nproc_per_node=8 \
     --rdzv_backend=c10d --rdzv_endpoint=127.0.0.1:0 \
-    -m torchtitan_ascend.train --module torchtitan_ascend_recipes.sft.semeval \
+    -m torchtitan_ascend.train --module torchtitan_ascend_recipes.experiments.sft.semeval \
     --config qwen4_fp8_source_lora_semeval --output-dir "$qwen4_dir/trainer"
-  python -m torchtitan_ascend.experiments.qwen4_sft.export_fp8 \
+  python -m torchtitan_ascend.experiments.sft.qwen4.export_fp8 \
     --source "$qwen4_dir/fp8" --manifest "$qwen4_dir/official-fp8.sha256" \
     --checkpoint "$qwen4_dir/trainer/checkpoint/step-$step" \
     --output "$qwen4_dir/native-step-$step" --rank 8 --alpha 16
@@ -133,7 +133,7 @@ done
 在两个独立端口使用同一 vLLM-Ascend 环境加载官方原版和候选导出模型。固定服务模型名 `qwen4-text-lora`、tokenizer 模式 `qwen4`、`dtype=bfloat16`、`max_model_len=4096` 和 `--additional-config '{"fp8_mode":"native","enable_fused_mc2":0}'`。根据服务日志确认两边实际使用原生 FP8。按开发集准确率选择候选，同分取较早一步，然后把 `LORA_ENDPOINT` 指向锁定的候选，跑完整官方测试集。
 
 ```bash
-python -m torchtitan_ascend.experiments.qwen4_sft.evaluate_semeval \
+python -m torchtitan_ascend.experiments.sft.qwen4.evaluate_semeval \
   --data "$qwen4_dir/semeval-tokens/logic-test.jsonl" --baseline "$BASE_ENDPOINT" \
   --adapter "$LORA_ENDPOINT" --output "$qwen4_dir/test-paired.json"
 ```
@@ -158,7 +158,7 @@ MXFP4 使用上节准备的 `$qwen4_dir/bf16/`。VQ4 从[同格式 PTQ 底座](h
 ```bash
 export HF_HUB_OFFLINE=1
 (cd "$qwen4_dir/vq4-ptq" && sha256sum -c SHA256SUMS)
-python -m torchtitan_ascend.experiments.qwen4_sft.prepare_vq4 \
+python -m torchtitan_ascend.experiments.sft.qwen4.prepare_vq4 \
   --source "$qwen4_dir/vq4-ptq" --output "$qwen4_dir/vq4-bf16"
 
 for mode in mxfp4 vq4; do
@@ -167,7 +167,7 @@ for mode in mxfp4 vq4; do
   QWEN4_BF16_WEIGHTS="$qwen4_dir/$weights" QWEN4_SFT_TOKEN_DATA="$qwen4_dir/semeval-tokens/logic-train.jsonl" \
   QWEN4_VQ4_EXPERTS="$qwen4_dir/vq4-ptq/experts" python -m torch.distributed.run --nproc_per_node=8 \
     --rdzv_backend=c10d --rdzv_endpoint=127.0.0.1:0 \
-    -m torchtitan_ascend.train --module torchtitan_ascend_recipes.sft.semeval \
+    -m torchtitan_ascend.train --module torchtitan_ascend_recipes.experiments.sft.semeval \
     --config "qwen4_35b_a3b_${mode}_semeval_sft" --output-dir "$qwen4_dir/outputs/$mode"
 done
 ```
@@ -199,7 +199,7 @@ for mode in mxfp8_bf16_backward mxfp8; do
   QWEN4_BF16_WEIGHTS="$qwen4_dir/bf16" QWEN4_SFT_TOKEN_DATA="$qwen4_dir/semeval-tokens/logic-train.jsonl" \
   python -m torch.distributed.run --nproc_per_node=8 \
     --rdzv_backend=c10d --rdzv_endpoint=127.0.0.1:0 --local-addr=127.0.0.1 \
-    -m torchtitan_ascend.train --module torchtitan_ascend_recipes.sft.semeval \
+    -m torchtitan_ascend.train --module torchtitan_ascend_recipes.experiments.sft.semeval \
     --config "qwen4_35b_a3b_${mode}_semeval_sft" --output-dir "$qwen4_dir/outputs/$mode"
 done
 ```
@@ -209,11 +209,11 @@ done
 ## 验证入口
 
 ```bash
-python -m pytest tests/torchtitan-ascend/unit_tests/cpu/experiments/qwen4_sft/
-python -m pytest -rs -s tests/torchtitan-ascend/unit_tests/gpu/experiments/qwen4_sft/test_qwen4_mxfp8_npu.py
+python -m pytest tests/torchtitan-ascend/unit_tests/cpu/experiments/sft/qwen4/
+python -m pytest -rs -s tests/torchtitan-ascend/unit_tests/gpu/experiments/sft/qwen4/test_qwen4_mxfp8_npu.py
 python -m torch.distributed.run --nproc_per_node=8 --local-addr=127.0.0.1 \
   --rdzv_backend=c10d --rdzv_endpoint=127.0.0.1:0 -m pytest -rs -s \
-  tests/torchtitan-ascend/unit_tests/gpu/experiments/qwen4_sft/test_qwen4_mxfp8_fsdp.py
+  tests/torchtitan-ascend/unit_tests/gpu/experiments/sft/qwen4/test_qwen4_mxfp8_fsdp.py
 QWEN4_BF16_WEIGHTS="$qwen4_dir/bf16" QWEN4_REFERENCE_WEIGHTS="$qwen4_dir/reference" \
   python -m pytest -s tests/torchtitan-ascend/integration_tests/test_qwen4_reference.py
 ```
@@ -225,6 +225,6 @@ QWEN4_BF16_WEIGHTS="$qwen4_dir/bf16" QWEN4_REFERENCE_WEIGHTS="$qwen4_dir/referen
 ```bash
 QWEN4_BF16_WEIGHTS="$qwen4_dir/bf16" QWEN4_SFT_TOKEN_DATA="$qwen4_dir/tokens/probe.jsonl" \
 NGPU=8 ENTRYPOINT=torchtitan_ascend.train \
-  MODULE=torchtitan_ascend_recipes.sft.qwen4 CONFIG=qwen4_fp8_source_lora_probe \
+  MODULE=torchtitan_ascend_recipes.experiments.sft.qwen4 CONFIG=qwen4_fp8_source_lora_probe \
   ./run_train.sh --output-dir "$qwen4_dir/outputs/probe"
 ```

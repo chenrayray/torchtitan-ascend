@@ -12,7 +12,7 @@ from torch import nn
 from torch.distributed.device_mesh import init_device_mesh
 from torch.distributed.fsdp import fully_shard, MixedPrecisionPolicy
 
-from torchtitan_ascend.experiments.qwen4_sft.overrides.mxfp8 import AscendQwen4MXFP8
+from torchtitan_ascend.experiments.sft.qwen4.overrides.mxfp8 import AscendQwen4MXFP8
 
 pytestmark = [pytest.mark.npu, pytest.mark.multi_gpu]
 

@@ -13,7 +13,7 @@ cd /path/to/torchtitan-ascend
 | [Qwen3](qwen3.md) | 复用 TorchTitan Qwen3 | [qwen3.py](../../torchtitan_ascend_recipes/models/qwen3.py) | debug 最小运行与配置派生 |
 | [Qwen3.5](qwen3_5.md) | 复用 TorchTitan Qwen3.5 | [qwen3_5.py](../../torchtitan_ascend_recipes/models/qwen3_5.py) | debug、0.8B 文本短程运行与自定义数据配置 |
 | [Qwen3.8](qwen3_8.md) | 复用 TorchTitan Qwen3.8 | [qwen3_8.py](../../torchtitan_ascend_recipes/models/qwen3_8.py) | debug 文本短程运行与配置派生 |
-| [Qwen4-35B-A3B 文本 SFT](qwen4_sft.md) | Transformers Qwen4 与 TorchTitan 0.4.0 接口 | [通用文本](../../torchtitan_ascend_recipes/sft/qwen4.py) · [SemEval](../../torchtitan_ascend_recipes/sft/semeval.py) | 文本 LoRA、FSDP2、原生 FP8 导出及 MXFP8、MXFP4、VQ4 全参 SFT 实验配方 |
+| [Qwen4-35B-A3B 文本 SFT](qwen4_sft.md) | Transformers Qwen4 与 TorchTitan 0.4.0 接口 | [通用文本](../../torchtitan_ascend_recipes/experiments/sft/qwen4.py) · [SemEval](../../torchtitan_ascend_recipes/experiments/sft/semeval.py) | 文本 LoRA、FSDP2、原生 FP8 导出及 MXFP8、MXFP4、VQ4 全参 SFT 实验配方 |
 | [Qwen4-35B-A3B 原生预训练](qwen4_native.md) | 复用本地 Flash-Next 实现 | [qwen4_native.py](../../torchtitan_ascend_recipes/models/qwen4_native.py) | C4 预训练、host PLE 与 QSA 融合验证 |
 | [Qwen3.8-Flash-Next](qwen3_8_flash_next.md) | 本地 Flash-Next 实现，复用上游 TorchTitan 组件 | [qwen3_8_flash_next.py](../../torchtitan_ascend_recipes/models/qwen3_8_flash_next.py) | debug 文本单卡和多模态双卡 EP2 短程运行 |
 | [Kimi K3](kimi_k3.md) | 复用 TorchTitan Kimi K3 | [kimi_k3.py](../../torchtitan_ascend_recipes/models/kimi_k3.py) | debug、自定义 7B 规格及 MoonEP 配置 |

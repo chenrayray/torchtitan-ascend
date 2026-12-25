@@ -29,11 +29,11 @@ from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 
-from torchtitan_ascend.experiments.qwen4_sft.data import (
+from torchtitan_ascend.experiments.sft.qwen4.data import (
     Qwen4AssistantTokens,
     Qwen4Tokenizer,
 )
-from torchtitan_ascend.experiments.qwen4_sft.model import (
+from torchtitan_ascend.experiments.sft.qwen4.model import (
     Qwen4ActivationRematConfig,
     Qwen4TextModel,
 )
@@ -159,7 +159,7 @@ def qwen4_fp8_source_lora_sft_one_npu() -> Trainer.Config:
     config.activation_remat = Qwen4ActivationRematConfig()
     config.override = OverrideConfig(
         imports=[
-            "torchtitan_ascend.experiments.qwen4_sft.overrides.frozen_experts.npu_qwen4_frozen_experts"
+            "torchtitan_ascend.experiments.sft.qwen4.overrides.frozen_experts.npu_qwen4_frozen_experts"
         ]
     )
     return config

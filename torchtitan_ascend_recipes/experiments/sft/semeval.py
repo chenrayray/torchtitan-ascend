@@ -17,9 +17,9 @@ from torchtitan.components.optim import (
 from torchtitan.config import derive
 from torchtitan.trainer import Trainer
 
-from torchtitan_ascend.experiments.qwen4_sft.checkpoint import digest
-from torchtitan_ascend.experiments.qwen4_sft.model import Qwen4ActivationRematConfig
-from torchtitan_ascend_recipes.sft.qwen4 import build_qwen4_sft_config
+from torchtitan_ascend.experiments.sft.qwen4.checkpoint import digest
+from torchtitan_ascend.experiments.sft.qwen4.model import Qwen4ActivationRematConfig
+from torchtitan_ascend_recipes.experiments.sft.qwen4 import build_qwen4_sft_config
 
 
 def qwen4_fp8_source_lora_semeval() -> Trainer.Config:
@@ -40,7 +40,7 @@ def qwen4_fp8_source_lora_semeval() -> Trainer.Config:
 def _quantized_sft_recipe(
     mode, default_steps, *, bf16_backward: bool = False
 ) -> Trainer.Config:
-    from torchtitan_ascend.experiments.qwen4_sft.overrides.quantized_sft import (
+    from torchtitan_ascend.experiments.sft.qwen4.overrides.quantized_sft import (
         AscendQwen4QuantizedSFT,
     )
 

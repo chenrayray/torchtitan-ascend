@@ -7,12 +7,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from torchtitan_ascend.experiments.qwen4_sft.overrides import mxfp8 as mx
-from torchtitan_ascend.experiments.qwen4_sft.overrides.quantized_sft import (
+from torchtitan_ascend.experiments.sft.qwen4.overrides import mxfp8 as mx
+from torchtitan_ascend.experiments.sft.qwen4.overrides.quantized_sft import (
     _routed_forward,
     AscendQwen4QuantizedSFT,
 )
-from torchtitan_ascend_recipes.sft import semeval
+from torchtitan_ascend_recipes.experiments.sft import semeval
 
 
 def _unpack(values, scales):

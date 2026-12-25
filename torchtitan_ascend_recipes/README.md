@@ -6,7 +6,7 @@
 
 - `models/<model>.py`：模型训练配方与共享配置，包括面向用户的最小运行和配置派生入口。
 - `graph_trainer/<model>.py`：对齐上游 `torchtitan_recipes/graph_trainer/` 的 GraphTrainer 训练配方与对照入口。
-- `sft/`：按数据集组织微调配方。[Qwen4 文本 SFT](../docs/models/qwen4_sft.md) 的通用 JSONL 配方使用 `MODULE=torchtitan_ascend_recipes.sft.qwen4`，SemEval 配方使用 `MODULE=torchtitan_ascend_recipes.sft.semeval`。沿用原有 `CONFIG` 函数名。
+- `experiments/sft/`：按数据集组织微调配方。[Qwen4 文本 SFT](../docs/models/qwen4_sft.md) 的通用 JSONL 配方使用 `MODULE=torchtitan_ascend_recipes.experiments.sft.qwen4`，SemEval 配方使用 `MODULE=torchtitan_ascend_recipes.experiments.sft.semeval`。沿用原有 `CONFIG` 函数名。
 - `tests/models/`：按实际需要添加的可复用测试专用配置；单个集成测试专用配置仍随测试定义维护。
 - `__init__.py`：包声明，不聚合导入各模型配方。
 
