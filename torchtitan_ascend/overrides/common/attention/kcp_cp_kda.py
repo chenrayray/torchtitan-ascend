@@ -490,6 +490,10 @@ def npu_cp_kda(
     concat_qkv: bool = True,
     use_p2p: bool = False
 ) -> AscendKCPInnerKDA.Config:
-    new = derive(cfg, AscendKCPInnerKDA.Config, concat_qkv=concat_qkv, use_p2p=use_p2p)
-    new.kernel = derive(cfg.kernel, AscendKDAKernel.Config)
-    return new
+    return derive(
+        cfg,
+        AscendKCPInnerKDA.Config,
+        concat_qkv=concat_qkv,
+        use_p2p=use_p2p,
+        kernel=derive(cfg.kernel, AscendKDAKernel.Config),
+    )

@@ -9,7 +9,7 @@ trap 'rm -rf "$build_dir"' EXIT
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0 MAX_JOBS="${MAX_JOBS:-16}"
 
 # GitCode rejects uv's HEAD request, so download the pinned wheel with GET.
-pin='https://gitcode.com/Ascend/pytorch/releases/download/v26.3.0-pytorch2.15.0/torch_npu-2.15.0-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=a5a3668e084fa9b15419881009fe74cd3c9a62f57e6209b4888f5aa091f1321c'
+pin='https://gitcode.com/Ascend/pytorch/releases/download/v26.3.0-pytorch2.15.0/torch_npu-2.15.0.post1-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=b1f388fa95070b4bd388585e5547d37d0ab17459a2fc400954c57ca549930467'
 url=${pin%#sha256=*}
 wheel="$build_dir/${url##*/}"
 curl -fsSL --proto '=https' --retry 3 -o "$wheel" "$url"

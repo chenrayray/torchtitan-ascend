@@ -94,7 +94,7 @@ def apply_npu_fusion(config: Trainer.Config) -> None:
     )
 
 
-def _add_kda_cp_override(
+def apply_kda_cp_override(
     config: Trainer.Config, backend: Literal["ulysses", "kcp", "kcp_p2p"]
 ) -> None:
     """Select the Ascend KDA state exchange for a Kimi CP recipe."""
@@ -161,7 +161,7 @@ def apply_cp_transform(
             )
         ],
     )
-    _add_kda_cp_override(transformed, kda_cp_backend)
+    apply_kda_cp_override(transformed, kda_cp_backend)
     return transformed
 
 
@@ -241,5 +241,5 @@ def kimi_k3_7b_moonep(
             expert_parallel_degree=2, data_parallel_shard_degree=2
         )
     config = kimi_k3_7b_npu(parallelism=parallelism, attn_backend=attn_backend)
-    config.override.imports.append(override_target(npu_moonep))
+    add_override(config, npu_moonep)
     return derive(config, MoonEPTrainer.Config)

@@ -188,7 +188,7 @@ def apply_cp_transform(
                     f"KDA heads ({attention.n_heads}) must be divisible by TP * CP ({partitions})"
                 )
 
-    kimi_k3._add_kda_cp_override(config, kda_cp_backend)
+    kimi_k3.apply_kda_cp_override(config, kda_cp_backend)
     ContextParallelTransform(
         inner_attention_map={
             KimiDSALatentAttention: AllToAllVDSALatentAttention,

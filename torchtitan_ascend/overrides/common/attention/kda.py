@@ -782,6 +782,7 @@ class AscendKDAKernel(KDAKernel):
     def __init__(self, config: Config):
         require_device("Ascend950", feature="fla-npu KDA")
         import_module("fla_npu")
+        # KDAKernel.__init__ requires attn_gym chunk_kda, replaced on NPU.
         Module.__init__(self)
         self.lower_bound = config.lower_bound
 
@@ -876,6 +877,7 @@ class AscendInnerKDA(InnerKDA):
 
     def __init__(self, config: Config):
         require_device("Ascend950", feature="fla-npu KDA convolution")
+        # InnerKDA.__init__ requires attn_gym causal_conv1d, replaced on NPU.
         Module.__init__(self)
         self.head_dim = config.head_dim
         self.concat_qkv = config.concat_qkv
@@ -1008,12 +1010,11 @@ def npu_kda(
     (nested overrides are order-dependent). So the nested kernel config is derived
     here rather than by a second ``@override``.
     """
-    new = derive(
+    return derive(
         cfg,
         AscendInnerKDA.Config,
         concat_qkv=concat_qkv,
         fused_conv_silu_grad=fused_conv_silu_grad,
         graph_capture=graph_capture,
+        kernel=derive(cfg.kernel, AscendKDAKernel.Config),
     )
-    new.kernel = derive(cfg.kernel, AscendKDAKernel.Config)
-    return new

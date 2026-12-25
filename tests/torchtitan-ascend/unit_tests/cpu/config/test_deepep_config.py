@@ -4,7 +4,7 @@
 import pytest
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.models.common.moe.token_dispatcher import AllToAllTokenDispatcher
-from torchtitan_recipes.tests.models.qwen3 import qwen3_moe_debug
+from torchtitan_recipes.tests.models.qwen3 import qwen3_debugmodel, qwen3_moe_debug
 
 from torchtitan_ascend.overrides.deepep import (
     AscendDeepEPTokenDispatcher,
@@ -48,3 +48,9 @@ def test_config_rejects_invalid_options(overrides):
 def test_expert_hidden_dim_from_model():
     config = _trainer_config(ep=2)
     assert expert_hidden_dim(config.model) == 256
+
+
+def test_expert_hidden_dim_rejects_model_without_routed_experts():
+    config = qwen3_debugmodel()
+    with pytest.raises(ValueError, match="No RoutedExperts.Config"):
+        expert_hidden_dim(config.model)

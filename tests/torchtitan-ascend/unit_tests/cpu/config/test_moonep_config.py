@@ -163,3 +163,16 @@ def test_reject_split_backward(schedule):
     config.parallelism.pipeline_parallel_schedule = schedule
     with pytest.raises(ValueError, match="full backward"):
         config.__post_init__()
+
+
+def test_moonep_recipe_lists_experts_override_once():
+    from torchtitan_ascend.config.override_utils import override_target
+    from torchtitan_ascend.overrides.moonep.experts import npu_moonep
+    from torchtitan_ascend_recipes.models.kimi_k3 import kimi_k3_7b_moonep
+
+    config = kimi_k3_7b_moonep()
+    targets = [
+        entry if isinstance(entry, str) else entry[0]
+        for entry in config.override.imports
+    ]
+    assert targets.count(override_target(npu_moonep)) == 1

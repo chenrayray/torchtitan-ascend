@@ -93,6 +93,7 @@ class AscendGDNKernel(GDNKernel):
         require_device("Ascend950", feature="fla-npu GDN")
         # Register the selected operator package before model initialization.
         import_module("fla_npu")
+        # GDNKernel.__init__ requires attn_gym GDN kernels, replaced on NPU.
         Module.__init__(self)
 
     def forward(self, q, k, v, g, beta, *, cu_seqlens=None, head_first=False):
@@ -118,6 +119,7 @@ class AscendBSNDGDNKernel(GDNKernel):
 
     def __init__(self, config: Config):
         require_device("Ascend950", feature="FSDPTurbo GDN")
+        # GDNKernel.__init__ requires attn_gym GDN kernels, replaced on NPU.
         Module.__init__(self)
 
     def forward(self, q, k, v, g, beta, *, cu_seqlens=None, head_first=False):

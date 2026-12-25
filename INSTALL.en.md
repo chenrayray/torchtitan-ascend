@@ -10,7 +10,7 @@
 |---|---|
 | PyTorch | `2.15.0+cpu` |
 | Torchvision | `0.29.2+cpu` |
-| torch_npu | [2.15.0 (v26.3.0-pytorch2.15.0)](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0) |
+| torch_npu | [2.15.0.post1 (v26.3.0-pytorch2.15.0)](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0) |
 | Triton-Ascend | `3.6.0` |
 | TorchTitan | `0.4.0`, commit `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
 | FLA NPU | `26.11.0.dev20261207+db3d36b` |

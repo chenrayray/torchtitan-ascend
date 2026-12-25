@@ -120,6 +120,9 @@ class AscendUlyssesInnerKDA(ContextParallelInnerKDA):
 def npu_cp_kda(
     cfg: ContextParallelInnerKDA.Config, *, concat_qkv: bool = True
 ) -> AscendUlyssesInnerKDA.Config:
-    new = derive(cfg, AscendUlyssesInnerKDA.Config, concat_qkv=concat_qkv)
-    new.kernel = derive(cfg.kernel, AscendKDAKernel.Config)
-    return new
+    return derive(
+        cfg,
+        AscendUlyssesInnerKDA.Config,
+        concat_qkv=concat_qkv,
+        kernel=derive(cfg.kernel, AscendKDAKernel.Config),
+    )
