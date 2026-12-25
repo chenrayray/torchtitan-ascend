@@ -2,13 +2,17 @@
 """Shared configuration for the trainer, dispatcher and process runtime."""
 
 from dataclasses import dataclass, fields
+from typing import Literal
 from urllib.parse import urlsplit
+
+ExpertPrecision = Literal["bf16", "mxfp8", "hifloat8", "w4a8"]
 
 
 @dataclass(kw_only=True)
 class MoonEPConfig:
     """Settings applied at trainer build time, before native resources are created."""
 
+    expert_precision: ExpertPrecision = "bf16"
     use_udma: bool = False
     planning_use_udma: bool = False
     # UDMA transport keeps MTE gradient reduction unless explicitly opted in.
@@ -27,6 +31,10 @@ class MoonEPConfig:
 
     def validate(self):
         """Reject malformed settings without importing device or MoonEP libraries."""
+        if self.expert_precision not in ("bf16", "mxfp8", "hifloat8", "w4a8"):
+            raise ValueError(
+                f"Unsupported MoonEP expert_precision: {self.expert_precision}"
+            )
         for field_name in (
             "use_udma",
             "planning_use_udma",

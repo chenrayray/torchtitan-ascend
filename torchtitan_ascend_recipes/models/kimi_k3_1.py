@@ -22,7 +22,7 @@ from torchtitan.components.optim import (
 from torchtitan.components.tokenizer import MultiModalTokenizer
 from torchtitan.config import apply_overrides, OverrideConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
-from torchtitan.config.transform import apply_transforms, ModelConfigTransform
+from torchtitan.config.transform import apply_transforms
 from torchtitan.distributed.activation_remat import (
     DefaultActivationRematConfig,
     FullActivationRematConfig,
@@ -377,42 +377,9 @@ def kimi_k3_1_23B_w4a8_npu(  # noqa: N802
 
 def apply_mxfp8(config: Trainer.Config, *, dense: bool, moe: bool) -> Trainer.Config:
     """Return a copy with the selected decoder projections converted to MXFP8."""
-    from torchtitan.models.common.feed_forward import DenseFeedForward
-    from torchtitan.models.common.moe import MoE
-
-    from torchtitan_ascend.models.kimi_k3_1.dsa import KimiDSAAttention
-    from torchtitan_ascend.overrides.quantization.mxfp8 import (
-        MXFP8GroupedLinearTransform,
-        MXFP8LinearTransform,
+    transforms = kimi_k3.get_quantization_transforms(
+        config, precision="mxfp8", dense=dense, moe=moe
     )
-
-    dense_projections = set()
-    grouped_projections = set()
-    for index, layer in enumerate(config.model.layers):
-        if dense:
-            if isinstance(layer.attention, KimiDSAAttention.Config):
-                dense_projections.add(f"layers.{index}.attention.wo")
-            # Both dense FFNs and shared experts use DenseFeedForward.
-            for fqn, *_ in layer.traverse(DenseFeedForward.Config):
-                dense_projections.update(
-                    f"layers.{index}.{fqn}.{projection}" for projection in ("w13", "w2")
-                )
-        if moe and isinstance(layer.feed_forward, MoE.Config):
-            grouped_projections.update(
-                f"layers.{index}.feed_forward.routed_experts.{projection}"
-                for projection in ("w13", "w2")
-            )
-    transforms: list[ModelConfigTransform] = []
-    if dense_projections:
-        transforms.append(MXFP8LinearTransform(fqns=frozenset(dense_projections)))
-    if grouped_projections:
-        transforms.append(
-            MXFP8GroupedLinearTransform(fqns=frozenset(grouped_projections))
-        )
-    if not transforms:
-        raise ValueError(
-            "MXFP8 requires at least one dense or routed expert projection"
-        )
     config = apply_transforms(config, transforms)
     if not moe:
         from torchtitan_ascend.overrides.common.linear.grouped_linear import (

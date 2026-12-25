@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Bind MoonEP initialization and teardown to the existing training lifecycle."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import cast
 
 from torchtitan.components.optim import DistMuon
-from torchtitan.config import Configurable, derive
-from torchtitan.models.common.moe import RoutedExperts
+from torchtitan.config import Configurable
 from torchtitan.trainer import Trainer
 
-from .experts import MoonEPRoutedExperts, MoonEPTokenDispatcher
+from torchtitan_ascend.config import override_target
+
+from .experts import MoonEPRoutedExperts, npu_moonep
 from .runtime import MoonEPRuntime
 from .settings import MoonEPConfig
 
@@ -134,13 +135,26 @@ class MoonEPTrainer(Trainer):
                     "MoonEP cannot use seed-checkpoint creation or another EP runtime"
                 )
             Trainer.Config.__post_init__(self)
-            communication_options = self.moonep.options()
-            for _, routed_experts, *_ in config.model.traverse(RoutedExperts.Config):
-                routed_experts.token_dispatcher = derive(
-                    routed_experts.token_dispatcher,
-                    MoonEPTokenDispatcher.Config,
-                    hidden_dim=routed_experts.w13.in_features,
-                    num_max_tokens_per_rank=self.moonep.tokens_per_rank
-                    or num_max_tokens_per_rank,
-                    **communication_options,
+
+            # Keep the native dispatcher visible to TorchTitan's conflict checks.
+            options = self.moonep.options()
+            capacity = self.moonep.tokens_per_rank or num_max_tokens_per_rank
+            target = override_target(npu_moonep)
+            imports = config.override.imports.copy()
+            for index, entry in enumerate(imports):
+                name = entry if isinstance(entry, str) else entry[0]
+                if name == target:
+                    imports[index] = (
+                        target,
+                        {"num_max_tokens_per_rank": capacity, "options": options},
+                    )
+                    config.override = replace(config.override, imports=imports)
+                    break
+
+            # Revalidation after overrides must reflect changes to TP, CP and tokens.
+            for _, experts, *_ in config.model.traverse(MoonEPRoutedExperts.Config):
+                experts.token_dispatcher = replace(
+                    experts.token_dispatcher,
+                    num_max_tokens_per_rank=capacity,
+                    **options,
                 )

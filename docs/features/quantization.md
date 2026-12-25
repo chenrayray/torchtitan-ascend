@@ -48,6 +48,8 @@ config = apply_transforms(
 
 MXFP8 Dense 的输入、输出宽度在 TP 分片后仍须为 32 的倍数。Grouped 按输入宽度和合并后的输出宽度（`num_linears * out_features`）检查对齐，MXFP8 要求为 32 的倍数，W4A8 要求为 64 的倍数。
 
+`kimi_k3.apply_moonep` 先在原生分发器上应用 `expert_precision` 对应的 Transform，再绑定 MoonEP。W4A8 仅支持路由专家，须设置 `dense=False`。不要对已替换的 MoonEP 专家追加 Grouped Transform 或 LoRA。
+
 ### 迁移已有配方
 
 原 `MXFP8Transform(dense=dense, grouped=grouped)` 拆分为以下两个 Transform。将 `dense` 和 `grouped` 分别传给对应的 `fqns`，路径集合为空时省略该 Transform。
@@ -86,6 +88,8 @@ TorchTitan 只检查同一次 `apply_transforms` 调用中的组合。先做 Den
 # CPU 配置、选层和组合规则
 cpu=tests/torchtitan-ascend/unit_tests/cpu
 python -m pytest -q "$cpu/config/test_quantization_transforms.py" \
+    "$cpu/config/test_moonep_quantization.py" \
+    "$cpu/models/common/test_moonep_backward.py" \
     "$cpu/config/test_mxfp8_linear_config.py" \
     "$cpu/config/test_w4a8_qat.py" \
     "$cpu/overrides/test_hif8.py" \

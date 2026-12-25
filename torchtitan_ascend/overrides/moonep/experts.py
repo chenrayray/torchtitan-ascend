@@ -14,7 +14,11 @@ from torchtitan.config import derive, override
 from torchtitan.distributed.spmd_types import maybe_set_sparse_mesh
 from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
-from torchtitan.models.common.moe.token_dispatcher import BaseEPTokenDispatcher
+from torchtitan.models.common.moe.token_dispatcher import (
+    AllToAllTokenDispatcher,
+    BaseEPTokenDispatcher,
+    LocalTokenDispatcher,
+)
 
 from torchtitan_ascend.overrides.common.linear.grouped_linear import (
     AscendGroupedLinear,
@@ -210,11 +214,23 @@ class MoonEPRoutedExperts(RoutedExperts):
                 config.w2, GroupedLinear.Config
             ):
                 raise ValueError("MoonEP requires GroupedLinear experts")
-            allowed = (GroupedLinear.Config, AscendGroupedLinear.Config)
-            if any(type(w) not in allowed for w in (config.w13, config.w2)):
-                raise ValueError(
-                    "MoonEP cannot use W4A8 QAT or other projection transforms"
-                )
+            dispatcher = config.token_dispatcher
+            precision = (
+                dispatcher.expert_precision
+                if isinstance(dispatcher, MoonEPTokenDispatcher.Config)
+                else "bf16"
+            )
+            if precision == "bf16":
+                allowed = (GroupedLinear.Config, AscendGroupedLinear.Config)
+                if any(type(w) not in allowed for w in (config.w13, config.w2)):
+                    raise ValueError(
+                        "MoonEP cannot use W4A8 QAT or other projection transforms "
+                        "without a matching expert_precision"
+                    )
+            else:
+                from .low_precision import check_projections
+
+                check_projections(precision, config.w13, config.w2)
             if config.output_postprocess is not None:
                 raise ValueError("MoonEP does not support expert output_postprocess")
 
@@ -275,15 +291,27 @@ class MoonEPRoutedExperts(RoutedExperts):
     target=RoutedExperts.Config,
     description="Ascend MoonEP expert dispatch, computation and combine",
 )
-def npu_moonep(config):
-    """Select MoonEP experts through the override API."""
-    if not isinstance(config.token_dispatcher, MoonEPTokenDispatcher.Config):
-        raise ValueError(
-            "Configure MoonEP through MoonEPTrainer.Config before applying its override"
-        )
-    experts = derive(config, MoonEPRoutedExperts.Config)
-    if type(experts.w13) is GroupedLinear.Config:
-        experts.w13 = npu_grouped_linear(experts.w13)
-    if type(experts.w2) is GroupedLinear.Config:
-        experts.w2 = npu_grouped_linear(experts.w2)
+def npu_moonep(config, *, num_max_tokens_per_rank, options):
+    """Replace the dispatcher and its owning experts in a single override."""
+    dispatcher = config.token_dispatcher
+    if type(dispatcher) not in (
+        LocalTokenDispatcher.Config,
+        AllToAllTokenDispatcher.Config,
+        MoonEPTokenDispatcher.Config,
+    ):
+        raise ValueError(f"MoonEP cannot replace {type(dispatcher).__qualname__}")
+    dispatcher = derive(
+        dispatcher,
+        MoonEPTokenDispatcher.Config,
+        hidden_dim=config.w13.in_features,
+        num_max_tokens_per_rank=num_max_tokens_per_rank,
+        **options,
+    )
+    experts = derive(config, MoonEPRoutedExperts.Config, token_dispatcher=dispatcher)
+    if dispatcher.expert_precision == "bf16":
+        # Quantized recipes already selected their grouped kernels via transforms.
+        if type(experts.w13) is GroupedLinear.Config:
+            experts.w13 = npu_grouped_linear(experts.w13)
+        if type(experts.w2) is GroupedLinear.Config:
+            experts.w2 = npu_grouped_linear(experts.w2)
     return experts

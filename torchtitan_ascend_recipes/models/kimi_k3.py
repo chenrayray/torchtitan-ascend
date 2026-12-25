@@ -11,7 +11,11 @@ from torchtitan.components.data.multimodal.mm_datasets import MMSamplePackingCon
 
 from torchtitan.config import derive
 from torchtitan.config.parallelism import ParallelismConfig
-from torchtitan.config.transform import apply_transforms, ContextParallelTransform
+from torchtitan.config.transform import (
+    apply_transforms,
+    ContextParallelTransform,
+    ModelConfigTransform,
+)
 from torchtitan.models.common.activation import SiTUGLU
 from torchtitan.models.common.attention.cp_kda import ContextParallelInnerKDA
 from torchtitan.models.common.attention.cp_mla import (
@@ -33,6 +37,7 @@ from torchtitan_ascend.config.override_utils import add_override
 from torchtitan_ascend.models.kimi_k3.flavors import build_model_config
 from torchtitan_ascend.overrides.common.metrics import BatchFlopsMetricsProcessor
 from torchtitan_ascend.overrides.moonep.experts import npu_moonep
+from torchtitan_ascend.overrides.moonep.settings import ExpertPrecision, MoonEPConfig
 from torchtitan_ascend.overrides.moonep.training import MoonEPTrainer
 
 _GATED_RMSNORM_REGION = "gated_rmsnorm"
@@ -241,5 +246,80 @@ def kimi_k3_7b_moonep(
             expert_parallel_degree=2, data_parallel_shard_degree=2
         )
     config = kimi_k3_7b_npu(parallelism=parallelism, attn_backend=attn_backend)
-    add_override(config, npu_moonep)
-    return derive(config, MoonEPTrainer.Config)
+    return apply_moonep(config)
+
+
+def get_quantization_transforms(
+    config: Trainer.Config, *, precision: ExpertPrecision, dense: bool, moe: bool
+) -> list[ModelConfigTransform]:
+    """Share Kimi decoder selection across native EP and MoonEP."""
+    if precision == "bf16":
+        return []
+    if precision == "w4a8" and dense:
+        raise ValueError(
+            "W4A8 does not support dense projections or shared experts. "
+            "Set dense=False to quantize only routed experts."
+        )
+
+    from torchtitan.models.common.feed_forward import DenseFeedForward
+    from torchtitan.models.common.moe import MoE
+
+    from torchtitan_ascend.models.kimi_k3_1.dsa import KimiDSAAttention
+    from torchtitan_ascend.overrides.quantization import (
+        HIF8GroupedLinearTransform,
+        HIF8LinearTransform,
+        MXFP8GroupedLinearTransform,
+        MXFP8LinearTransform,
+        W4A8QATTransform,
+    )
+
+    dense_projections = set()
+    grouped_projections = set()
+    for index, layer in enumerate(config.model.layers):
+        if dense:
+            if isinstance(layer.attention, KimiDSAAttention.Config):
+                dense_projections.add(f"layers.{index}.attention.wo")
+            # Both dense FFNs and shared experts use DenseFeedForward.
+            for fqn, *_ in layer.traverse(DenseFeedForward.Config):
+                dense_projections.update(
+                    f"layers.{index}.{fqn}.{projection}" for projection in ("w13", "w2")
+                )
+        if moe and isinstance(layer.feed_forward, MoE.Config):
+            grouped_projections.update(
+                f"layers.{index}.feed_forward.routed_experts.{projection}"
+                for projection in ("w13", "w2")
+            )
+    transforms: list[ModelConfigTransform] = []
+    if dense_projections:
+        linear = {
+            "mxfp8": MXFP8LinearTransform,
+            "hifloat8": HIF8LinearTransform,
+        }[precision]
+        transforms.append(linear(fqns=dense_projections))
+    if grouped_projections:
+        if precision == "w4a8":
+            transforms.append(W4A8QATTransform(include=sorted(grouped_projections)))
+        elif precision == "hifloat8":
+            transforms.append(HIF8GroupedLinearTransform(fqns=grouped_projections))
+        else:
+            transforms.append(MXFP8GroupedLinearTransform(fqns=grouped_projections))
+    if not transforms:
+        raise ValueError("Quantization requires at least one decoder projection")
+    return transforms
+
+
+def apply_moonep(
+    config: Trainer.Config,
+    *,
+    expert_precision: ExpertPrecision = "bf16",
+    dense: bool = True,
+) -> MoonEPTrainer.Config:
+    """Quantize stock projections together before MoonEP takes over dispatch."""
+    settings = MoonEPConfig(expert_precision=expert_precision)
+    settings.validate()
+    transforms = get_quantization_transforms(
+        config, precision=expert_precision, dense=dense, moe=True
+    )
+    result = apply_transforms(config, transforms)
+    add_override(result, npu_moonep)
+    return derive(result, MoonEPTrainer.Config, moonep=settings)
