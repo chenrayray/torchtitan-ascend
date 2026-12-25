@@ -153,7 +153,6 @@ LEGACY_IMPORTS = {
 }
 
 LEGACY_TRAINER_MODULES = {
-    "torchtitan_ascend/overrides/memory/op_replay_training.py",
     "torchtitan_ascend/overrides/moonep/training.py",
 }
 

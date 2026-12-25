@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Enable CPU Gloo process groups and validate constraints for Host VP overrides."""
+"""Scope Host VP Gloo requests and enable Turbo streams after device selection."""
 
 from __future__ import annotations
 
@@ -96,17 +96,21 @@ def _init_runtime_with_host_cpu_backend(original):
     @wraps(original)
     def _initialize_distributed_runtime(self) -> None:
         needs_cpu_backend = _validate_vocab_parallel_engine_config(self)
-        if not needs_cpu_backend:
+        needs_streams = getattr(
+            self.config.activation_remat, "requires_turbo_host_streams", False
+        )
+        if not needs_cpu_backend and not needs_streams:
             return original(self)
 
         import torch.distributed as dist
 
-        token = _host_comm.set(self.config.comm)
+        token = _host_comm.set(self.config.comm) if needs_cpu_backend else None
         try:
             result = original(self)
         finally:
-            _host_comm.reset(token)
-        if "cpu:gloo" not in dist.get_backend_config().split(","):
+            if token is not None:
+                _host_comm.reset(token)
+        if needs_cpu_backend and "cpu:gloo" not in dist.get_backend_config().split(","):
             raise RuntimeError("Host VP requires CPU Gloo on the default process group")
         if self.device.type == "npu":
             _enable_host_streams()

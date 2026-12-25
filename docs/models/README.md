@@ -29,3 +29,5 @@ cd /path/to/torchtitan-ascend
 配方组织、启动接口及旧模块路径迁移见[配方说明](../../torchtitan_ascend_recipes/README.md)。
 
 在 Hy4 等配方中用 `apply_vocab_parallel` 选择层内词表并配置 Host 或 Device VP，见[词表并行](../features/vocab_parallel.md)。
+
+在已有配方中用 `apply_op_replay` 选择重计算目标和回放算子，见 [Op Replay 与 SwapCore](../features/op_replay.md)。
