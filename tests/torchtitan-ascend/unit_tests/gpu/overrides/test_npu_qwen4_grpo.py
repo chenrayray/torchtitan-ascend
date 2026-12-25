@@ -7,8 +7,8 @@ import torch
 
 def test_fixed_qsa_prefill_and_decode(ascend950):
     pytest.importorskip("vllm")
-    from torchtitan_ascend.experiments.rl.qwen4_native.consistent_qsa import _FixedQSA
-    from torchtitan_ascend.experiments.rl.qwen4_native.sparse import qsa_gbsa_attention
+    from torchtitan_ascend.experiments.rl.qwen4.consistent_qsa import _FixedQSA
+    from torchtitan_ascend.experiments.rl.qwen4.sparse import qsa_gbsa_attention
 
     generator = torch.Generator().manual_seed(42)
     length = 2176

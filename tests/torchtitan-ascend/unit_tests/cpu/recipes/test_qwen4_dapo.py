@@ -23,7 +23,7 @@ def test_qwen4_dapo_math(
 
     from torchtitan_ascend.experiments.rl.actors.qwen4 import Qwen4ActorSystem
     from torchtitan_ascend.experiments.rl.examples import dapo
-    from torchtitan_ascend.experiments.rl.qwen4_native.consistent import AscendTP4MoE
+    from torchtitan_ascend.experiments.rl.qwen4.consistent import AscendTP4MoE
     from torchtitan_ascend.experiments.rl.trainer.losses.grpo import AscendExactGRPO
 
     monkeypatch.setenv("TITANRL_HF_ASSETS", "/weights")

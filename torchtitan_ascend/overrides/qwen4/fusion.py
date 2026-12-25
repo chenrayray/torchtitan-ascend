@@ -15,7 +15,7 @@ from torchtitan.models.common.linear import Linear
 
 from torchtitan_ascend.device import require_device
 from torchtitan_ascend.models.qwen3_8_flash_next.attention import QSAAttention
-from torchtitan_ascend.models.qwen4_native import Qwen38FlashNextModel
+from torchtitan_ascend.models.qwen4 import Qwen38FlashNextModel
 from torchtitan_ascend.overrides.common.attention.gdn import (
     AscendFusedQKVGDN,
     npu_gated_delta_net,

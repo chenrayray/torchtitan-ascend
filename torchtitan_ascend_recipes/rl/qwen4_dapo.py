@@ -55,15 +55,15 @@ from torchtitan_ascend.experiments.rl.examples.dapo import (
     RESPONSE_LIMIT,
 )
 from torchtitan_ascend.experiments.rl.generator.vllm.qwen4 import Qwen4VLLMEngine
-from torchtitan_ascend.experiments.rl.qwen4_native.consistent import (
+from torchtitan_ascend.experiments.rl.qwen4.consistent import (
     align_model,
     AscendTextPolicy,
 )
 from torchtitan_ascend.experiments.rl.trainer.losses.grpo import AscendExactGRPO
-from torchtitan_ascend.models.qwen4_native import build_model_config, enable_qsa_fusion
+from torchtitan_ascend.models.qwen4 import build_model_config, enable_qsa_fusion
 from torchtitan_ascend.overrides.common.activation.swiglu import npu_fused_swiglu
-from torchtitan_ascend.overrides.qwen4_native import HostVocabAdam
-from torchtitan_ascend_recipes.models.qwen4_native import apply_npu_adapter
+from torchtitan_ascend.overrides.qwen4 import HostVocabAdam
+from torchtitan_ascend_recipes.models.qwen4 import apply_npu_adapter
 from torchtitan_ascend_recipes.rl.common import apply_ascend_rl
 
 

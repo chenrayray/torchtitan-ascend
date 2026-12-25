@@ -177,7 +177,7 @@ class _FixedQSA(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad):
-        from torchtitan_ascend.overrides.qwen4_native.qsa import attend_blocks
+        from torchtitan_ascend.overrides.qwen4.qsa import attend_blocks
 
         # ID2Mask builds the dense prefix up to the 513th complete group.
         q, k, v, ids, padding = ctx.saved_tensors

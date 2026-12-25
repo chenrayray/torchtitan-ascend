@@ -10,7 +10,7 @@
 ``qwen4_35b_a3b`` trains the released geometry on the C4 test split through
 the standard TorchTitan data path with the Flash-Next optimizer policy. It is
 launched through ``torchtitan_ascend.train`` with
-``MODULE=torchtitan_ascend_recipes.models.qwen4_native``.
+``MODULE=torchtitan_ascend_recipes.models.qwen4``.
 """
 
 from copy import copy, deepcopy
@@ -34,12 +34,12 @@ from torchtitan_ascend.config.override_utils import (
     swap_override,
 )
 from torchtitan_ascend.models.qwen3_8_flash_next.attention import QSAIndexerLoss
-from torchtitan_ascend.models.qwen4_native import build_model_config, enable_qsa_fusion
+from torchtitan_ascend.models.qwen4 import build_model_config, enable_qsa_fusion
 from torchtitan_ascend.overrides.common.attention.fusion_attention import (
     npu_fusion_attention,
 )
 from torchtitan_ascend.overrides.common.attention.gdn import npu_gated_delta_net
-from torchtitan_ascend.overrides.qwen4_native import (
+from torchtitan_ascend.overrides.qwen4 import (
     host_vp_ngram_embedding,
     npu_host_ple_optimizer,
 )
@@ -151,8 +151,8 @@ def apply_multimodal_fusions(
     residual_injection: str = "both",
 ) -> None:
     """Select the fixed-document Qwen4-35B-A3B multimodal training path."""
-    from torchtitan_ascend.models.qwen4_native import Qwen38FlashNextModel
-    from torchtitan_ascend.overrides.qwen4_native import fusion, layers, qsa
+    from torchtitan_ascend.models.qwen4 import Qwen38FlashNextModel
+    from torchtitan_ascend.overrides.qwen4 import fusion, layers, qsa
 
     if gdn not in ("bnsd", "turbo"):
         raise ValueError("GDN requires bnsd or turbo")

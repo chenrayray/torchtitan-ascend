@@ -9,8 +9,8 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from torchtitan_ascend.experiments.rl.qwen4_native.consistent import _Route, tp4_sum
-from torchtitan_ascend.experiments.rl.qwen4_native.consistent_qsa import ordered_groups
+from torchtitan_ascend.experiments.rl.qwen4.consistent import _Route, tp4_sum
+from torchtitan_ascend.experiments.rl.qwen4.consistent_qsa import ordered_groups
 
 
 def test_exact_scores_and_gradient(monkeypatch):
@@ -149,7 +149,7 @@ def test_temporal_order_preserves_tail_and_invalid_groups():
 
 
 def test_actor_fixed_qsa_covers_dense_sparse_and_padding(monkeypatch):
-    from torchtitan_ascend.experiments.rl.qwen4_native.consistent_qsa import _FixedQSA
+    from torchtitan_ascend.experiments.rl.qwen4.consistent_qsa import _FixedQSA
 
     def capture(q, k, v, groups, table, requests, positions, lengths, active, out):
         assert active.tolist() == list(range(2054))
@@ -165,7 +165,7 @@ def test_actor_fixed_qsa_covers_dense_sparse_and_padding(monkeypatch):
 
     monkeypatch.setitem(
         sys.modules,
-        "torchtitan_ascend.experiments.rl.qwen4_native.sparse",
+        "torchtitan_ascend.experiments.rl.qwen4.sparse",
         SimpleNamespace(fixed_sparse_rows=capture),
     )
     pos = torch.arange(2176)
@@ -193,14 +193,14 @@ from torchtitan_ascend.experiments.rl.actors.bootstrap import setup_qwen4_worker
 assert "torchtitan.rl.actors.monarch.system" not in sys.modules
 torchtitan_ascend.setup()
 from torchtitan_ascend_recipes.models.qwen3_8_flash_next import qwen38_flash_next_debugmodel_npu
-from torchtitan_ascend_recipes.models.qwen4_native import qwen4_35b_a3b
+from torchtitan_ascend_recipes.models.qwen4 import qwen4_35b_a3b
 from torchtitan_ascend.models.qwen3_8_flash_next.model import Qwen38FlashNextBlock
 for recipe in (qwen38_flash_next_debugmodel_npu, qwen4_35b_a3b):
     layers = recipe().model.layers
     assert any(layer.ple is not None for layer in layers)
     assert all(type(layer) is Qwen38FlashNextBlock.Config for layer in layers)
 assert "torchtitan_ascend.experiments.rl.trainer.losses.grpo" not in sys.modules
-assert "torchtitan_ascend.experiments.rl.qwen4_native" not in sys.modules
+assert "torchtitan_ascend.experiments.rl.qwen4" not in sys.modules
 assert "torchtitan_ascend.patches.rl._qwen4" not in sys.modules
 from torchtitan_ascend.patches import registry
 from torchtitan_ascend.patches.rl import _qwen4
@@ -253,7 +253,7 @@ def test_rollout_installs_kernels_once_per_worker(monkeypatch):
         "vllm_ascend.models.qwen4_exp.hc_fused": SimpleNamespace(
             AscendTextGatedResidual=residual
         ),
-        "torchtitan_ascend.experiments.rl.qwen4_native.sparse": sparse,
+        "torchtitan_ascend.experiments.rl.qwen4.sparse": sparse,
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
@@ -290,9 +290,7 @@ def test_rollout_installs_kernels_once_per_worker(monkeypatch):
 
 
 def test_fused_ple_preserves_rounded_residual(monkeypatch):
-    from torchtitan_ascend.experiments.rl.qwen4_native.consistent_ple import (
-        AscendSamplerBlock,
-    )
+    from torchtitan_ascend.experiments.rl.qwen4.consistent_ple import AscendSamplerBlock
     from torchtitan_ascend.models.qwen3_8_flash_next import model
 
     monkeypatch.setattr(model, "maybe_gather_tp_input", lambda layer, x: x)

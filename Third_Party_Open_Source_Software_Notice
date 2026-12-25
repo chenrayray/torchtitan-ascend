@@ -11,7 +11,7 @@ TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause�
 - `torchtitan_ascend/overrides/` 中的 `common/attention/kda.py`、`common/moe/token_dispatcher.py`、`common/rope.py` 和 `muse_spark/dist_moe.py` 包含 TorchTitan 组件代码。`moonep/experts.py` 和 `moonep/ops.py` 改编自 TorchTitan PR #4751。
 - `torchtitan_ascend/overrides/common/activation/swiglu.py` 的激活接口参考 `torchtitan_recipes/overrides/fused_swiglu.py`。`torchtitan_ascend/overrides/deepep/experts.py` 中的 `_replays_communication` 沿用 `torchtitan/models/common/moe/token_dispatcher.py` 的重计算判断。
 - `torchtitan_ascend/overrides/kimi_k3/_tpool_patch_merger.py` 的时间池化与空间合并片段改编自基线 `torchtitan/models/kimi_k2_7/vision_encoder.py` 中的 `_tpool_patch_merger`。
-- Qwen4 的 `torchtitan_ascend/models/qwen4_native/` 和 `torchtitan_ascend_recipes/models/qwen4_native.py`，以及 `torchtitan_ascend/experiments/graph_trainer/models/kimi_k3.py` 保留 TorchTitan 的版权和许可声明。
+- Qwen4 的 `torchtitan_ascend/models/qwen4/` 和 `torchtitan_ascend_recipes/models/qwen4.py`，以及 `torchtitan_ascend/experiments/graph_trainer/models/kimi_k3.py` 保留 TorchTitan 的版权和许可声明。
 - `torchtitan_ascend/experiments/` 和 `torchtitan_ascend/patches/` 中的 TorchFT、分布式初始化、检查点、优化器和模型适配包含 TorchTitan 代码。`torchtitan_ascend/patches/observability/batch_flops.py` 和 `kimi_flops.py` 参考 TorchTitan PR #4819。
 - `torchtitan_ascend/models/hy4_flash/` 中署名 Meta 的文件保留 TorchTitan 的 BSD-3-Clause 声明，涉及注意力、解码器、MoE、配置、分片和权重映射。
 - `torchtitan_ascend/overrides/deepseek_v4_1/csa.py` 中的辅助损失处理沿用 `torchtitan/models/deepseek_v4/attention.py` 的实现。`torchtitan_ascend/overrides/kimi_k3/packed_vision_attention.py` 中的位置编码和视觉层遍历参考 `torchtitan/models/kimi_k2_7/vision_encoder.py`。

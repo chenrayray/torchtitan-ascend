@@ -3,9 +3,7 @@
 
 import torch
 
-from torchtitan_ascend.experiments.rl.qwen4_native.consistent_qsa import (
-    project_qkv_gate,
-)
+from torchtitan_ascend.experiments.rl.qwen4.consistent_qsa import project_qkv_gate
 
 
 class _RecurrentPrefill:
@@ -72,7 +70,7 @@ def apply_rollout_kernels():
         )
 
     from torchtitan_ascend._setup import setup_qwen4_rollout
-    from torchtitan_ascend.experiments.rl.qwen4_native.sparse import qsa_gbsa_attention
+    from torchtitan_ascend.experiments.rl.qwen4.sparse import qsa_gbsa_attention
 
     setup_qwen4_rollout(
         prefill=_RecurrentPrefill,

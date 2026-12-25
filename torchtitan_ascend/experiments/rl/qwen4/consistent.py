@@ -17,14 +17,14 @@ from torchtitan.models.qwen3_5.moe import SigmoidGatedFeedForward
 from torchtitan_ascend.config import override_target
 from torchtitan_ascend.models.qwen3_8_flash_next.model import FlashNextRouter
 from torchtitan_ascend.models.qwen3_8_flash_next.residual import GatedResidual
-from torchtitan_ascend.models.qwen4_native import Qwen38FlashNextModel
+from torchtitan_ascend.models.qwen4 import Qwen38FlashNextModel
 from torchtitan_ascend.overrides.common.attention.gdn import _ChunkGDN
 from torchtitan_ascend.overrides.common.linear.grouped_linear import (
     AscendGroupedLinear,
     npu_grouped_linear,
 )
-from torchtitan_ascend.overrides.qwen4_native.layers import npu_offset_norm
-from torchtitan_ascend.overrides.qwen4_native.qsa import validate_documents
+from torchtitan_ascend.overrides.qwen4.layers import npu_offset_norm
+from torchtitan_ascend.overrides.qwen4.qsa import validate_documents
 
 
 def tp4_sum(parts):

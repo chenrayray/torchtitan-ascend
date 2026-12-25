@@ -30,8 +30,8 @@ from torchtitan_ascend.overrides.common.linear.grouped_linear import (
     AscendGroupedLinear,
     npu_grouped_linear,
 )
-from torchtitan_ascend.overrides.qwen4_native import fusion, host_ple, layers, qsa
-from torchtitan_ascend_recipes.models.qwen4_native import (
+from torchtitan_ascend.overrides.qwen4 import fusion, host_ple, layers, qsa
+from torchtitan_ascend_recipes.models.qwen4 import (
     apply_multimodal_fusions,
     qwen4_35b_a3b,
     qwen4_35b_a3b_mm,

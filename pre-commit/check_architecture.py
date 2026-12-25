@@ -159,7 +159,7 @@ LEGACY_TRAINER_MODULES = {
 
 LEGACY_UNDECLARED_IMPORT_MODULES = {
     "torchtitan_ascend/overrides/deepseek_v4_1/indexer.py",
-    "torchtitan_ascend/overrides/qwen4_native/layers.py",
+    "torchtitan_ascend/overrides/qwen4/layers.py",
 }
 
 

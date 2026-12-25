@@ -2,13 +2,13 @@
 
 ## 1. 模型概述
 
-Qwen4-35B-A3B 的 35B 指不含 PLE 的参数（约 34.5B），加上 21.0B 的 embed/PLE 表后总参数为 55.5B；模型共 40 层（10 QSA + 30 GDN），256 个路由专家 top-8 + 1 个共享专家，词表 248,320。本仓实现位于 `torchtitan_ascend/models/qwen4_native/`，复用 [Qwen3.8-Flash-Next](qwen3_8_flash_next.md) 的 decoder，提供模型规格、Host PLE、QSA 融合注意力和可选的图文训练适配。
+Qwen4-35B-A3B 的 35B 指不含 PLE 的参数（约 34.5B），加上 21.0B 的 embed/PLE 表后总参数为 55.5B；模型共 40 层（10 QSA + 30 GDN），256 个路由专家 top-8 + 1 个共享专家，词表 248,320。本仓实现位于 `torchtitan_ascend/models/qwen4/`，复用 [Qwen3.8-Flash-Next](qwen3_8_flash_next.md) 的 decoder，提供模型规格、Host PLE、QSA 融合注意力和可选的图文训练适配。
 
 ## 2. 模型规格与配方
 
 | flavor | 参数量 | 上下文 | MODULE | RECIPE |
 |---|---|---|---|---|
-| `35B-A3B` | 55.5B（含 21B PLE） | 4096 | `torchtitan_ascend_recipes.models.qwen4_native` | `qwen4_35b_a3b` |
+| `35B-A3B` | 55.5B（含 21B PLE） | 4096 | `torchtitan_ascend_recipes.models.qwen4` | `qwen4_35b_a3b` |
 | `35B-A3B_mm` | 55.5B（含 21B PLE）+ 视觉编码器 | 4096 | 同上 | `qwen4_35b_a3b_mm`，接入方式见第 6.2 节 |
 
 `qwen4_35b_a3b` 使用 C4-test、FSDP8 + EP8、每 rank 8192 token/microbatch、GA=1、bf16 计算 + fp32 master、lr 1e-5。PLE 表及其 Adam 状态驻留 host，单卡节省约 30.7 GB 显存；QSA 走 `npu_fusion_attention` 融合路径，长序列回退分块 reference。
@@ -23,7 +23,7 @@ Qwen4-35B-A3B 的 35B 指不含 PLE 的参数（约 34.5B），加上 21.0B 的 
 
 ```bash
 NGPU=8 ENTRYPOINT=torchtitan_ascend.train \
-  MODULE=torchtitan_ascend_recipes.models.qwen4_native \
+  MODULE=torchtitan_ascend_recipes.models.qwen4 \
   CONFIG=qwen4_35b_a3b ./run_train.sh
 ```
 
@@ -92,7 +92,7 @@ nm -D --defined-only "$HOME/qwen4-qhc/vendors/custom_transformer/op_api/lib/libc
 以下示例由调用方提供图文 tokenizer 和 dataloader。设置 `fused=True` 启用融合算子，保留可训练的视觉塔和索引辅助损失。
 
 ```python
-from torchtitan_ascend_recipes.models.qwen4_native import (
+from torchtitan_ascend_recipes.models.qwen4 import (
     apply_multimodal_fusions,
     qwen4_35b_a3b_mm,
 )
