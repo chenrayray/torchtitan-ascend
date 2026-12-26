@@ -232,6 +232,52 @@ class DeepSeekV41StateDictAdapter(DeepSeekV4StateDictAdapter):
                         ] = f"layers.{layer_id}.attention.indexer.k_norm.weight"
 
         self._drop_hf_keys.difference_update(self.from_hf_map)
+        vision = model_config.vision
+        self._vision_hf_map = {}
+        if vision is not None:
+            self._patch_size = vision.layout.patch_size
+            self._vision_hf_map.update(
+                {
+                    name: f"vision.{name}"
+                    for name in ("image_start", "image_end", "image_newline")
+                }
+            )
+            self._vision_hf_map["vision.norm.weight"] = "vision.norm.weight"
+            for parameter in ("weight", "bias"):
+                self._vision_hf_map[
+                    f"vision.patch_embed.proj.{parameter}"
+                ] = f"vision.patch_embed.{parameter}"
+                for layer in ("w1", "w2"):
+                    self._vision_hf_map[
+                        f"aligner.{layer}.{parameter}"
+                    ] = f"vision.aligner_{layer}.{parameter}"
+                for layer_id in range(vision.num_layers):
+                    prefix = f"vision.blocks.{layer_id}"
+                    for projection in ("wqkv", "wo"):
+                        self._vision_hf_map[
+                            f"{prefix}.attn.{projection}.{parameter}"
+                        ] = f"{prefix}.{projection}.{parameter}"
+            for layer_id in range(vision.num_layers):
+                prefix = f"vision.blocks.{layer_id}"
+                for norm in ("norm1", "norm2"):
+                    key = f"{prefix}.{norm}.weight"
+                    self._vision_hf_map[key] = key
+                for projection in ("w1", "w2"):
+                    self._vision_hf_map[
+                        f"{prefix}.mlp.{projection}.weight"
+                    ] = f"{prefix}.{projection}.weight"
+
+    def to_hf(
+        self, state_dict: dict[str, Any], *, to_quantized_layout: bool = False
+    ) -> dict[str, Any]:
+        exported = super().to_hf(state_dict, to_quantized_layout=to_quantized_layout)
+        for hf_key, titan_key in self._vision_hf_map.items():
+            if titan_key in exported:
+                value = exported.pop(titan_key)
+                if hf_key == "vision.patch_embed.proj.weight":
+                    value = value.unflatten(1, (3, self._patch_size, self._patch_size))
+                exported[hf_key] = value
+        return self._quantize_engram_tables(exported)
 
     def from_hf(self, hf_state_dict, *, is_quantized_layout=False):
         folded = self._fold_engram_tables(hf_state_dict)
@@ -240,15 +286,14 @@ class DeepSeekV41StateDictAdapter(DeepSeekV4StateDictAdapter):
             for key, value in folded.items()
             if not key.startswith("mtp.") and key not in self._drop_hf_keys
         }
-        return super().from_hf(filtered, is_quantized_layout=is_quantized_layout)
-
-    def to_hf(
-        self, state_dict: dict[str, Any], *, to_quantized_layout: bool = False
-    ) -> dict[str, Any]:
-        hf_state_dict = super().to_hf(
-            state_dict, to_quantized_layout=to_quantized_layout
-        )
-        return self._quantize_engram_tables(hf_state_dict)
+        converted = super().from_hf(filtered, is_quantized_layout=is_quantized_layout)
+        for hf_key, titan_key in self._vision_hf_map.items():
+            if hf_key in converted:
+                value = converted.pop(hf_key)
+                if hf_key == "vision.patch_embed.proj.weight":
+                    value = value.flatten(1)
+                converted[titan_key] = value
+        return converted
 
     def _fold_engram_tables(self, hf_state_dict: dict[str, Any]) -> dict[str, Any]:
         """Fold the engram FP8 storages into bf16 masters (values only).

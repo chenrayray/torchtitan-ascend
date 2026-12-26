@@ -87,6 +87,7 @@ class V41Spec:
     engram_n_heads: int = 8
     engram_head_dim: int = 256
     engram_pad_id: int = 2
+    engram_fp8_embed: bool = True
     # None: derive the hash space from the tokenizer; an int is asserted
     engram_compressed_vocab_size: int | None = None
 

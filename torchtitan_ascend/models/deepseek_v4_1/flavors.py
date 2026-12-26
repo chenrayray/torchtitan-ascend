@@ -402,7 +402,7 @@ def _make_v41_config(
                 engram_n_heads=spec.engram_n_heads,
                 engram_head_dim=spec.engram_head_dim,
                 engram_pad_id=spec.engram_pad_id,
-                fp8_embed=True,
+                fp8_embed=spec.engram_fp8_embed,
                 derive_num_embeddings=not spec.engram_num_embeddings,
                 # pad the table rows to the TP multiple (dead rows; the
                 # release sizes are not TP-divisible)

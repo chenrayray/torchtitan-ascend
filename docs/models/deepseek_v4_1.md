@@ -127,9 +127,32 @@ HIF8 配方通过 `quantization` 参数为所有启用 HIF8 的投影设置相�
 
 默认 TP=1、EP=1，使用 FSDP2。DistMuon 配方要求 TP=1；`tp>1` 会在配置构造时直接拒绝，因为 Muon 需要完整梯度矩阵。EP 仍可设置。
 
+## 图文训练
+
+自定义图文配方可参考[集成测试](../../tests/torchtitan-ascend/integration_tests/test_deepseek_v4_1_vision.py)。`VisionEmbeddings` 和 `VisionCollator` 共用 `layout` 和 `image_token_id`。图像和 padding 不作为预测目标，也不参与 Engram 记忆更新。n-gram 不跨图像或文档。
+
+本地 JSONL 中的 `<｜deepseek_image｜>` 与 `images` 按顺序一一对应，图片相对路径从 `image_root` 解析。测试 tokenizer 会丢弃中文字符。训练时应使用覆盖数据语言的 tokenizer，模型词表须包含全部文本 ID 和预留的图像 ID。
+
+```json
+{"text": "Compare <｜deepseek_image｜> and <｜deepseek_image｜>.", "images": ["a.png", "b.jpg"]}
+{"text": "This row contains only text."}
+```
+
+语言模型结构和 Engram 配置相同时，可用 `load_state_dict(..., strict=False)` 加载文本权重，确认仅缺少 `vision.*` 参数。
+
+在仓库根目录运行双卡集成测试。测试使用合成图像，默认启用 Engram，最大上下文长度为 512，每个 DP rank 每个 microbatch 的容量为 128 tokens。
+
+```bash
+ASCEND_RT_VISIBLE_DEVICES=0,1 OMP_NUM_THREADS=4 V41_VISION_REMAT=off \
+    torchrun --standalone --nproc-per-node=2 -m pytest --noconftest -q -s \
+    tests/torchtitan-ascend/integration_tests/test_deepseek_v4_1_vision.py
+```
+
+将 `V41_VISION_REMAT` 设为 `default` 或 `full` 可分别启用选择性或全量重计算。设置 `V41_VISION_ENGRAM=0` 可关闭 Engram。
+
 ## 支持范围
 
-配方支持 packed 文本训练，含 Engram 条件 n-gram 记忆（见上文）；不提供图像或视频输入，不支持上下文并行（CP）和流水线并行（PP）。完整训练需自行配置数据、训练步数、学习率计划和检查点。
+现有配方支持 packed 文本训练，含 Engram 条件 n-gram 记忆（见上文）。图文训练使用原生 FSDP2、eager 和 TP=EP=1。暂不支持视频、多 token 预测、上下文并行（CP）和流水线并行（PP）。完整训练需自行配置数据、训练步数、学习率计划和检查点。
 
 ## W4A8 QAT
 

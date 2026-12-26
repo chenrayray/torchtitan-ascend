@@ -128,7 +128,9 @@ class Compressor(Compressor):
 
         if ratio == 1:
             # One token per group: a plain projection, no gate and no fp32.
-            latent = self.norm(self.wkv(x))
+            kv = self.wkv(x)
+            remat.recompute_needs_tensor(kv)
+            latent = self.norm(kv)
             comp_positions = positions
         else:
             with torch.autocast(device_type=x.device.type, dtype=torch.float32):

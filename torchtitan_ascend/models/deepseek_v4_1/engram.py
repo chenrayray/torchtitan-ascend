@@ -16,6 +16,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch_remat as remat
 
 from torchtitan.models.base.module import Module
 from torchtitan.models.common import Linear
@@ -505,6 +506,8 @@ class EngramLayer(Module):
         if self.quantize_wkv_act:
             rows = fp8_row_ste(rows)
         kv = cast(nn.Module, self.wkv)(rows)
+        # The gate reads the projection outside the linear remat region.
+        remat.recompute_needs_tensor(kv)
         key, value = kv.split([self.hc_mult * self.dim, self.dim], dim=-1)
         key = key.float().unflatten(-1, (self.hc_mult, self.dim))
         weight = self.q_weight.float() * self.k_weight.float()

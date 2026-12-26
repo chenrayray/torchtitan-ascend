@@ -12,7 +12,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""DeepSeek V4.1 backbone: the text stack.
+"""DeepSeek V4.1 packed decoder with an optional image encoder.
 
 Both the transformer block and the model inherit upstream V4
 (``torchtitan.models.deepseek_v4.model``). The block reuses V4's submodule
@@ -49,6 +49,7 @@ from torchtitan.models.common.attention import (
     VarlenAttentionMetadata,
 )
 from torchtitan.models.common.decoder import Decoder
+from torchtitan.models.common.multimodal import MultimodalModel
 from torchtitan.models.deepseek_v4.mhc import HcHead
 from torchtitan.models.deepseek_v4.model import (
     DeepSeekV4Model,
@@ -62,6 +63,7 @@ from .indexer import (  # noqa: F401  (re-exported for flavors)
 )
 from .mhc import HcPost, HcPre
 from .state_dict_adapter import DeepSeekV41StateDictAdapter
+from .vision import ImageBatch, VisionEmbeddings
 
 if TYPE_CHECKING:
     from torchtitan.models.common.moe import MoE
@@ -130,29 +132,21 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         x: torch.Tensor,
         attention_metadata: VarlenAttentionMetadata | None,
         positions: torch.Tensor | None = None,
-        *,
-        pre_mix: torch.Tensor,
         cmp_k: torch.Tensor | None = None,
         idx_k: torch.Tensor | None = None,
         topk_indices: torch.Tensor | None = None,
         topk_scores: torch.Tensor | None = None,
+        indexer_query: torch.Tensor | None = None,
+        indexer_weights: torch.Tensor | None = None,
         candidates: torch.Tensor | None = None,
-        indexer_features: IndexerFeatures | None = None,
+        *,
+        pre_mix: torch.Tensor,
         padding_mask: torch.Tensor | None = None,
         aux_loss_denominator: torch.Tensor | None = None,
         engram_hashes: torch.Tensor | None = None,
         engram_token_mask: torch.Tensor | None = None,
-    ) -> tuple[
-        torch.Tensor,
-        torch.Tensor,
-        torch.Tensor | None,
-        torch.Tensor | None,
-        torch.Tensor | None,
-        torch.Tensor | None,
-        torch.Tensor | None,
-        IndexerFeatures | None,
-    ]:
-        """Run one block and thread the cross-layer mHC and sparse-indexer state."""
+    ) -> tuple[torch.Tensor, ...]:
+        """Return the hidden stream, pre-mix and available CSA2 state in input order."""
         if self.engram is not None:
             if engram_hashes is None:
                 raise ValueError(
@@ -168,6 +162,12 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
             )
         residual = x
         x, attn_pre, post, comb = self.hc_attn_pre(x, pre_mix)
+        # Rebuild the fused KL inputs from the flat checkpoint boundary.
+        # The indexer's key is the same tensor as the shared index keys.
+        indexer_features = None
+        if indexer_query is not None:
+            assert idx_k is not None and indexer_weights is not None
+            indexer_features = IndexerFeatures(indexer_query, idx_k, indexer_weights)
         (
             x,
             cmp_k,
@@ -201,23 +201,34 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         )
         remat.recompute_needs_tensor(x)
         x = self.hc_post(x, residual, post, comb)
-        return (
+        # torch_remat requires a flat tensor tuple. The first KV source also
+        # produces index keys and top-k. The candidate pool may appear later.
+        if cmp_k is None:
+            return x, ffn_pre
+        assert (
+            idx_k is not None
+            and topk_indices is not None
+            and topk_scores is not None
+            and indexer_features is not None
+        )
+        outputs = (
             x,
             ffn_pre,
             cmp_k,
             idx_k,
             topk_indices,
             topk_scores,
-            candidates,
-            indexer_features,
+            indexer_features.query,
+            indexer_features.weights,
         )
+        return outputs if candidates is None else (*outputs, candidates)
 
     if TYPE_CHECKING:
         __call__ = forward
 
 
-class DeepSeekV41Model(DeepSeekV4Model):
-    """DeepSeek-V4.1 text backbone: CSA2 policy over the packed varlen contract.
+class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
+    """DeepSeek-V4.1 backbone: CSA2 policy over the packed varlen contract.
 
     Inherits upstream V4's model for the shared skeleton (optimizer hooks,
     the FSDP application, TP/CP validation, document metadata construction
@@ -236,6 +247,7 @@ class DeepSeekV41Model(DeepSeekV4Model):
     _skip_lm_head: bool
 
     state_dict_adapter_cls = DeepSeekV41StateDictAdapter
+    multimodal_encoder_fqns = ("vision",)
     supports_pipeline_parallel = False
 
     @dataclass(kw_only=True, slots=True)
@@ -250,6 +262,7 @@ class DeepSeekV41Model(DeepSeekV4Model):
         candidate_source_layer: int = 20
         candidate_topk_blocks: int = 2048
         candidate_block_size: int = 8
+        vision: VisionEmbeddings.Config | None = None
         # the model-level engram hasher, shared by every engram layer
         engram_hash: "NgramHashState.Config | None" = None
 
@@ -266,7 +279,8 @@ class DeepSeekV41Model(DeepSeekV4Model):
 
             deepseek_v4_1_model = cast("DeepSeekV41Model", model)
             nparams, active_nparams = get_nparams_and_active_nparams(
-                deepseek_v4_1_model
+                deepseek_v4_1_model,
+                modules_excluded_from_active_params=(deepseek_v4_1_model.vision,),
             )
 
             num_flops_per_token = 6 * active_nparams
@@ -321,6 +335,10 @@ class DeepSeekV41Model(DeepSeekV4Model):
     ) -> None:
         """Select FSDP without changing the model's computation."""
         backend = getattr(parallelism, "fsdp_backend", "torch")
+        if self.vision is not None and (
+            backend != "torch" or parallelism_context.ep > 1
+        ):
+            raise ValueError("DeepSeek V4.1 vision requires native FSDP with EP=1")
         if backend == "torch":
             super()._apply_fsdp(
                 parallelism_context=parallelism_context,
@@ -349,6 +367,13 @@ class DeepSeekV41Model(DeepSeekV4Model):
         from torchtitan.distributed.spmd_types import spmd_mesh_size
 
         tp = spmd_mesh_size("tp")
+        if config.vision is not None:
+            if tp > 1:
+                raise ValueError("DeepSeek V4.1 vision requires TP=1")
+            if config.vision.image_token_id >= config.vocab_size:
+                raise ValueError(
+                    "DeepSeek V4.1 image token must be inside the vocabulary"
+                )
         if tp > 1:
             for layer in config.layers[: config.n_layers]:
                 num_heads = layer.attention.n_heads
@@ -372,6 +397,9 @@ class DeepSeekV41Model(DeepSeekV4Model):
         self.n_main_layers = cfg.n_layers
         self.compress_ratios = tuple(cfg.compress_ratios)
         self.mtp_layers = ModuleList()
+        self.vision = (
+            cfg.vision.build(decoder_dim=cfg.dim) if cfg.vision is not None else None
+        )
         self.engram_hash = None if cfg.engram_hash is None else cfg.engram_hash.build()
 
     def _engram_hashes(
@@ -394,6 +422,12 @@ class DeepSeekV41Model(DeepSeekV4Model):
                 tokens.shape[0], dtype=torch.int64, device=tokens.device
             )
         token_mask = None if padding_mask is None else ~padding_mask.to(torch.bool)
+        if self.config.vision is not None:
+            # Image spans break n-gram history and must not receive a gated
+            # update. Their reserved ID can exceed the tokenizer lookup table.
+            text_T = tokens.ne(self.config.vision.image_token_id)
+            token_mask = text_T if token_mask is None else token_mask & text_T
+            tokens = tokens.masked_fill(~token_mask, 0)
         hashes = cast(nn.Module, self.engram_hash)(tokens, doc_ids, token_mask)
         return hashes, token_mask
 
@@ -420,9 +454,16 @@ class DeepSeekV41Model(DeepSeekV4Model):
         aux_loss_denominators: torch.Tensor | None = None,
         *,
         input_embeds: torch.Tensor | None = None,
+        images: ImageBatch | None = None,
     ):
         """Run the packed V4.1 stack with single-pass mHC and CSA2 state."""
         hidden = self._embedded_inputs(tokens, input_embeds=input_embeds)
+        if images is not None and (self.vision is None or input_embeds is not None):
+            raise ValueError(
+                "Image inputs require the vision tower and token embeddings"
+            )
+        if self.vision is not None:
+            hidden = self.vision(hidden, images=images)
         if hidden.ndim == 2:
             hidden = hidden.unsqueeze(1).repeat(1, self.hc_mult, 1)
 
@@ -430,12 +471,7 @@ class DeepSeekV41Model(DeepSeekV4Model):
             tokens, positions, padding_mask
         )
         pre_mix = HcPre.identity_pre_mix(hidden, self.hc_mult)
-        cmp_k: torch.Tensor | None = None
-        idx_k: torch.Tensor | None = None
-        topk_indices: torch.Tensor | None = None
-        topk_scores: torch.Tensor | None = None
-        candidates: torch.Tensor | None = None
-        indexer_features: IndexerFeatures | None = None
+        sparse_state: list[torch.Tensor] = []
         with spmd.no_typecheck():
             aux_loss_denominator = (
                 None if aux_loss_denominators is None else aux_loss_denominators[0]
@@ -446,26 +482,12 @@ class DeepSeekV41Model(DeepSeekV4Model):
                 if attention_metadata is None
                 else attention_metadata.get(type(layer.attention.inner_attention))
             )
-            (
-                hidden,
-                pre_mix,
-                cmp_k,
-                idx_k,
-                topk_indices,
-                topk_scores,
-                candidates,
-                indexer_features,
-            ) = layer(
+            hidden, pre_mix, *sparse_state = layer(
                 hidden,
                 layer_attention_metadata,
                 positions,
+                *sparse_state,
                 pre_mix=pre_mix,
-                cmp_k=cmp_k,
-                idx_k=idx_k,
-                topk_indices=topk_indices,
-                topk_scores=topk_scores,
-                candidates=candidates,
-                indexer_features=indexer_features,
                 padding_mask=padding_mask,
                 aux_loss_denominator=aux_loss_denominator,
                 engram_hashes=engram_hashes,

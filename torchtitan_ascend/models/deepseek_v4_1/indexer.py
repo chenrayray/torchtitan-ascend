@@ -424,7 +424,9 @@ class HierarchicalIndexer(Indexer):
             assert (
                 latent is not None
             ), "A Full Mode indexer projects its keys from the compressor latent."
-            idx_k = self.k_norm(self.wk(latent))
+            key = self.wk(latent)
+            remat.recompute_needs_tensor(key)
+            idx_k = self.k_norm(key)
             # Entry j stands for the group starting at token j * ratio; index
             # keys rotate at the same per-slot group starts as the compressed
             # KV (per-document full groups; fixed-capacity padding slots carry
