@@ -5,17 +5,24 @@
 
 """Kimi K3 on Ascend using upstream recipes and Ascend KDA kernels."""
 
+from dataclasses import dataclass
 from typing import Literal
 
-from torchtitan.components.data.multimodal.mm_datasets import MMSamplePackingConfig
-
-from torchtitan.config import derive
+from torchtitan.components.data.multimodal.mm_datasets import (
+    MM_DATASETS,
+    MMSamplePackingConfig,
+)
+from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
+from torchtitan.components.optim import LRSchedulersContainer, Optim
+from torchtitan.components.tokenizer import MultiModalTokenizer
+from torchtitan.config import derive, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.config.transform import (
     apply_transforms,
     ContextParallelTransform,
     ModelConfigTransform,
 )
+from torchtitan.distributed.activation_remat import DefaultActivationRematConfig
 from torchtitan.models.common.activation import SiTUGLU
 from torchtitan.models.common.attention.cp_kda import ContextParallelInnerKDA
 from torchtitan.models.common.attention.cp_mla import (
@@ -24,11 +31,17 @@ from torchtitan.models.common.attention.cp_mla import (
 )
 from torchtitan.models.common.attention.kda import InnerKDA, KDA
 from torchtitan.models.common.attention.mla import MLAAttention
+from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.common.moe import RoutedExperts
+from torchtitan.models.kimi_k3 import KIMI_K3_SPECIAL_TOKENS
+from torchtitan.models.kimi_k3.attention import KimiMLAAttention
+from torchtitan.models.kimi_k3.model import KimiK3Model
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 from torchtitan_recipes.tests.models.kimi_k3 import (
     _dist_muon_optimizer,
+    _kimi_k3_multimodal_dataloader,
+    _KimiK3TrainerConfig,
     kimi_k3_debugmodel,
 )
 
@@ -36,6 +49,7 @@ from torchtitan_ascend.config import override_target
 from torchtitan_ascend.config.override_utils import add_override
 from torchtitan_ascend.models.kimi_k3.flavors import build_model_config
 from torchtitan_ascend.overrides.common.metrics import BatchFlopsMetricsProcessor
+from torchtitan_ascend.overrides.kimi_k3.replay_training import AscendKimiTrainingEngine
 from torchtitan_ascend.overrides.moonep.experts import npu_moonep
 from torchtitan_ascend.overrides.moonep.settings import ExpertPrecision, MoonEPConfig
 from torchtitan_ascend.overrides.moonep.training import MoonEPTrainer
@@ -43,7 +57,12 @@ from torchtitan_ascend.overrides.moonep.training import MoonEPTrainer
 _GATED_RMSNORM_REGION = "gated_rmsnorm"
 
 
-def apply_npu_adapter(config: Trainer.Config, *, concat_qkv: bool = False) -> None:
+def apply_npu_adapter(
+    config: Trainer.Config,
+    *,
+    concat_qkv: bool = False,
+    fused_conv_silu_grad: bool = False,
+) -> None:
     """Apply Ascend KDA kernels, batch FLOPs metrics, and runtime settings."""
     from torchtitan_ascend.overrides.common.attention.kda import npu_kda
 
@@ -60,7 +79,10 @@ def apply_npu_adapter(config: Trainer.Config, *, concat_qkv: bool = False) -> No
 
     config.override.imports = [
         *config.override.imports,
-        (override_target(npu_kda), {"concat_qkv": concat_qkv}),
+        (
+            override_target(npu_kda),
+            {"concat_qkv": concat_qkv, "fused_conv_silu_grad": fused_conv_silu_grad},
+        ),
     ]
 
 
@@ -323,3 +345,159 @@ def apply_moonep(
     result = apply_transforms(config, transforms)
     add_override(result, npu_moonep)
     return derive(result, MoonEPTrainer.Config, moonep=settings)
+
+
+def apply_replay_config(
+    config: Trainer.Config,
+    *,
+    capacity_mb: int,
+    keep_rate: float,
+    num_offload_layers: int,
+) -> None:
+    """Configure FP8 matrix outputs and original-precision attention replay."""
+    from torchtitan_ascend.models.kimi_k3_1.dsa import KimiDSAAttention
+    from torchtitan_ascend.overrides.kimi_k3.op_replay import KimiOpReplayConfig
+
+    layers = config.model.layers
+    if not 0 < num_offload_layers <= len(layers):
+        raise ValueError(f"num_offload_layers must be in [1, {len(layers)}]")
+    mm_ops = [
+        "aten.linear.default",
+        "aten.mm.default",
+        "aten.matmul.default",
+        "aten.bmm.default",
+        "aten.addmm.default",
+        "aten.baddbmm.default",
+        "aten._grouped_mm.default",
+        "npu.npu_grouped_matmul.default",
+        "torchtitan_ascend.urma_dispatch_gmm.default",
+        "torchtitan_ascend.urma_gmm_combine.default",
+    ]
+    projections = [f"layers.{{0-{num_offload_layers - 1}}}"]
+    attention_modules = []
+    attention_ops = ["torchtitan_ascend.varlen_attention.default"]
+    for i, layer in enumerate(layers[:num_offload_layers]):
+        prefix = f"layers.{i}.attention"
+        if isinstance(layer.attention, KimiDSAAttention.Config):
+            attention_modules.extend((f"{prefix}.indexer", f"{prefix}.inner_attention"))
+            projections.append(f"{prefix}.inner_attention.wkv_b")
+        elif isinstance(layer.attention, KimiMLAAttention.Config):
+            attention_modules.append(f"{prefix}.inner_attention.inner_attention")
+    if any(isinstance(layer.attention, KimiDSAAttention.Config) for layer in layers):
+        if (
+            config.parallelism.tensor_parallel_degree != 1
+            or config.parallelism.context_parallel_degree != 1
+        ):
+            raise ValueError("Kimi masked DSA replay requires TP=1 and CP=1")
+        attention_ops.extend(
+            (
+                *mm_ops,
+                "npu.npu_lightning_indexer.default",
+                "torchtitan_ascend.masked_dsa_attention.default",
+                "torchtitan_ascend.dsa_indexer_kl_region.default",
+            )
+        )
+
+    from fsdp_turbo.memory.op_replay.op_replay import OpReplayScopeConfig
+    from fsdp_turbo.memory.swap.swap_manager import SwapPlanConfig
+
+    config.activation_remat = KimiOpReplayConfig(
+        swap_plan=SwapPlanConfig(
+            capacity_mb=capacity_mb, keep_rate=keep_rate, eviction_policy="size_order"
+        ),
+        op_replay_scopes=(
+            OpReplayScopeConfig(
+                name="text_mm_gmm",
+                apply_modules=projections,
+                cache_ops=mm_ops,
+                save_rng=False,
+                quantizer="fp8_blockwise",
+            ),
+            OpReplayScopeConfig(
+                name="attention",
+                apply_modules=attention_modules,
+                cache_ops=attention_ops,
+                save_rng=False,
+                quantizer=None,
+            ),
+        ),
+        num_offload_layers=num_offload_layers,
+    )
+
+
+class AscendKimiTrainer(Trainer):
+    engine_cls = AscendKimiTrainingEngine
+
+    @dataclass(kw_only=True, slots=True)
+    class Config(_KimiK3TrainerConfig):
+        use_urma: bool = False
+
+
+def kimi_k3_93l_npu_64p(
+    *,
+    model: KimiK3Model.Config | None = None,
+    capacity_mb: int = 16384,
+    keep_rate: float = 0.5,
+) -> Trainer.Config:
+    """Build the 64-rank, 93-layer multimodal K3 recipe with EP4 and activation offload."""
+    parallelism = ParallelismConfig(
+        data_parallel_shard_degree=64, expert_parallel_degree=4
+    )
+    if model is None:
+        model = build_model_config(
+            "kimi-k3-93l-28e", seq_len=8192, parallelism=parallelism
+        )
+    seq_len = model.max_context_length
+    dataloader = _kimi_k3_multimodal_dataloader(MM_DATASETS["cc12m"])
+    dataloader.dataset = MMSamplePackingConfig(
+        dataset=dataloader.dataset, num_packing_bins=1
+    )
+    config = _KimiK3TrainerConfig(
+        loss=ChunkedLossWrapper.Config(
+            loss_fn=CrossEntropyLoss.Config(
+                global_vocab_size=decoder_vocab_size(model)
+            ),
+        ),
+        hf_assets_path="./tests/assets/tokenizer",
+        tokenizer=MultiModalTokenizer.Config(**KIMI_K3_SPECIAL_TOKENS),
+        metrics=MetricsProcessor.Config(log_freq=1),
+        model=model,
+        dataloader=dataloader,
+        optim=Optim.Config(
+            optimizer=_dist_muon_optimizer(
+                model,
+                muon_lr=8e-4,
+                adamw_lr=8e-4,
+                parallelism=parallelism,
+            ),
+            lr_scheduler=LRSchedulersContainer.Config(
+                warmup_steps=2,
+                decay_ratio=0.8,
+                decay_type="linear",
+                min_lr_factor=0.0,
+            ),
+        ),
+        training=TrainingConfig(
+            num_tokens_per_microbatch_per_dp_rank=seq_len,
+            num_tokens_per_train_step=seq_len
+            * parallelism.data_parallel_shard_degree
+            * 8,
+            max_context_length=seq_len,
+            steps=10,
+            dtype="bfloat16",
+            disable_cuda_graphs=True,
+        ),
+        parallelism=parallelism,
+        checkpointer=None,
+        activation_remat=DefaultActivationRematConfig(),
+    )
+    config.debug.seed = 147
+    apply_npu_adapter(config, concat_qkv=True, fused_conv_silu_grad=True)
+    apply_npu_fusion(config)
+    config.override.imports.append(
+        "torchtitan_ascend.overrides.common.moe.urma.npu_urma_routed_experts"
+    )
+    apply_replay_config(
+        config, capacity_mb=capacity_mb, keep_rate=keep_rate, num_offload_layers=80
+    )
+    return derive(config, AscendKimiTrainer.Config, use_urma=True)

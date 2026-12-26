@@ -17,6 +17,10 @@ from torchtitan.models.kimi_k3.flavors import (
 )
 from torchtitan.models.kimi_k3.model import KimiK3Model
 
+from torchtitan_ascend.models.kimi_k3.flavors import (
+    build_model_config as build_k3_config,
+)
+
 from .dsa import Indexer, KimiDSAAttention, KimiDSALatentAttention
 from .model import KimiK31Model, KimiK31TransformerBlock
 
@@ -193,12 +197,20 @@ def build_model_config(
         if not multimodal:
             raise ValueError("Kimi K3.1 23B requires its vision encoder.")
         base = _23b_backbone(attn_backend, seq_len=seq_len, parallelism=parallelism)
-    elif flavor == "kimi-k3.1-pro":
+    elif flavor in {"kimi-k3.1-pro", "kimi-k3.1-pro-93l-28e"}:
         if not multimodal:
             raise ValueError("Kimi K3.1 Pro requires its vision encoder.")
         if seq_len > 1_048_576:
             raise ValueError("Kimi K3.1 Pro context cannot exceed 1048576 tokens.")
-        base = _kimi_k3(attn_backend, seq_len=seq_len, parallelism=parallelism)
+        if flavor == "kimi-k3.1-pro-93l-28e":
+            base = build_k3_config(
+                "kimi-k3-93l-28e",
+                attn_backend=attn_backend,
+                seq_len=seq_len,
+                parallelism=parallelism,
+            )
+        else:
+            base = _kimi_k3(attn_backend, seq_len=seq_len, parallelism=parallelism)
     else:
         raise ValueError(f"Unknown Kimi K3.1 flavor: {flavor}")
     vision = base.vision_encoder

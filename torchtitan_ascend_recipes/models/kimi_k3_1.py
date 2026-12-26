@@ -447,3 +447,27 @@ def kimi_k3_1_23B_mxfp8_npu(  # noqa: N802
         seq_len=seq_len, parallelism=parallelism, attn_backend=attn_backend
     )
     return apply_mxfp8(config, dense=True, moe=True)
+
+
+def kimi_k3_1_pro_93l_npu_64p() -> Trainer.Config:
+    """Build the 64-rank, 93-layer multimodal K3.1 Pro recipe with masked DSA and KL replay."""
+    from torchtitan_ascend.overrides.kimi_k3_1.dsa import npu_lightning_indexer
+
+    parallelism = ParallelismConfig(
+        data_parallel_shard_degree=64, expert_parallel_degree=4
+    )
+    model = build_model_config(
+        "kimi-k3.1-pro-93l-28e", seq_len=8192, parallelism=parallelism, multimodal=True
+    )
+    config = kimi_k3.kimi_k3_93l_npu_64p(
+        model=model,
+        capacity_mb=12288,
+        keep_rate=0.25,
+    )
+    config.override.imports.extend(
+        (
+            override_target(npu_lightning_indexer),
+            "torchtitan_ascend.overrides.kimi_k3_1.masked_attention.npu_masked_dsa_attention",
+        )
+    )
+    return config
