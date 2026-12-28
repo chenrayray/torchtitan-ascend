@@ -8,14 +8,14 @@ import re
 import weakref
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from functools import cache
 from typing import ClassVar, TYPE_CHECKING
 
 import torch
 from torch.distributed.tensor import DTensor
 from torch.utils.weak import WeakTensorKeyDictionary
-from torchtitan.components.optim import Adam, AdamW, OptimizersContainer
+from torchtitan.components.optim import Optim, OptimizersContainer
 from torchtitan.components.optim.optim import GradientClipper
 from torchtitan.components.optim.optimizer import BaseOptimizer
 from torchtitan.config import derive, override
@@ -72,47 +72,53 @@ class _SparseAdamConfig(BaseOptimizer.Config):
         )
 
 
-class _HostVocabOptimizersContainer(OptimizersContainer):
-    """Route host vocabulary rows to SparseAdam and expose cold checkpoint keys."""
+@cache
+def _host_container_config(base: type[OptimizersContainer.Config]):
+    """Extend the selected container without replacing its build or checkpoint policy."""
 
-    optimizers: list[torch.optim.Optimizer]
+    class HostVocabOptimizersContainer(base._owner):
+        """Route host vocabulary rows to SparseAdam and expose cold checkpoint keys."""
 
-    @dataclass(kw_only=True, slots=True)
-    class Config(OptimizersContainer.Config):
-        requires_cpu_backend: ClassVar[bool] = True
+        optimizers: list[torch.optim.Optimizer]
 
-    def __init__(
-        self,
-        config: Config,
-        *,
-        model_parts: list[torch.nn.Module],
-        enable_cuda_graph: bool = False,
-    ) -> None:
-        from fsdp_turbo.distributed.vocab_parallel import host_vocab_row_grads
+        @dataclass(kw_only=True, slots=True)
+        class Config(base):
+            requires_cpu_backend: ClassVar[bool] = True
 
-        if len(model_parts) != 1:
-            raise ValueError("Host VP currently requires PP=1")
-        (model,) = model_parts
-        rows = host_vocab_row_grads(model)
-        if not any(param.requires_grad for param in rows):
-            raise ValueError("Host VP requires a trainable Host vocabulary")
-        config = _route_host_vocab_parameters(config, model, rows)
-        super().__init__(
-            config, model_parts=model_parts, enable_cuda_graph=enable_cuda_graph
-        )
-        if torch.accelerator.is_available():
-            device = torch.device("npu", torch.accelerator.current_device_index())
-            weakref.finalize(self, _release_host_rows, tuple(rows.values()), device)
-        # Only publish ledgers once all parameter groups have built successfully.
-        _ACTIVE_ROW_GRADS.update(rows)
+        def __init__(
+            self,
+            config: Config,
+            *,
+            model_parts: list[torch.nn.Module],
+            enable_cuda_graph: bool = False,
+        ) -> None:
+            from fsdp_turbo.distributed.vocab_parallel import host_vocab_row_grads
 
-    def load_state_dict(self, state_dict) -> None:
-        from fsdp_turbo.optimizer.cpu_sparse_optimizer import VocabSparseAdam
+            if len(model_parts) != 1:
+                raise ValueError("Host VP currently requires PP=1")
+            (model,) = model_parts
+            rows = host_vocab_row_grads(model)
+            if not any(param.requires_grad for param in rows):
+                raise ValueError("Host VP requires a trainable Host vocabulary")
+            config = _route_host_vocab_parameters(config, model, rows)
+            super().__init__(
+                config, model_parts=model_parts, enable_cuda_graph=enable_cuda_graph
+            )
+            if torch.accelerator.is_available():
+                device = torch.device("npu", torch.accelerator.current_device_index())
+                weakref.finalize(self, _release_host_rows, tuple(rows.values()), device)
+            # Only publish ledgers once all parameter groups have built successfully.
+            _ACTIVE_ROW_GRADS.update(rows)
 
-        for optimizer in self.optimizers:
-            if isinstance(optimizer, VocabSparseAdam):
-                optimizer.prepare_checkpoint()
-        super().load_state_dict(state_dict)
+        def load_state_dict(self, state_dict) -> None:
+            from fsdp_turbo.optimizer.cpu_sparse_optimizer import VocabSparseAdam
+
+            for optimizer in self.optimizers:
+                if isinstance(optimizer, VocabSparseAdam):
+                    optimizer.prepare_checkpoint()
+            super().load_state_dict(state_dict)
+
+    return HostVocabOptimizersContainer.Config
 
 
 class _HostVocabGradientClipper(GradientClipper):
@@ -174,31 +180,39 @@ class _HostVocabGradientClipper(GradientClipper):
         return total_norm
 
 
+def _validate_host_group(config: BaseOptimizer.Config, *, host_only: bool) -> None:
+    """Validate the options inherited by SparseAdam from a matching group."""
+    options = {item.name for item in fields(config)}
+    if not {"lr", "betas", "eps"} <= options:
+        raise ValueError(
+            f"Host VP requires lr, betas, and eps from group {config.pattern!r}. "
+            "Place a dedicated Adam or AdamW group for the table before this group."
+        )
+    if getattr(config, "moment_dtype", "parameter") != "parameter":
+        raise ValueError("Host SparseAdam requires moment_dtype='parameter'")
+    if getattr(config, "amsgrad", False) or getattr(config, "maximize", False):
+        raise ValueError("Host SparseAdam does not support amsgrad or maximize")
+    if host_only and getattr(config, "weight_decay", 0) != 0:
+        raise ValueError("A Host-only optimizer group requires weight_decay=0")
+
+
 def _route_host_vocab_parameters(
     config: OptimizersContainer.Config,
     model: torch.nn.Module,
     row_grads: Mapping[torch.nn.Parameter, VocabRowGrad],
-) -> _HostVocabOptimizersContainer.Config:
+) -> OptimizersContainer.Config:
     """Keep native first-match routing, selecting sparse rows before dense configs."""
+    container = type(config)._owner
     claimed = set()
     sparse_configs = []
     dense_configs = []
     parameter_names = {param: name for name, param in model.named_parameters()}
     for optimizer_config in config.optimizers:
-        group = OptimizersContainer._build_param_group(model, optimizer_config, claimed)
+        group = container._build_param_group(model, optimizer_config, claimed)
         host_params = [param for param in group["params"] if param in row_grads]
         has_dense_params = len(host_params) < len(group["params"])
         if host_params:
-            if type(optimizer_config) not in (Adam.Config, AdamW.Config):
-                raise ValueError(
-                    "Host vocabulary parameters require an Adam or AdamW configuration "
-                    "to supply lr, betas, and eps"
-                )
-            # Shared AdamW decay still applies to the dense parameters in this group.
-            if optimizer_config.weight_decay != 0 and not has_dense_params:
-                raise ValueError("A Host-only optimizer group requires weight_decay=0")
-            if optimizer_config.moment_dtype != "parameter":
-                raise ValueError("Host SparseAdam requires moment_dtype='parameter'")
+            _validate_host_group(optimizer_config, host_only=not has_dense_params)
             pattern = (
                 "^(?:"
                 + "|".join(re.escape(parameter_names[param]) for param in host_params)
@@ -216,7 +230,7 @@ def _route_host_vocab_parameters(
             dense_configs.append(optimizer_config)
     return derive(
         config,
-        _HostVocabOptimizersContainer.Config,
+        type(config),
         optimizers=[*sparse_configs, *dense_configs],
     )
 
@@ -236,9 +250,24 @@ def _release_host_rows(rows: tuple[VocabRowGrad, ...], device: torch.device) -> 
 )
 def npu_host_vocab_optim(
     config: OptimizersContainer.Config,
-) -> _HostVocabOptimizersContainer.Config:
+) -> OptimizersContainer.Config:
     """Route host vocabulary rows at optimizer build time."""
-    return derive(config, _HostVocabOptimizersContainer.Config)
+    return derive(config, _host_container_config(type(config)))
+
+
+def with_host_vocab_optim(config: Optim.Config) -> Optim.Config:
+    """Keep the container visible to exact overrides until Optim is built."""
+    base = type(config)
+
+    class HostVocabOptimConfig(base):
+        __slots__ = ()
+        requires_cpu_backend = True
+
+        def build(self: Optim.Config, **kwargs):
+            selected = npu_host_vocab_optim(self.optimizer)
+            return base.build(replace(self, optimizer=selected), **kwargs)
+
+    return derive(config, HostVocabOptimConfig)
 
 
 @override(

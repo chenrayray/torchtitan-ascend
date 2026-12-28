@@ -25,7 +25,6 @@ from torchtitan_ascend.overrides.vocab_parallel import (
 )
 from torchtitan_ascend.overrides.vocab_parallel.host_vocab_optimizer import (
     _HostVocabGradientClipper,
-    _HostVocabOptimizersContainer,
 )
 from torchtitan_ascend.patches.distributed.host_cpu_backend import (
     _validate_vocab_parallel_engine_config,
@@ -92,7 +91,7 @@ def test_host_vp_preserves_optim_and_composes_with_lr_override(ep):
     assert host.optim._owner is base.optim._owner
     assert host.optim.lr_scheduler.warmup_steps == 1
     assert base.optim.lr_scheduler.warmup_steps == 2
-    assert type(host.optim.optimizer) is _HostVocabOptimizersContainer.Config
+    assert type(host.optim.optimizer) is type(base.optim.optimizer)
     assert type(host.optim.gradient_clipper) is _HostVocabGradientClipper.Config
     assert not isinstance(base.optim.gradient_clipper, _HostVocabGradientClipper.Config)
 
@@ -182,7 +181,8 @@ def test_explicit_device_vp_must_match_even_with_other_overrides():
         _needs_gloo(cfg)
 
 
-def test_recipe_preserves_ordered_patterns_and_excludes_other_tables():
+@pytest.mark.parametrize("host", [False, True])
+def test_recipe_preserves_ordered_patterns_and_excludes_other_tables(host):
     ft = pytest.importorskip("fsdp_turbo.fsdp_turbo_config")
     base = hy4_flash_debugmodel()
     for index in (0, 3):
@@ -190,8 +190,10 @@ def test_recipe_preserves_ordered_patterns_and_excludes_other_tables():
             base.model.layers[1].engram_layer
         )
     suffix = "engram_layer.multi_head_embedding.embedding"
-    patterns = [f"layers.3.{suffix}", f"layers.{{1-1}}.{suffix}"]
-    plan = ft.VPPlanConfig(apply_modules=patterns, apply_vfsdp_modules=patterns)
+    patterns = [f"layers.3.{suffix}", f"layers.{{1-3}}.{suffix}"]
+    plan = ft.VPPlanConfig(
+        apply_modules=patterns, apply_vfsdp_modules=patterns, host_by_cpu=host
+    )
     cfg = apply_vocab_parallel(
         base,
         vocab_parallel_size=2,
@@ -204,6 +206,7 @@ def test_recipe_preserves_ordered_patterns_and_excludes_other_tables():
         for name, table, *_ in cfg.model.traverse(AscendVocabParallelEmbedding.Config)
     }
     assert selected == {f"layers.1.{suffix}": 1, f"layers.3.{suffix}": 0}
+    assert _needs_gloo(cfg) is host
     assert (
         type(cfg.model.layers[0].engram_layer.multi_head_embedding.embedding)
         is Embedding.Config

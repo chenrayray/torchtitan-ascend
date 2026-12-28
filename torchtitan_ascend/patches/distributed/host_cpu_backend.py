@@ -37,7 +37,10 @@ def _validate_vocab_parallel_engine_config(engine) -> bool:
         if getattr(node, "is_vocab_parallel_embedding", False)
     ]
     has_host_table = any(node.requires_cpu_backend for node in vp_nodes)
-    host_optim = getattr(config.optim.optimizer, "requires_cpu_backend", False)
+    # Recipes defer routing to Optim.build. The CLI selects the container directly.
+    host_optim = getattr(config.optim, "requires_cpu_backend", False) or getattr(
+        config.optim.optimizer, "requires_cpu_backend", False
+    )
     host_clipper = getattr(
         config.optim.gradient_clipper, "is_host_vocab_clipper", False
     )

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """CPU contracts for Host optimizer ownership, clipping, and checkpoint state."""
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,7 @@ from torchtitan.components.optim import (
     OptimizersContainer,
 )
 from torchtitan.components.optim.optim import GradientClipper
+from torchtitan.components.optim.optimizer import BaseOptimizer
 
 from torchtitan_ascend.overrides.vocab_parallel import (
     npu_host_vocab_clipper,
@@ -223,7 +225,7 @@ def test_dense_muon_and_host_sparse_adam_update_together(host_model):
     )
     assert base.optim.optimizer.optimizers[0] is muon
     apply_overrides(host.override, host)
-    container = host.optim.optimizer.build(model_parts=[model])
+    container = _build_optimizers(host, model)
     sparse, dense, bias = container.optimizers
     assert isinstance(sparse, VocabSparseAdam)
     assert isinstance(dense, AscendDistMuon)
@@ -238,3 +240,96 @@ def test_dense_muon_and_host_sparse_adam_update_together(host_model):
     assert not torch.equal(projection.to_local(), dense_before)
     assert not torch.equal(weight.to_local()[1], host_before[1])
     assert torch.equal(weight.to_local()[0], host_before[0])
+
+
+def _build_optimizers(host, model):
+    return host.optim.build(
+        model_parts=[model],
+        parallelism_context=None,
+        training_steps=10,
+        pp_has_last_stage=True,
+    ).optimizers
+
+
+def test_host_vp_preserves_custom_container_and_dense_optimizer(host_model):
+    from fsdp_turbo.optimizer.cpu_sparse_optimizer import VocabSparseAdam
+
+    class CustomContainer(OptimizersContainer):
+        class Config(OptimizersContainer.Config):
+            __slots__ = ()
+
+    class SGDConfig(BaseOptimizer.Config):
+        __slots__ = ()
+
+        def build(self, *, params):
+            return torch.optim.SGD(params, lr=0.25)
+
+    model, _, _ = host_model
+    dense = SGDConfig(pattern=".*")
+    config = CustomContainer.Config(optimizers=[dense])
+    with pytest.raises(ValueError, match="lr, betas, and eps"):
+        npu_host_vocab_optim(config).build(model_parts=[model])
+
+    config.optimizers.insert(0, Adam.Config(pattern=r"^embedding\."))
+    container = npu_host_vocab_optim(config).build(model_parts=[model])
+    assert isinstance(container, CustomContainer)
+    sparse, ordinary = container.optimizers
+    assert isinstance(sparse, VocabSparseAdam) and isinstance(ordinary, torch.optim.SGD)
+    bias = model.projection.bias
+    initial = bias.detach().clone()
+    bias.grad = torch.ones_like(bias)
+    container.step()
+    torch.testing.assert_close(bias, initial - 0.25)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_host_vp_preserves_hyper_parallel_swap(host_model, packed):
+    pytest.importorskip("hyper_parallel")
+    from fsdp_turbo.optimizer.cpu_sparse_optimizer import VocabSparseAdam
+    from hyper_parallel.core.optimizer.swap_optimizer import is_swap_optimizer
+
+    from torchtitan.config.override import apply_overrides
+
+    from torchtitan_ascend.config.override_utils import add_override
+    from torchtitan_ascend.overrides.hyper_parallel.optim import (
+        hyper_parallel_optimizers_container,
+        HyperParallelOptimizersContainer,
+        HyperParallelSwapOptimizerConfig,
+    )
+
+    from torchtitan_ascend_recipes.models.hy4_flash import hy4_flash_debugmodel
+    from torchtitan_ascend_recipes.models.vocab_parallel import apply_vocab_parallel
+
+    model, rows, _ = host_model
+    host = apply_vocab_parallel(
+        hy4_flash_debugmodel(), vocab_parallel_size=2, vp_plan={"host_by_cpu": True}
+    )
+    host.optim.optimizer.optimizers = [AdamW.Config(pattern=".*", lr=0.01)]
+    swap = HyperParallelSwapOptimizerConfig(
+        swap_times=2, min_numel=1, packed_swap=packed
+    )
+    add_override(host, hyper_parallel_optimizers_container, kwargs={"swap": swap})
+    apply_overrides(host.override, host)
+    container = _build_optimizers(host, model)
+    assert isinstance(container, HyperParallelOptimizersContainer)
+    sparse, dense = container.optimizers
+    assert isinstance(sparse, VocabSparseAdam) and is_swap_optimizer(dense)
+    assert sparse.param_groups[0]["lr"] == dense.param_groups[0]["lr"]
+    assert sparse.param_groups[0]["initial_lr"] == 0.01
+    assert dense.param_groups[0]["param_names"] == [
+        "projection.weight",
+        "projection.bias",
+    ]
+
+    weight = model.embedding.weight
+    rows[weight].add(torch.tensor([1]), torch.tensor([[1.0, 0.0, 2.0]]))
+    model.projection.weight.grad = torch.ones_like(model.projection.weight)
+    container.step()
+    state = deepcopy(container.state_dict())
+    fresh = _build_optimizers(host, model)
+    fresh.load_state_dict(state)
+    restored = fresh.state_dict()
+    for name in ("embedding.weight", "projection.weight"):
+        for key in ("exp_avg", "exp_avg_sq"):
+            fqn = f"state.{name}.{key}"
+            torch.testing.assert_close(restored[fqn], state[fqn], rtol=0, atol=0)

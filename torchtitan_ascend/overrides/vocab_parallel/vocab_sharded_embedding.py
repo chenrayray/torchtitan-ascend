@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, is_dataclass, replace
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar, TYPE_CHECKING
 from weakref import WeakValueDictionary
 
@@ -18,79 +18,11 @@ from torchtitan.config import derive, override
 from torchtitan.models.base.module import Module
 from torchtitan.models.common import Embedding
 
+from .plan import plan_kwargs, validate_vp_options, VocabParallelTarget
+
 if TYPE_CHECKING:
     from fsdp_turbo.fsdp_turbo_config import FSDPPlanConfig, VPPlanConfig
     from torchtitan.distributed.parallelism_context import ParallelismContext
-
-
-def plan_kwargs(plan) -> dict[str, Any]:
-    """Copy a user plan without importing Turbo (which probes the active device)."""
-    if plan is None:
-        return {}
-    if isinstance(plan, Mapping):
-        return dict(plan)
-    if is_dataclass(plan) and not isinstance(plan, type):
-        return asdict(plan)
-    raise ValueError("Expected a Turbo plan dataclass or a mapping")
-
-
-_VP_FLAGS = {
-    "host_by_cpu",
-    "dedup",
-    "prefetch",
-    "prefetch_split",
-    "async_offload",
-    "device_merge",
-    "device_sort",
-}
-
-
-def validate_vp_options(
-    *,
-    vocab_parallel_size: int,
-    vp_plan: Mapping[str, Any],
-    vocab_fsdp_plan: Mapping[str, Any],
-) -> None:
-    """Check the plan before selecting Host components or building a leaf."""
-    if type(vocab_parallel_size) is not int or vocab_parallel_size <= 1:
-        raise ValueError("Vocabulary parallelism requires vocab_parallel_size > 1")
-    for name, value in vp_plan.items():
-        if name in ("apply_modules", "apply_vfsdp_modules", "gradient_divide_factor"):
-            continue
-        if name not in _VP_FLAGS:
-            raise ValueError(f"Unknown vp_plan option: {name}")
-        if not isinstance(value, bool):
-            raise ValueError(f"vp_plan.{name} must be a boolean")
-    if not vp_plan.get("host_by_cpu", False) and (
-        vp_plan.get("prefetch") or vp_plan.get("prefetch_split")
-    ):
-        raise ValueError("VP prefetch and prefetch_split require host_by_cpu")
-    implementation = vocab_fsdp_plan.get("fsdp_implementation", "native")
-    if implementation != "native" or vocab_fsdp_plan.get("hook_modules"):
-        raise ValueError(
-            "Vocabulary parallelism requires native FSDP without hook_modules"
-        )
-    for name in ("cast_forward_inputs", "cpu_offload", "pin_memory"):
-        if name in vocab_fsdp_plan and not isinstance(vocab_fsdp_plan[name], bool):
-            raise ValueError(f"vocab_fsdp_plan.{name} must be a boolean")
-    for name in ("param_dtype", "reduce_dtype", "output_dtype"):
-        dtype = vocab_fsdp_plan.get(name)
-        if dtype is not None:
-            # Integer casts detach the lookup result from autograd.
-            from fsdp_turbo.utils.dtype import get_dtype
-
-            if not isinstance(dtype, str) or not get_dtype(dtype).is_floating_point:
-                raise ValueError(f"vocab_fsdp_plan.{name} must be floating point")
-    factor = vp_plan.get("gradient_divide_factor")
-    if isinstance(factor, bool) or factor not in (None, 1.0):
-        raise ValueError("Titan vocabulary gradients require gradient_divide_factor=1")
-
-
-@dataclass(kw_only=True, slots=True)
-class VocabParallelTarget(Embedding.Config):
-    """An embedding selected in explicit recipe pattern order."""
-
-    selection_index: int
 
 
 class _VocabGroup:
