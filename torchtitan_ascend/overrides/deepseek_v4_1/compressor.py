@@ -87,16 +87,10 @@ class AscendCompressor(Compressor):
             self._compressor = _load_compressor()
         super().__init__(config)
 
-    def forward(
-        self,
-        x: torch.Tensor,
-        positions: torch.Tensor | None,
-        cu_seqlens: torch.Tensor | None = None,
-        cmp_k: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-        """Return rotated KV and normalized pre-RoPE latent, or reuse shared KV."""
+    def _pool_latent(self, x, positions, cu_seqlens):
+        """Fused pooling; base forward applies the document-local RoPE."""
         if not self.is_source or self.compress_ratio == 1:
-            return super().forward(x, positions, cu_seqlens, cmp_k)
+            return super()._pool_latent(x, positions, cu_seqlens)
         if x.dtype not in (torch.bfloat16, torch.float16):
             raise ValueError("CANN Compressor requires BF16 or FP16 activations")
 
@@ -114,7 +108,12 @@ class AscendCompressor(Compressor):
             )
         else:
             if num_tokens < ratio:
-                return x.new_zeros(0, self.head_dim), x.new_zeros(0, self.head_dim)
+                empty_positions = (
+                    positions.new_empty(0, dtype=torch.int32)
+                    if positions is not None
+                    else torch.empty(0, dtype=torch.int32, device=x.device)
+                )
+                return x.new_zeros(0, self.head_dim), empty_positions
             slot_G = torch.arange(
                 num_tokens // ratio, dtype=torch.int32, device=x.device
             )
@@ -134,11 +133,7 @@ class AscendCompressor(Compressor):
         )(x, self.wkv.weight, self.wgate.weight, token_GR)
         remat.recompute_needs_tensor(pooled_GK)
         latent_GK = self.norm(pooled_GK.to(x.dtype))
-        nope_GK, rope_GK = torch.split(
-            latent_GK, [self.head_dim - self.rope_head_dim, self.rope_head_dim], dim=-1
-        )
-        rotated_GK = self.rope(rope_GK.unsqueeze(1), positions=comp_positions_G)
-        return torch.cat((nope_GK, rotated_GK.squeeze(1)), dim=-1), latent_GK
+        return latent_GK, comp_positions_G
 
     def _pool(self, x_TD, wkv_KD, wgate_KD, token_GR):
         if token_GR is not None:

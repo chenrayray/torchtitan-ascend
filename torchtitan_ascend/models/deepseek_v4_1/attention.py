@@ -40,10 +40,9 @@ import spmd_types as spmd
 import torch
 import torch_remat as remat
 
-from torchtitan.distributed.parallelism_context import MeshAxisName
-from torchtitan.distributed.spmd_types import spmd_dense_sp_enabled, spmd_mesh_group
 from torchtitan.models.common.attention import VarlenAttentionMetadata
 from torchtitan.models.common.attn_gym import AuxRequest, gather_attn
+from torchtitan.models.common.linear import maybe_gather_tp_input
 from torchtitan.models.deepseek_v4.attention import (
     _assert_spmd_attention_type,
     DeepSeekV4Attention,
@@ -289,6 +288,49 @@ class Attention(DeepSeekV4Attention):
             attn_sink: Linear.Config
             compressor_128: Compressor.Config | None = None
 
+    def _default_positions(self, x, attention_metadata):
+        num_tokens = x.size(0)
+        positions = torch.arange(num_tokens, dtype=torch.int32, device=x.device)
+        if attention_metadata is not None:
+            cu_seqlens = attention_metadata.cu_seq_q
+            positions = positions - torch.repeat_interleave(
+                cu_seqlens[:-1], torch.diff(cu_seqlens), output_size=num_tokens
+            )
+        return positions
+
+    def _prepare_qkv(self, x, positions):
+        rd = self.rope_head_dim
+        num_tokens = x.size(0)
+        qr = self.wq_a(x)
+        # q_norm reads the wq_a projection output with bare ops.
+        remat.recompute_needs_tensor(qr)
+        qr = self.q_norm(qr)
+        q = self.wq_b(qr)
+        with spmd.local():
+            q = q.view(num_tokens, -1, self.head_dim)
+            _assert_spmd_attention_type(q, tp=spmd.S(1))
+        remat.recompute_needs_tensor(q)
+        q_nope, q_rope = torch.split(q, [self.head_dim - rd, rd], dim=-1)
+
+        kv = self.wkv(x)
+        # kv_norm reads the wkv projection output with bare ops.
+        remat.recompute_needs_tensor(kv)
+        kv = self.kv_norm(kv)
+        kv_nope, kv_rope = torch.split(kv, [self.head_dim - rd, rd], dim=-1)
+        return qr, q_nope, q_rope, kv_nope, kv_rope
+
+    def _apply_qkv_rope(self, q_nope, q_rope, kv_nope, kv_rope, positions):
+        q_rope, kv_rope = self.rope(q_rope, kv_rope.unsqueeze(1), positions)
+        q = torch.cat([q_nope, q_rope], dim=-1)
+        kv = torch.cat([kv_nope, kv_rope.squeeze(1)], dim=-1)
+        return q, kv
+
+    def _run_compressor(self, x, positions, attention_metadata, cmp_k):
+        cu_seqlens = None if attention_metadata is None else attention_metadata.cu_seq_q
+        if self.compressor is not None:
+            return self.compressor(x, positions, cu_seqlens=cu_seqlens, cmp_k=cmp_k)
+        return cmp_k, None
+
     def forward(
         self,
         x,
@@ -309,55 +351,15 @@ class Attention(DeepSeekV4Attention):
         Returns ``(o, cmp_k, idx_k, topk_indices, topk_scores, candidates, indexer_features)``:
         the attention output plus the cross-layer sparse-indexer state.
         """
-        rd = self.rope_head_dim
-
-        tp_group = spmd_mesh_group(MeshAxisName.TP)
-        if tp_group is not None:
-            x = spmd.redistribute(
-                x,
-                tp_group,
-                src=spmd.S(0) if spmd_dense_sp_enabled() else spmd.I,
-                dst=spmd.R,
-                backward_options={"op_dtype": x.dtype},
-            )
+        x = maybe_gather_tp_input(self, x)
         num_tokens = x.size(0)
         if positions is None:
-            positions = torch.arange(num_tokens, dtype=torch.int32, device=x.device)
-            if attention_metadata is not None:
-                cu_seqlens = attention_metadata.cu_seq_q
-                positions = positions - torch.repeat_interleave(
-                    cu_seqlens[:-1], torch.diff(cu_seqlens), output_size=num_tokens
-                )
+            positions = self._default_positions(x, attention_metadata)
 
-        qr = self.wq_a(x)
-        # q_norm reads the wq_a projection output with bare ops.
-        remat.recompute_needs_tensor(qr)
-        qr = self.q_norm(qr)
-        q = self.wq_b(qr)
-        with spmd.local():
-            q = q.view(num_tokens, -1, self.head_dim)
-            _assert_spmd_attention_type(q, tp=spmd.S(1))
-        remat.recompute_needs_tensor(q)
-        q_nope, q_rope = torch.split(q, [self.head_dim - rd, rd], dim=-1)
+        qr, q_nope, q_rope, kv_nope, kv_rope = self._prepare_qkv(x, positions)
+        q, kv = self._apply_qkv_rope(q_nope, q_rope, kv_nope, kv_rope, positions)
 
-        kv = self.wkv(x)
-        # kv_norm reads the wkv projection output with bare ops.
-        remat.recompute_needs_tensor(kv)
-        kv = self.kv_norm(kv)
-        kv_nope, kv_rope = torch.split(kv, [self.head_dim - rd, rd], dim=-1)
-
-        q_rope, kv_rope = self.rope(q_rope, kv_rope.unsqueeze(1), positions)
-        q = torch.cat([q_nope, q_rope], dim=-1)
-        kv = torch.cat([kv_nope, kv_rope.squeeze(1)], dim=-1)
-
-        # V4.1's cross-layer sparse state: source layers emit, later reuse.
-        cu_seqlens = None if attention_metadata is None else attention_metadata.cu_seq_q
-        if self.compressor is not None:
-            cmp_k, latent = self.compressor(
-                x, positions, cu_seqlens=cu_seqlens, cmp_k=cmp_k
-            )
-        else:
-            latent = None
+        cmp_k, latent = self._run_compressor(x, positions, attention_metadata, cmp_k)
         if self.indexer is not None:
             (
                 idx_k,
@@ -379,6 +381,7 @@ class Attention(DeepSeekV4Attention):
             )
 
         attn_sink_param = self.attn_sink.weight.squeeze(-1)
+        extra = self._inner_attention_kwargs()
         if self.compress_ratio > 0:
             o = self.inner_attention(
                 q,
@@ -387,6 +390,7 @@ class Attention(DeepSeekV4Attention):
                 topk_indices,
                 topk_scores,
                 attn_sink_param,
+                **extra,
                 attention_metadata=attention_metadata,
                 aux_loss_denominator=aux_loss_denominator,
                 padding_mask_T=padding_mask,
@@ -397,9 +401,11 @@ class Attention(DeepSeekV4Attention):
                 q,
                 kv,
                 attn_sink_param,
+                **extra,
                 attention_metadata=attention_metadata,
             )
 
+        rd = self.rope_head_dim
         o_nope, o_rope = torch.split(o, [self.head_dim - rd, rd], dim=-1)
         o_rope = self.rope(o_rope, positions=positions, inverse=True)
         o = torch.cat([o_nope, o_rope], dim=-1)
@@ -429,6 +435,9 @@ class Attention(DeepSeekV4Attention):
             candidates,
             indexer_features,
         )
+
+    def _inner_attention_kwargs(self):
+        return {}
 
     if TYPE_CHECKING:
         __call__ = forward

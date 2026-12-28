@@ -14,15 +14,25 @@
 
 """DeepSeek V4.1 training recipes with Ascend operator overrides and DistMuon."""
 
+import copy
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from functools import partial
+from math import lcm
+from typing import Any, cast
 
+import numpy as np
 import torch
 
 from torch.distributed.tensor import Shard
 from torchtitan.components.data import ConcatThenSplitPackingConfig, GrainDataLoader
-from torchtitan.components.data.text_datasets import DATASETS
-from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
+from torchtitan.components.data.dataset import TextSequence
+from torchtitan.components.data.text_datasets import DATASETS, TextProcessor
+from torchtitan.components.loss import (
+    ChunkedLossWrapper,
+    CrossEntropyLoss,
+    IGNORE_INDEX,
+)
 from torchtitan.components.optim import (
     AdamW,
     DistMuon,
@@ -49,6 +59,7 @@ from torchtitan_ascend.extensions.hyper_parallel.fsdp.parallelism import (
     HyperParallelismConfig,
 )
 from torchtitan_ascend.models.deepseek_v4_1 import build_model_config
+from torchtitan_ascend.models.deepseek_v4_1.model import compression_alignment
 from torchtitan_ascend.overrides.quantization import (
     HIF8Config,
     HIF8GroupedLinearTransform,
@@ -631,3 +642,303 @@ def deepseek_v4_1_stripped_npu_w4a8(
     return apply_w4a8(
         deepseek_v4_1_stripped_npu(tp=tp, ep=ep, seq_len=seq_len, muon=False)
     )
+
+
+def _pad_token_id(tokenizer) -> int:
+    """Resolve the tokenizer's pad id, falling back to the packer's zero."""
+    pad_id = getattr(tokenizer, "pad_id", None)
+    if pad_id is not None:
+        return int(pad_id)
+    pad_token = getattr(tokenizer, "_hf_config", {}).get("pad_token")
+    if isinstance(pad_token, dict):
+        pad_token = pad_token.get("content")
+    token_id = tokenizer.token_to_id(pad_token) if isinstance(pad_token, str) else None
+    return 0 if token_id is None else int(token_id)
+
+
+class _AlignedTextProcessor(TextProcessor):
+    """Pad documents to a multiple of the compression-ratio LCM.
+
+    Cross-document CP splits each document into compression blocks, so every
+    document length must be aligned or the split layouts diverge between
+    ranks. Match Turbo's packed data path by appending the tokenizer's pad
+    token, marking it in ``padding_mask``, and masking labels with
+    ``IGNORE_INDEX``.
+    """
+
+    @dataclass(kw_only=True, slots=True)
+    class Config(TextProcessor.Config):
+        alignment: int = 2
+
+    def __init__(self, config: Config, *, context) -> None:
+        super().__init__(config, context=context)
+        self._alignment = max(1, config.alignment)
+        self._pad_id = _pad_token_id(context.tokenizer)
+
+    def __call__(self, sample, rng):
+        sequence = super().__call__(sample, rng)
+        if sequence is None:
+            return None
+        length = len(sequence.input_ids)
+        pad = -length % self._alignment
+        if pad == 0:
+            return sequence
+        input_ids = np.pad(sequence.input_ids, (0, pad), constant_values=self._pad_id)
+        labels = np.pad(sequence.labels, (0, pad), constant_values=IGNORE_INDEX)
+        padding_mask = np.pad(
+            np.zeros(length, dtype=np.bool_), (0, pad), constant_values=True
+        )
+        return TextSequence(
+            input_ids=input_ids,
+            labels=labels,
+            padding_mask=padding_mask,
+        )
+
+
+def apply_cp_transform(
+    config: Trainer.Config,
+    *,
+    fused_compressor: bool | None = None,
+) -> Trainer.Config:
+    """Apply cross-document CP to an existing DeepSeek V4.1 recipe config.
+
+    Set ``config.parallelism.context_parallel_degree >= 2`` and clear
+    ``context_parallel_load_balancer`` before calling. The standard C4 test
+    dataloader is switched to ``_AlignedTextProcessor`` so document lengths
+    are padded to the compression-ratio LCM; custom data pipelines must align
+    documents the same way. Registers the formal CP override set
+    (``npu_csa_with_indexer_kl``, ``npu_sliding_window_attention`` and
+    ``npu_quant_lightning_indexer``), yielding fused teacher + SLIG through
+    ``AscendCPSparseIndexerLoss``; it also enables the fused Compressor when the
+    model geometry supports it. ``fused_compressor=None`` auto-detects
+    compatibility (for example, head512 uses the regular Compressor); passing
+    ``True`` for an unsupported geometry raises at configuration time.
+    """
+    config = copy.copy(config)
+    config.override = replace(config.override, imports=list(config.override.imports))
+    parallel = config.parallelism
+    cp = parallel.context_parallel_degree
+    if cp < 2:
+        raise ValueError(f"context parallel degree must be >= 2, got {cp}")
+    if parallel.context_parallel_load_balancer is not None:
+        raise ValueError(
+            "Cross-document CP requires contiguous shards without a load balancer."
+        )
+    compressor_supported, compressor_detail = _fused_compressor_support(config)
+    if fused_compressor is None:
+        fused_compressor = compressor_supported
+    elif fused_compressor and not compressor_supported:
+        raise ValueError(
+            "Fused Compressor is not supported for this model geometry "
+            f"({compressor_detail}); use fused_compressor=False."
+        )
+    alignment = compression_alignment(getattr(config.model, "compress_ratios", ()))
+    tp = int(getattr(parallel, "tensor_parallel_degree", 1) or 1)
+    tokens = int(
+        getattr(config.training, "num_tokens_per_microbatch_per_dp_rank", 0) or 0
+    )
+    model_max_context = int(getattr(config.model, "max_context_length", 0) or 0)
+    training_max_context = int(getattr(config.training, "max_context_length", 0) or 0)
+    for name, value in (
+        ("model.max_context_length", model_max_context),
+        ("training.max_context_length", training_max_context),
+    ):
+        if value <= 0 or value % alignment:
+            raise ValueError(
+                f"Cross-document CP requires {name} ({value}) to be a positive "
+                f"multiple of the compression LCM ({alignment})."
+            )
+    loss = getattr(config, "loss", None)
+    chunks = (
+        int(loss.num_chunks)
+        if isinstance(loss, ChunkedLossWrapper.Config) and loss.num_chunks > 1
+        else 1
+    )
+    granularity = lcm(alignment, chunks)
+    if tokens > 0:
+        if tp > 1:
+            required = cp * lcm(tp, granularity)
+            if tokens % required:
+                raise ValueError(
+                    "Cross-document CP requires tokens per microbatch "
+                    f"({tokens}) to be divisible by {required} for cp={cp}, "
+                    f"tp={tp}, cut granularity={granularity} "
+                    f"(doc alignment={alignment}, chunks={chunks})."
+                )
+        else:
+            required = lcm(cp, granularity)
+            if tokens % required:
+                raise ValueError(
+                    "Cross-document CP requires tokens per microbatch "
+                    f"({tokens}) to be divisible by {required} for cp={cp}, "
+                    f"cut granularity={granularity} (required=lcm(cp, G)="
+                    f"{required}, doc alignment={alignment}, chunks={chunks})."
+                )
+            if tokens // granularity < cp:
+                raise ValueError(
+                    "Cross-document CP requires at least one cut-granularity "
+                    f"unit per rank: tokens={tokens}, cp={cp}, "
+                    f"granularity={granularity}, required={required}."
+                )
+    dataloader = getattr(config, "dataloader", None)
+    if dataloader is not None:
+        aligned_dataloader = _align_cp_dataloader(dataloader, alignment)
+        if aligned_dataloader is not dataloader:
+            config.dataloader = aligned_dataloader
+    if not fused_compressor:
+        from torchtitan_ascend.overrides.deepseek_v4_1.compressor import npu_compressor
+
+        _remove_override(config, npu_compressor)
+        _restore_baseline_compressor_overrides(config)
+
+    from torchtitan.config.transform import apply_transforms
+
+    from torchtitan_ascend.models.deepseek_v4_1.cp_attention import (
+        DeepSeekV41CPTransform,
+    )
+
+    config = apply_transforms(config, [DeepSeekV41CPTransform()])
+    config.model = replace(config.model, cp_cut_granularity=granularity)
+    from torchtitan_ascend.overrides.deepseek_v4_1.csa import npu_csa_with_indexer_kl
+    from torchtitan_ascend.overrides.deepseek_v4_1.indexer import (
+        npu_quant_lightning_indexer,
+    )
+    from torchtitan_ascend.overrides.deepseek_v4_1.swa import (
+        npu_sliding_window_attention,
+    )
+
+    for override_fn in (
+        npu_csa_with_indexer_kl,
+        npu_sliding_window_attention,
+        npu_quant_lightning_indexer,
+    ):
+        add_override(config, override_fn)
+    if fused_compressor:
+        from torchtitan_ascend.overrides.common.norm import npu_rmsnorm
+        from torchtitan_ascend.overrides.deepseek_v4_1.compressor import (
+            npu_compressor,
+            npu_compressor_model_rmsnorm,
+            npu_compressor_model_rope,
+        )
+        from torchtitan_ascend.overrides.deepseek_v4_1.partial_rotary import (
+            npu_partial_rotary_rope,
+        )
+
+        if not swap_override(
+            config, remove=npu_rmsnorm, add=npu_compressor_model_rmsnorm
+        ):
+            add_override(config, npu_compressor_model_rmsnorm)
+        if not swap_override(
+            config, remove=npu_partial_rotary_rope, add=npu_compressor_model_rope
+        ):
+            add_override(config, npu_compressor_model_rope)
+        add_override(config, npu_compressor)
+    return config
+
+
+def _fused_compressor_support(config: Trainer.Config) -> tuple[bool, str]:
+    """Check the CANN fused Compressor geometry for all source compressors."""
+    detail = "no source compressor with compress_ratio > 1"
+    for layer in getattr(config.model, "layers", ()):
+        compressor = getattr(layer.attention, "compressor", None)
+        if compressor is None:
+            continue
+        if not getattr(compressor, "is_source", False):
+            continue
+        ratio = int(getattr(compressor, "compress_ratio", 0) or 0)
+        if ratio <= 1:
+            continue
+        head_dim = int(getattr(compressor, "head_dim", 0) or 0)
+        wkv = getattr(compressor, "wkv", None)
+        wgate = getattr(compressor, "wgate", None)
+        in_features = int(getattr(wkv, "in_features", 0) or 0)
+        out_features = int(getattr(wkv, "out_features", 0) or 0)
+        gate_in = int(getattr(wgate, "in_features", 0) or 0)
+        gate_out = int(getattr(wgate, "out_features", 0) or 0)
+        detail = (
+            f"head_dim={head_dim}, hidden={in_features}, "
+            f"wkv_out={out_features}, wgate_in={gate_in}, wgate_out={gate_out}"
+        )
+        if wkv is None or wgate is None:
+            return False, detail
+        if (
+            head_dim not in (128, 512)
+            or out_features != head_dim
+            or gate_out != head_dim
+            or gate_in != in_features
+            or not 1024 <= in_features <= 10240
+            or in_features % 512
+            or getattr(wkv, "bias", False)
+            or getattr(wgate, "bias", False)
+            or getattr(wkv, "num_linears", 1) != 1
+            or getattr(wgate, "num_linears", 1) != 1
+            or getattr(wkv, "inplace_wgrad_accum", False)
+            or getattr(wgate, "inplace_wgrad_accum", False)
+        ):
+            return False, detail
+    if detail.startswith("no source"):
+        return False, detail
+    return True, detail
+
+
+def _restore_baseline_compressor_overrides(config: Trainer.Config) -> None:
+    """Restore generic norm/RoPE overrides after leaving fused Compressor."""
+    from torchtitan_ascend.overrides.common.norm import npu_rmsnorm
+    from torchtitan_ascend.overrides.deepseek_v4_1.compressor import (
+        npu_compressor_model_rmsnorm,
+        npu_compressor_model_rope,
+    )
+    from torchtitan_ascend.overrides.deepseek_v4_1.partial_rotary import (
+        npu_partial_rotary_rope,
+    )
+
+    swap_override(config, remove=npu_compressor_model_rmsnorm, add=npu_rmsnorm)
+    swap_override(config, remove=npu_compressor_model_rope, add=npu_partial_rotary_rope)
+
+
+def _remove_override(config: Trainer.Config, override_fn) -> bool:
+    """Remove an active override factory from ``config.override.imports``."""
+    from torchtitan_ascend.config.override_utils import override_target
+
+    target = override_target(override_fn)
+    imports = [
+        entry
+        for entry in config.override.imports
+        if (entry if isinstance(entry, str) else entry[0]) != target
+    ]
+    if len(imports) == len(config.override.imports):
+        return False
+    config.override.imports = imports
+    return True
+
+
+def _align_cp_dataloader(dataloader, alignment: int):
+    """Return the packed dataset processor aligned for cross-document CP."""
+    dataset = getattr(dataloader, "dataset", None)
+    single = getattr(dataset, "dataset", dataset)
+    processor = getattr(single, "processor", None)
+    if processor is None:
+        return dataloader
+    if isinstance(processor, _AlignedTextProcessor.Config):
+        if processor.alignment <= 0 or processor.alignment % alignment:
+            raise ValueError(
+                "Existing aligned text processor alignment "
+                f"({processor.alignment}) must be a positive multiple of the "
+                f"required cross-document CP alignment ({alignment})."
+            )
+        return dataloader
+    if type(processor) is not TextProcessor.Config:
+        # Preserve custom processors; their owner must ensure document lengths
+        # satisfy the CP alignment contract.
+        return dataloader
+    aligned = replace(
+        cast(Any, single),
+        processor=cast(Any, _AlignedTextProcessor.Config)(
+            alignment=alignment, text_fn=processor.text_fn
+        ),
+    )
+    if single is dataset:
+        new_dataset = aligned
+    else:
+        new_dataset = replace(cast(Any, dataset), dataset=aligned)
+    return replace(dataloader, dataset=new_dataset)

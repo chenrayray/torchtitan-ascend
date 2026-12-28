@@ -121,8 +121,17 @@ class Compressor(Compressor):
         if not self.is_source:
             return cmp_k, None
 
+        latent, comp_positions = self._pool_latent(x, positions, cu_seqlens)
+        return self.rotate_latent(latent, comp_positions), latent
+
+    def _pool_latent(
+        self,
+        x: torch.Tensor,
+        positions: torch.Tensor | None,
+        cu_seqlens: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Pool hidden states into pre-RoPE latent and its group positions."""
         ratio = self.compress_ratio
-        rd = self.rope_head_dim
         dtype = x.dtype
         seqlen = x.size(0)
 
@@ -153,7 +162,7 @@ class Compressor(Compressor):
                 if seqlen < ratio:
                     return (
                         x.new_zeros(0, self.head_dim),
-                        x.new_zeros(0, self.head_dim),
+                        x.new_empty(0, dtype=torch.int32),
                     )
                 # Groups restart at each document boundary; a document's
                 # trailing partial group forms no entry, matching Attention
@@ -177,13 +186,25 @@ class Compressor(Compressor):
                 )
             latent = self.norm((kv * score.softmax(dim=1)).sum(dim=1).to(dtype))
 
-        # Entry j stands for the group starting at token j * R, so it rotates at
-        # that token's position. RoPE applies to the trailing rope slice only;
-        # the latent is returned un-rotated for the indexer.
+        return latent, comp_positions
+
+    def rotate_latent(
+        self, latent: torch.Tensor, positions: torch.Tensor | None
+    ) -> torch.Tensor:
+        """Apply the document-local RoPE to pre-RoPE compressor latent rows."""
+        if latent.size(0) == 0:
+            return latent
+        rd = self.rope_head_dim
         latent_nope, latent_rope = torch.split(latent, [self.head_dim - rd, rd], dim=-1)
-        latent_rope = self.rope(latent_rope.unsqueeze(1), positions=comp_positions)
-        rotated = torch.cat([latent_nope, latent_rope.squeeze(1)], dim=-1)
-        return rotated, latent
+        latent_rope = self.rope(latent_rope.unsqueeze(1), positions=positions)
+        return torch.cat([latent_nope, latent_rope.squeeze(1)], dim=-1)
+
+    def pool_latent(
+        self, x: torch.Tensor, positions: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """Return pre-RoPE latent for the local CP shard."""
+        latent, _ = self._pool_latent(x, positions, None)
+        return latent
 
     if TYPE_CHECKING:
         __call__ = forward

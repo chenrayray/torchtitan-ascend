@@ -98,10 +98,10 @@ class TestTeacher:
         padding = torch.zeros(TOKENS, dtype=torch.bool)
         padding[1] = True
 
-        p_TK = module._fused_teacher(query, compressed, indices, lse, cu, padding)
+        p_TK = module._local_teacher(query, compressed, indices, lse, cu)
 
         assert p_TK.shape == (TOKENS, TOPK) and p_TK.dtype == torch.float32
-        assert p_TK[0, 0] == 1.0 and not p_TK[1].any()
+        assert p_TK[0, 0] == 1.0 and p_TK[1].any()
         (_, metadata), (_, norm) = cann.calls
         q, k, lse_shape = cann.shapes
         assert (q, k, lse_shape) == (
@@ -122,7 +122,7 @@ class TestTeacher:
         assert (metadata["layout_q"], metadata["max_seqlen_k"]) == ("TND", 2)
         assert torch.equal(metadata["cmp_residual_k"], torch.tensor([0, 0]))
         with pytest.raises(ValueError, match="num_heads"):
-            module._fused_teacher(
+            module._local_teacher(
                 torch.randn(TOKENS, 2 * HEADS, WIDTH), compressed, indices, lse, cu
             )
 
@@ -187,7 +187,7 @@ def loss(monkeypatch):
         state.update(injected=(raw_sum, denominator))
         return carrier + raw_sum
 
-    monkeypatch.setattr(module, "_fused_teacher", lambda *args: state["teacher"])
+    monkeypatch.setattr(module, "_local_teacher", lambda *args: state["teacher"])
     monkeypatch.setattr(module, "_logged_kl", logged_kl)
     monkeypatch.setattr(module, "inject", inject)
     return module, state
@@ -255,6 +255,13 @@ class TestAscendSparseIndexerLoss:
             gradients.append((query, key, weights, native, target, ratio))
             return torch.tensor(2.0)
 
+        tp_calls = []
+
+        def fake_tp_reduce(tensor):
+            tp_calls.append(tensor)
+            return tensor
+
+        monkeypatch.setattr(indexer_loss, "_tp_sum_reduce", fake_tp_reduce)
         monkeypatch.setattr(indexer_loss, "_native_gradient", gradient)
         carrier = torch.zeros(TOKENS, 2)
         denominator = torch.tensor(4.0)
@@ -282,15 +289,20 @@ class TestAscendSparseIndexerLoss:
         assert torch.equal(key, idx_k[:2]) and ratio == 2
         assert native.dtype == torch.int32
         teacher, sent_target, sent_scores, valid = state["kl"]
-        expected_target = teacher / teacher.sum(-1, keepdim=True)
+        assert len(tp_calls) == 1
+        assert not tp_calls[0][5].any()
+        assert not teacher[5].any()
+        expected_target = teacher / torch.clamp_min(
+            teacher.sum(-1, keepdim=True), torch.finfo(torch.float32).tiny
+        )
         torch.testing.assert_close(target, expected_target[: cu[1]])
         torch.testing.assert_close(sent_target, expected_target)
         torch.testing.assert_close(sent_scores, scores, equal_nan=True)
         assert not valid[1, 0] and not valid[5].any()
         if num_docs == 2:
-            # Padding rows hand the kernel -1 slots instead of stale indices.
-            assert (gradients[1][3][-1] == -1).all()
-            assert torch.equal(gradients[1][3][0], indices[4])
+            # Padding rows keep valid selector slots; their zero target gives
+            # no gradient and avoids the native kernel empty-row path.
+            assert torch.equal(gradients[1][3], indices[4:6])
         raw_sum, sent_denominator = state["injected"]
         assert sent_denominator is denominator and raw_sum.grad_fn is None
         torch.testing.assert_close(raw_sum, torch.tensor(1.0 + 2.0 * num_docs))

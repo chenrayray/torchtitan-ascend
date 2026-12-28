@@ -251,3 +251,88 @@ def test_quant_selector_keeps_causal_visibility_when_topk_binds():
             assert torch.isfinite(scores[row][indices[row] >= 0]).all()
             assert torch.isneginf(scores[row][indices[row] < 0]).all()
         start += length
+
+
+@pytest.mark.npu
+def test_cross_doc_qli_padding_free_matches_padded_long_document():
+    """Padding-free CP selection must match the padded document call."""
+    pytest.importorskip("torch_npu")
+    pytest.importorskip("ops")
+    if not torch.npu.is_available():
+        pytest.skip("requires one visible Ascend NPU and the QLI/QSLI arena")
+    from torchtitan_ascend.device import get_device_name
+
+    if not get_device_name().startswith("Ascend950"):
+        pytest.skip("requires the Ascend950 DynamicMxQuant operator")
+    from types import SimpleNamespace
+
+    from torchtitan_ascend.models.deepseek_v4_1.cp_plan import (
+        DeepSeekV41CPMetadata,
+        DocumentSegment,
+    )
+
+    torch.manual_seed(23)
+    ratio, heads, dim = 2, 32, 128
+    q_hi, q_lo = 4096, 2048
+    seg_len = q_hi - q_lo
+    rows = q_hi // ratio
+    idx_q = torch.randn(seg_len, heads, dim).bfloat16().npu()
+    bank = torch.randn(rows, dim).bfloat16().npu()
+    weights = torch.randn(seg_len, heads).float().npu()
+    meta = DeepSeekV41CPMetadata(
+        cu_seq_q=torch.tensor([0, q_hi], dtype=torch.int32),
+        boundaries=(0, q_hi),
+        cut_points=(0, q_lo, q_hi),
+        rank=1,
+        size=2,
+        segments=(DocumentSegment(0, q_lo, q_hi),),
+    )
+    ref_meta = SimpleNamespace(
+        cu_seq_q=torch.tensor([0, q_hi], dtype=torch.int32, device=idx_q.device),
+        max_k=q_hi,
+    )
+    q_pad = idx_q.new_zeros((q_hi, heads, dim))
+    q_pad[q_lo:q_hi] = idx_q
+    w_pad = weights.new_zeros((q_hi, heads))
+    w_pad[q_lo:q_hi] = weights
+
+    full = indexer.npu_quant_lightning_indexer(_selector_config(FULL)).build().npu()
+    banks = {0: bank}
+    indices, scores, candidates = full(idx_q, banks, weights, meta)
+    assert not hasattr(indices, "_ascend_deepseek_v41_indexer_features")
+    ref_indices, ref_scores, ref_candidates = full._quant_forward(
+        q_pad, bank, w_pad, ref_meta, None
+    )
+    assert torch.equal(indices, ref_indices[q_lo:q_hi])
+    torch.testing.assert_close(scores, ref_scores[q_lo:q_hi], atol=1e-5, rtol=1e-5)
+    assert torch.equal(candidates, ref_candidates[q_lo:q_hi, :rows])
+
+    # Disable a short run of complete early blocks before REINDEX so the
+    # selected slots must come from the pruned candidate pool.
+    candidates[:, :256] = False
+    reindex = (
+        indexer.npu_quant_lightning_indexer(_selector_config(REINDEX)).build().npu()
+    )
+    re_indices, re_scores, re_candidates = reindex(
+        idx_q, banks, weights, meta, candidates=candidates
+    )
+    assert not hasattr(re_indices, "_ascend_deepseek_v41_indexer_features")
+    cand_pad = candidates.new_zeros((q_hi, rows))
+    cand_pad[q_lo:q_hi] = candidates
+    ref_re_indices, ref_re_scores, ref_re_candidates = reindex._quant_forward(
+        q_pad, bank, w_pad, ref_meta, cand_pad
+    )
+    assert torch.equal(re_indices, ref_re_indices[q_lo:q_hi])
+    torch.testing.assert_close(
+        re_scores, ref_re_scores[q_lo:q_hi], atol=1e-5, rtol=1e-5
+    )
+    assert torch.equal(re_candidates, ref_re_candidates[q_lo:q_hi, :rows])
+    visible = torch.arange(q_lo + 1, q_hi + 1, device=idx_q.device)[:, None] // ratio
+    for ids in (indices, re_indices):
+        valid = ids >= 0
+        assert ((ids == -1) | (valid & (ids < visible))).all()
+        assert (valid[:, :-1] | ~valid[:, 1:]).all()
+        assert valid.sum(-1).eq(512).all()
+    assert (
+        (re_indices < 0) | candidates.gather(1, re_indices.clamp_min(0).long())
+    ).all()

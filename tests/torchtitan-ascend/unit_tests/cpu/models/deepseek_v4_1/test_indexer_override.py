@@ -5,6 +5,7 @@ QLI/QSLI numerics run on NPU in
 ``tests/torchtitan-ascend/unit_tests/gpu/models/deepseek_v4_1/test_indexer_overrides.py``.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,8 @@ import torch
 from torchtitan.models.common.linear import Linear
 from torchtitan.models.common.nn_modules import RMSNorm
 from torchtitan.models.common.rope import ComplexRoPE
+
+from torchtitan_ascend.models.deepseek_v4_1.cp_plan import make_segment_lengths
 
 from torchtitan_ascend.models.deepseek_v4_1.indexer import (
     FULL,
@@ -90,9 +93,20 @@ class TestCandidateBlocks:
         )
         assert torch.equal(restored, mask)
 
-    def test_candidate_ids_reject_large_pools(self):
-        with pytest.raises(ValueError, match="at most 2048"):
-            indexer._candidate_ids_from_mask(torch.zeros(1, 8196, dtype=torch.bool), 4)
+    def test_candidate_ids_allow_large_pools_with_bounded_selection(self):
+        mask = torch.zeros(1, 8196, dtype=torch.bool)
+        mask[0, [8, 12, 20]] = True
+
+        ids, lengths = indexer._candidate_ids_from_mask(mask, 4)
+
+        assert ids.shape == (1, 1, 2048)
+        assert ids[0, 0, :3].tolist() == [2, 3, 5]
+        assert (ids[0, 0, 3:] == -1).all()
+        assert lengths.tolist() == [[3]]
+
+    def test_candidate_ids_reject_too_many_selected_blocks(self):
+        with pytest.raises(ValueError, match="at most 2048 selected"):
+            indexer._candidate_ids_from_mask(torch.ones(1, 8196, dtype=torch.bool), 4)
 
 
 class TestQuantSelect:
@@ -103,6 +117,7 @@ class TestQuantSelect:
             candidate_topk_blocks=-1,
             candidate_block_size=8,
             candidate_mask=None,
+            lengths=make_segment_lengths(4, 8, None, torch.device("cpu")),
         )
         with pytest.raises(ValueError, match="32x128"):
             indexer._quant_select(
@@ -186,22 +201,31 @@ class TestAscendSelector:
             wk=Linear.Config(in_features=dim, out_features=32),
             k_norm=RMSNorm.Config(normalized_shape=32),
         )
-        reuse_cfg = HierarchicalIndexer.Config(
-            mode=REUSE,
+        reindex_cfg = HierarchicalIndexer.Config(
+            mode=REINDEX,
             compress_ratio=2,
             num_index_heads=4,
             index_head_dim=32,
             rope_head_dim=rope_dim,
             index_topk=4,
             selector=Selector.Config(
-                mode=REUSE,
+                mode=REINDEX,
                 compress_ratio=2,
                 num_index_heads=4,
                 index_head_dim=32,
                 index_topk=4,
             ),
+            rope=ComplexRoPE.Config(dim=rope_dim, max_context_length=16),
+            wq_b=Linear.Config(in_features=lora_rank, out_features=4 * 32),
+            weights_proj=Linear.Config(in_features=dim, out_features=4),
+        )
+        reuse_cfg = replace(
+            reindex_cfg,
+            mode=REUSE,
+            selector=replace(reindex_cfg.selector, mode=REUSE),
         )
         full_indexer = full_cfg.build()
+        reindex_indexer = reindex_cfg.build()
         reuse_indexer = reuse_cfg.build()
 
         x = torch.randn(8, dim)
@@ -215,7 +239,7 @@ class TestAscendSelector:
         assert features.query.shape == (8, 4, 32)
         assert features.key is idx_k and features.weights.shape == (8, 4)
 
-        reused = reuse_indexer(
+        re_k, re_indices, re_scores, re_candidates, re_features = reindex_indexer(
             x,
             qr,
             positions,
@@ -226,7 +250,25 @@ class TestAscendSelector:
             candidates=candidates,
             indexer_features=features,
         )
-        assert reused[-1] is features
+        assert re_k is idx_k
+        assert isinstance(re_features, IndexerFeatures)
+        assert re_features.key is idx_k
+        assert re_features.query is not features.query
+        assert re_features.weights is not features.weights
+
+        reused = reuse_indexer(
+            x,
+            qr,
+            positions,
+            None,
+            idx_k=re_k,
+            topk_indices=re_indices,
+            topk_scores=re_scores,
+            candidates=re_candidates,
+            indexer_features=re_features,
+        )
+        assert reused[0] is idx_k and reused[1] is re_indices
+        assert reused[-1] is re_features
 
     @pytest.mark.parametrize("mode, pool", [(FULL, 0), (FULL, 16), (REINDEX, 16)])
     def test_quant_forward_slices_documents_and_restores_topk(
@@ -237,8 +279,9 @@ class TestAscendSelector:
         ).build()
         idx_q, idx_k = torch.randn(12, HEADS, WIDTH), torch.randn(3, WIDTH)
         weights = torch.randn(12, HEADS)
-        # Two documents of 8 and 4 tokens compress to 2 and 1 entries.
-        cu = torch.tensor([0, 8, 12], dtype=torch.int32)
+        # Two documents of 8 and 4 tokens compress to 2 and 1 entries; the
+        # duplicate trailing offset is an empty fixed-max-documents slot.
+        cu = torch.tensor([0, 8, 12, 12], dtype=torch.int32)
         produce = mode is FULL and pool > 0
         given = None
         if mode is REINDEX:
@@ -251,10 +294,14 @@ class TestAscendSelector:
             blocks = torch.tensor([[0, -1]]).repeat(length, 1)
             return _wide(length), blocks, torch.ones(length, 1, dtype=torch.int32)
 
+        student_calls = []
+
+        def student_logits(q, k, w, t, cu_seqlens, ratio):
+            student_calls.append((q, k, w, t, cu_seqlens, ratio))
+            return t.float()
+
         monkeypatch.setattr(indexer, "_quant_select", select)
-        monkeypatch.setattr(
-            indexer, "_student_logits", lambda q, k, w, t, *_: t.float()
-        )
+        monkeypatch.setattr(indexer, "_student_logits", student_logits)
 
         indices, scores, produced = selector._quant_forward(
             idx_q, idx_k, weights, SimpleNamespace(cu_seq_q=cu, max_k=12), given
@@ -266,6 +313,9 @@ class TestAscendSelector:
             indices, wide.sort(-1, descending=True).values[:, :3]
         )
         assert torch.equal(scores, indices.float())
+        assert len(student_calls) == 1
+        assert student_calls[0][3] is indices
+        assert torch.equal(student_calls[0][4], cu)
         assert [(c[0].shape[0], c[1].shape[0]) for c in calls] == [(8, 2), (4, 1)]
         assert torch.equal(calls[0][0], idx_q[:8]) and torch.equal(
             calls[1][1], idx_k[2:3]

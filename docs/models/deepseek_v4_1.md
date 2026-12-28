@@ -111,6 +111,43 @@ ASCEND_RT_VISIBLE_DEVICES=0 NGPU=1 ENTRYPOINT=torchtitan_ascend.train \
 
 使用 HyperParallel FSDP2 时设置 `CONFIG=deepseek_v4_1_debugmodel_hyper_npu`，运行 512 维融合配方时设置为 `deepseek_v4_1_debugmodel_head512_npu`。
 
+## 跨文档上下文并行（CP）
+
+在现有配方上设置 CP 并行度并关闭负载均衡。先确定 loss、TP/CP 和每步 token 数，最后调用 `apply_cp_transform`。修改 `num_chunks` 等配置后，需从原始配方重新转换。
+
+```python
+from torchtitan_ascend_recipes.models.deepseek_v4_1 import (
+    apply_cp_transform,
+    deepseek_v4_1_stripped_npu,
+)
+
+
+def my_deepseek_v4_1_cp():
+    config = deepseek_v4_1_stripped_npu()
+    config.parallelism.context_parallel_degree = 2
+    config.parallelism.context_parallel_load_balancer = None
+    return apply_cp_transform(config)
+```
+
+启动时将 `MODULE` 和 `CONFIG` 指向上述配方，卡数满足 `NGPU = tp * cp * dp`。当前 DeepSeek V4.1 跨文档 CP 不支持与 HyperParallel FSDP2 组合使用，请使用原生 FSDP 配方。本节仅适用于纯文本 CP，请保持 `activation_remat` 关闭。图文训练的重计算选项见图文训练章节。
+
+### 数据与切分
+
+文档对齐粒度 `A` 为有效压缩比的最小公倍数（stripped 为 2）。使用 `ChunkedLossWrapper` 时，切分粒度 `G = lcm(A, num_chunks)`，否则 `G = A`。下表中的 `T` 指每个 DP rank 每个微批次在 CP 切分前的 token 数。
+
+| 项目 | 要求 |
+| --- | --- |
+| 文档长度 | 每篇文档长度为 `A` 的倍数。标准 `TextProcessor.Config` 自动补齐，自定义处理器需自行对齐。已有 `_AlignedTextProcessor.Config` 的 alignment 必须是 `A` 的倍数 |
+| 上下文长度 | `training.max_context_length` 和 `model.max_context_length` 均为 `A` 的正整数倍 |
+| 仅 CP（tp=1） | `T` 为 `lcm(cp, G)` 的倍数且 `T >= cp * G`。允许不等长切分，例如 cp=2、G=8、T=136 时切为 64 和 72 |
+| TP+CP（tp>1） | 等长切分，`T` 必须是 `cp * lcm(tp, G)` 的正整数倍 |
+
+### 融合选项
+
+跨文档 CP 使用 Ascend 融合注意力和 Indexer，推荐 stripped 或 debugmodel_head512。普通 debugmodel 的算子尺寸不满足 CP 要求。head512 使用普通 Compressor。依赖 Ascend 950、`cann_ops_transformer` 和 `cannbot-dsl-ops`，融合 Compressor 的环境要求见上文「可选融合 Compressor」。
+
+- `apply_cp_transform` 始终注册融合 CSA/SWA 和 QLI/QSLI Indexer override；`fused_compressor=None`（默认）根据模型尺寸自动选择，head512 使用普通 Compressor。设为 `False` 可单独关闭 Compressor 融合，设为 `True` 时不支持的尺寸会在配置阶段报错。
+
 ## MXFP8 和 HIF8 低精度训练
 
 在 Atlas 950 SuperPoD 上，按[低精度训练](../features/quantization.md)准备依赖，将 `CONFIG` 设为[训练配置](#训练配置)表中的 MXFP8 或 HIF8 配方。
@@ -152,7 +189,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1 OMP_NUM_THREADS=4 V41_VISION_REMAT=off \
 
 ## 支持范围
 
-现有配方支持 packed 文本训练，含 Engram 条件 n-gram 记忆（见上文）。图文训练使用原生 FSDP2、eager 和 TP=EP=1。暂不支持视频、多 token 预测、上下文并行（CP）和流水线并行（PP）。完整训练需自行配置数据、训练步数、学习率计划和检查点。
+现有配方支持 packed 文本训练和 Engram 条件 n-gram 记忆。纯文本训练支持上下文并行（CP）。图文训练使用原生 FSDP2、eager 和 TP=EP=CP=1。暂不支持视频、多 token 预测和流水线并行（PP）。完整训练需自行配置数据、训练步数、学习率计划和检查点。
 
 ## W4A8 QAT
 

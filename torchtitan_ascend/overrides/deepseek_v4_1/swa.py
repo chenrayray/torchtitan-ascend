@@ -12,6 +12,10 @@ from torchtitan.config import derive, override
 from torchtitan.models.deepseek_v4.attention import SlidingWindowAttention
 
 from torchtitan_ascend.device import require_device
+from torchtitan_ascend.models.deepseek_v4_1.cp_attention import CPSlidingWindowAttention
+from torchtitan_ascend.overrides.deepseek_v4_1.ops._sparse_flash_mla_ops import (
+    _AscendCPSparseAttentionMixin,
+)
 
 
 class AscendSlidingWindowAttention(SlidingWindowAttention):
@@ -60,18 +64,37 @@ class AscendSlidingWindowAttention(SlidingWindowAttention):
         window_size: int
 
 
+class AscendCPSlidingWindowAttention(
+    _AscendCPSparseAttentionMixin, CPSlidingWindowAttention
+):
+    """Cross-document SWA with the fused SparseFlashMla path (no bank)."""
+
+    @dataclass(kw_only=True, slots=True)
+    class Config(CPSlidingWindowAttention.Config):
+        pass
+
+
+# Do not use exact=True here: the CP transform turns the inner config into the
+# CPSlidingWindowAttention subclass, and exact=True would skip that subclass.
+# Keep the shared entry matching subclasses so plain and CP SWA both derive.
 @override(
     target=SlidingWindowAttention.Config,
-    exact=True,
     description="Packed SparseFlashMla sliding-window attention with attention sinks",
 )
 def npu_sliding_window_attention(
     config: SlidingWindowAttention.Config,
-) -> AscendSlidingWindowAttention.Config:
+) -> SlidingWindowAttention.Config:
+    if isinstance(config, CPSlidingWindowAttention.Config):
+        if isinstance(config, AscendCPSlidingWindowAttention.Config):
+            return config
+        return derive(config, AscendCPSlidingWindowAttention.Config)
+    if type(config) is not SlidingWindowAttention.Config:
+        return config
     return derive(config, AscendSlidingWindowAttention.Config)
 
 
 __all__ = [
+    "AscendCPSlidingWindowAttention",
     "AscendSlidingWindowAttention",
     "npu_sliding_window_attention",
 ]

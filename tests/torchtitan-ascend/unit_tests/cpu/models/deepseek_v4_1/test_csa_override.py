@@ -19,6 +19,7 @@ from torchtitan_ascend.overrides.deepseek_v4_1 import csa
 from torchtitan_ascend.overrides.deepseek_v4_1.indexer_loss import (
     AscendSparseIndexerLoss,
 )
+from torchtitan_ascend.overrides.deepseek_v4_1.ops import _sparse_flash_mla_ops as sfmla
 
 TOKENS, HEADS, TOPK = 5, 2, 64
 
@@ -41,14 +42,16 @@ class _FakeOps:
 
     def sparse_flash_mla(self, query, **kwargs):
         self.calls.append(("forward", kwargs))
-        return torch.zeros_like(query), torch.zeros(1, query.size(1), query.size(0))
+        return torch.zeros_like(query), torch.zeros(1, query.size(0), query.size(1))
 
     def sparse_flash_mla_grad(self, query, *args, **kwargs):
         self.calls.append(("backward", kwargs))
         return (
             torch.ones_like(query),
             torch.full_like(kwargs["ori_kv"], 2.0),
-            torch.full_like(kwargs["cmp_kv"], 3.0),
+            None
+            if kwargs["cmp_kv"] is None
+            else torch.full_like(kwargs["cmp_kv"], 3.0),
             torch.full_like(kwargs["sinks"], 4.0),
         )
 
@@ -56,7 +59,7 @@ class _FakeOps:
 @pytest.fixture
 def fake_ops(monkeypatch):
     ops = _FakeOps()
-    monkeypatch.setattr(csa, "_get_cann_ops", lambda: ops)
+    monkeypatch.setattr(sfmla, "_get_cann_ops", lambda: ops)
     return ops
 
 
@@ -83,11 +86,12 @@ class TestSparseFlashMla:
     def test_wrapper_pads_topk_and_shapes_kernel_inputs(self, fake_ops):
         query, kv, cmp_kv, indices, sink, cu, cu_cmp = _inputs()
 
-        out, lse = csa._sparse_flash_mla(
+        out, lse = sfmla._sparse_flash_mla(
             query, kv, cmp_kv, indices, sink, 0.1, 4, 64, cu, cu_cmp, False
         )
 
-        assert out.shape == (TOKENS, HEADS, 512) and lse.shape == (HEADS, TOKENS)
+        assert out.shape == (TOKENS, HEADS, 512) and lse.shape == (TOKENS, HEADS)
+        assert out.requires_grad and not lse.requires_grad
         kind, metadata = fake_ops.calls[0]
         assert kind == "metadata"
         assert (metadata["cmp_topk"], metadata["cmp_ratio"]) == (512, 4)
@@ -117,7 +121,7 @@ class TestSparseFlashMla:
         query, kv, _, indices, sink, cu, cu_cmp = _inputs(topk)
 
         with pytest.raises(ValueError, match=message):
-            csa._sparse_flash_mla(
+            sfmla._sparse_flash_mla(
                 query,
                 kv,
                 torch.zeros(pool, 512),
@@ -141,7 +145,7 @@ class TestSparseFlashMla:
     ):
         query, kv, cmp_kv, indices, sink, cu, cu_cmp = _inputs()
 
-        out, _ = csa._sparse_flash_mla(
+        out, _ = sfmla._sparse_flash_mla(
             query, kv, cmp_kv, indices, sink, 0.1, ratio, 64, cu, cu_cmp, flag
         )
         out.sum().backward()
@@ -171,6 +175,86 @@ class TestSparseFlashMla:
                 assert native is None
             else:
                 assert torch.equal(native, torch.tensor(residual, dtype=torch.int32))
+
+    def test_tnd_wrapper_without_compressed_bank_backward(self, fake_ops):
+        seq, heads, dim = 12, 32, 512
+        query = torch.zeros(seq, heads, dim, dtype=torch.bfloat16, requires_grad=True)
+        raw = torch.zeros(24, dim, dtype=torch.bfloat16, requires_grad=True)
+        sink = torch.zeros(heads, dtype=torch.float32, requires_grad=True)
+        cu_q = torch.tensor([0, 4, 12], dtype=torch.int32)
+        cu_kv = torch.tensor([0, 8, 24], dtype=torch.int32)
+
+        out, _ = sfmla.npu_sparse_flash_mla(
+            query,
+            raw,
+            None,
+            None,
+            sink,
+            cu_q,
+            cu_kv,
+            None,
+            scale=0.1,
+            ratio=1,
+            window=4,
+        )
+        out.sum().backward()
+
+        for tensor, value in zip((query, raw, sink), (1.0, 2.0, 4.0)):
+            torch.testing.assert_close(tensor.grad, torch.full_like(tensor, value))
+        forward = [kwargs for kind, kwargs in fake_ops.calls if kind == "forward"][0]
+        assert forward["cmp_kv"] is None
+        assert forward["cmp_sparse_indices"] is None
+        assert forward["cmp_mask_mode"] == 0
+
+    def test_tnd_wrapper_decouples_kv_and_passes_lengths(self, fake_ops):
+        seq, heads, dim, topk = 12, 32, 512, 4
+        query = torch.zeros(seq, heads, dim, dtype=torch.bfloat16, requires_grad=True)
+        raw = torch.zeros(24, dim, dtype=torch.bfloat16, requires_grad=True)
+        bank = torch.zeros(12, dim, dtype=torch.bfloat16, requires_grad=True)
+        indices = torch.zeros(seq, topk, dtype=torch.int32)
+        indices[0, 1:] = -1
+        sink = torch.zeros(heads, dtype=torch.float32, requires_grad=True)
+        cu_q = torch.tensor([0, 4, 12], dtype=torch.int32)
+        cu_kv = torch.tensor([0, 8, 24], dtype=torch.int32)
+        cu_cmp = torch.tensor([0, 4, 12], dtype=torch.int32)
+
+        out, _ = sfmla.npu_sparse_flash_mla(
+            query,
+            raw,
+            bank,
+            indices,
+            sink,
+            cu_q,
+            cu_kv,
+            cu_cmp,
+            scale=0.1,
+            ratio=2,
+            window=4,
+            max_seqlen=11,
+            max_seqlen_ori=17,
+            max_seqlen_cmp=9,
+        )
+        out.sum().backward()
+
+        assert out.shape == (seq, heads, dim)
+        metadata = [kwargs for kind, kwargs in fake_ops.calls if kind == "metadata"][0]
+        grad_metadata = [
+            kwargs for kind, kwargs in fake_ops.calls if kind == "grad_metadata"
+        ][0]
+        for kwargs in (metadata, grad_metadata):
+            assert kwargs["max_seqlen_q"] == 11
+            assert kwargs["max_seqlen_ori_kv"] == 17
+            assert kwargs["max_seqlen_cmp_kv"] == 9
+        assert torch.equal(metadata["cu_seqlens_ori_kv"], cu_kv)
+        expected_lengths = torch.full((seq, 1), topk, dtype=torch.int32)
+        expected_lengths[0] = 1
+        assert torch.equal(metadata["cmp_topk_length"], expected_lengths)
+        for tensor, value in zip((query, raw, bank, sink), (1.0, 2.0, 3.0, 4.0)):
+            torch.testing.assert_close(tensor.grad, torch.full_like(tensor, value))
+        for kind in ("forward", "backward"):
+            kwargs = [kw for k, kw in fake_ops.calls if k == kind][0]
+            assert torch.equal(kwargs["cu_seqlens_ori_kv"], cu_kv)
+            assert kwargs["cmp_mask_mode"] == 3
 
 
 class TestAscendCSA2:

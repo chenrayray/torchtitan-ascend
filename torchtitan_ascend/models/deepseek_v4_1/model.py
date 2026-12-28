@@ -132,8 +132,8 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         x: torch.Tensor,
         attention_metadata: VarlenAttentionMetadata | None,
         positions: torch.Tensor | None = None,
-        cmp_k: torch.Tensor | None = None,
-        idx_k: torch.Tensor | None = None,
+        cmp_k: torch.Tensor | dict[int, torch.Tensor] | None = None,
+        idx_k: torch.Tensor | dict[int, torch.Tensor] | None = None,
         topk_indices: torch.Tensor | None = None,
         topk_scores: torch.Tensor | None = None,
         indexer_query: torch.Tensor | None = None,
@@ -145,7 +145,7 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         aux_loss_denominator: torch.Tensor | None = None,
         engram_hashes: torch.Tensor | None = None,
         engram_token_mask: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, ...]:
+    ) -> tuple[torch.Tensor | dict[int, torch.Tensor], ...]:
         """Return the hidden stream, pre-mix and available CSA2 state in input order."""
         if self.engram is not None:
             if engram_hashes is None:
@@ -201,8 +201,8 @@ class DeepSeekV41TransformerBlock(DeepSeekV4TransformerBlock):
         )
         remat.recompute_needs_tensor(x)
         x = self.hc_post(x, residual, post, comb)
-        # torch_remat requires a flat tensor tuple. The first KV source also
-        # produces index keys and top-k. The candidate pool may appear later.
+        # The packed path keeps a flat tensor tuple for torch_remat.
+        # Text CP carries per-document KV and index banks without remat.
         if cmp_k is None:
             return x, ffn_pre
         assert (
@@ -263,6 +263,7 @@ class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
         candidate_topk_blocks: int = 2048
         candidate_block_size: int = 8
         vision: VisionEmbeddings.Config | None = None
+        cp_cut_granularity: int = 0
         # the model-level engram hasher, shared by every engram layer
         engram_hash: "NgramHashState.Config | None" = None
 
@@ -360,6 +361,116 @@ class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
             parallelism=parallelism,
         )
 
+    def _cp_shard(
+        self,
+        input_dict: dict,
+        *,
+        input_shardings: dict,
+        parallelism_context: ParallelismContext,
+        parallelism: ParallelismConfig,
+    ) -> dict:
+        """Shard CP inputs on the variable cut points from the CP metadata.
+
+        TorchTitan's default ``shard_tensors`` splits every CP input evenly.
+        Cross-document CP can instead cut on LCM units, so each rank may own a
+        different token count. The metadata has already been prepared here and
+        carries the exact cut points for this batch.
+        """
+        from torchtitan.distributed import context_parallel
+        from torchtitan.distributed.parallelism_context import MeshAxisName
+        from torchtitan.distributed.spmd_types import spmd_mesh_group
+        from torchtitan.models.common.attention.cp_attention import CPInnerAttention
+
+        from .cp_attention import _DeepSeekV41CPInnerAttention, prepare_cp_metadata
+        from .cp_plan import DeepSeekV41CPMetadata
+
+        attention_metadata = input_dict.get("attention_metadata")
+        has_v41_inner = bool(attention_metadata) and any(
+            issubclass(inner_attention, _DeepSeekV41CPInnerAttention)
+            for inner_attention in attention_metadata
+        )
+        if not has_v41_inner:
+            return super()._cp_shard(
+                input_dict,
+                input_shardings=input_shardings,
+                parallelism_context=parallelism_context,
+                parallelism=parallelism,
+            )
+        if parallelism.context_parallel_load_balancer is not None:
+            raise NotImplementedError(
+                "Uneven cross-document CP requires contiguous token ownership."
+            )
+
+        cuts = None
+        prepared_metadata = []
+        cp_granularity = int(getattr(self, "cp_cut_granularity", 0) or 0)
+        shard_dims = context_parallel._cp_shard_dims(input_shardings)
+        if cp_granularity <= 0:
+            cp_granularity = compression_alignment(self.compress_ratios)
+        for inner_attention, metadata in attention_metadata.items():
+            if not issubclass(inner_attention, CPInnerAttention):
+                continue
+            if issubclass(inner_attention, _DeepSeekV41CPInnerAttention):
+                prepared = prepare_cp_metadata(
+                    metadata, permutation=None, lcm=cp_granularity
+                )
+            else:
+                prepared = inner_attention.prepare_cp_metadata(
+                    metadata, permutation=None
+                )
+            attention_metadata[inner_attention] = prepared
+            if isinstance(prepared, DeepSeekV41CPMetadata):
+                prepared_metadata.append(prepared)
+                cuts = prepared.cut_points
+        if cuts is None:
+            raise RuntimeError(
+                "DeepSeek V4.1 CP metadata did not produce CP cut points."
+            )
+        if prepared_metadata:
+            has_sharded_input = any(
+                isinstance(input_dict.get(name), torch.Tensor) for name in shard_dims
+            )
+            if has_sharded_input:
+                token_length = context_parallel.get_cp_input_seq_len(
+                    input_dict, input_shardings=input_shardings
+                )
+                for prepared in prepared_metadata:
+                    if prepared.cut_points[-1] != token_length:
+                        raise ValueError(
+                            f"CP metadata cut points end at {prepared.cut_points[-1]}, "
+                            f"but input token dimension length is {token_length}."
+                        )
+
+        cp_group = spmd_mesh_group(MeshAxisName.CP)
+        if cp_group is None:
+            raise RuntimeError("Uneven CP sharding requires an active CP mesh axis.")
+        rank = torch.distributed.get_rank(cp_group)
+        start, stop = cuts[rank], cuts[rank + 1]
+        prefix_updates: dict[str, tuple[torch.Tensor, str]] = {}
+        if self.engram_hash is not None:
+            max_history = int(self.engram_hash.layout.max_ngram_size) - 1
+            left = max(0, start - max_history)
+            if left < start:
+                for source_name, prefix_name in (
+                    ("input", "engram_prefix_tokens"),
+                    ("positions", "engram_prefix_positions"),
+                    ("padding_mask", "engram_prefix_padding_mask"),
+                ):
+                    value = input_dict.get(source_name)
+                    if isinstance(value, torch.Tensor):
+                        prefix_updates[prefix_name] = (
+                            value[left:start].contiguous(),
+                            source_name,
+                        )
+        for name, dim in shard_dims.items():
+            value = input_dict.get(name)
+            if isinstance(value, torch.Tensor):
+                input_dict[name] = value.narrow(dim, start, stop - start).contiguous()
+        for name, (value, layout_name) in prefix_updates.items():
+            input_dict[name] = value
+            input_shardings[name] = input_shardings[layout_name]
+        return input_dict
+
     def __init__(self, config: Config):
         # Reuse upstream V4's TP/CP validation, then init as a plain decoder:
         # V4's __init__ would also build the HcHead merge and the MTP stack,
@@ -368,6 +479,8 @@ class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
 
         tp = spmd_mesh_size("tp")
         if config.vision is not None:
+            if spmd_mesh_size("cp") > 1:
+                raise NotImplementedError("DeepSeek V4.1 vision requires CP=1")
             if tp > 1:
                 raise ValueError("DeepSeek V4.1 vision requires TP=1")
             if config.vision.image_token_id >= config.vocab_size:
@@ -387,15 +500,35 @@ class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
                         f"n_groups ({num_groups}) must be divisible by tp ({tp})"
                     )
         if spmd_mesh_size("cp") > 1:
-            raise NotImplementedError(
-                "Context Parallel is not yet supported for DeepSeek V4.1 sparse attention."
-            )
+            # CP is supported only through the CP variants in
+            # torchtitan_ascend/models/deepseek_v4_1/cp_attention.py; a CP mesh
+            # with unwrapped inner attention would silently shard documents
+            # across ranks and break the causal/indexer semantics.
+            from torchtitan.models.common.attention.cp_attention import CPInnerAttention
+
+            inner_types = {
+                layer.attention.inner_attention._owner
+                for layer in config.layers[: config.n_layers]
+            }
+            if not all(issubclass(t, CPInnerAttention) for t in inner_types):
+                raise NotImplementedError(
+                    "Context Parallel with CP>1 requires every layer's "
+                    "inner_attention to use CP inner attention; call "
+                    "apply_cp_transform first. Got "
+                    f"{sorted(t.__qualname__ for t in inner_types)}."
+                )
         Decoder.__init__(self, config)
         cfg = config
         self.hc_mult = cfg.hc_mult
         self.n_mtp_layers = 0
         self.n_main_layers = cfg.n_layers
         self.compress_ratios = tuple(cfg.compress_ratios)
+        cp_granularity = int(getattr(cfg, "cp_cut_granularity", 0) or 0)
+        self.cp_cut_granularity = (
+            cp_granularity
+            if cp_granularity > 0
+            else compression_alignment(self.compress_ratios)
+        )
         self.mtp_layers = ModuleList()
         self.vision = (
             cfg.vision.build(decoder_dim=cfg.dim) if cfg.vision is not None else None
@@ -407,14 +540,39 @@ class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
         tokens: torch.Tensor,
         positions: torch.Tensor | None,
         padding_mask: torch.Tensor | None,
+        *,
+        prefix_tokens: torch.Tensor | None = None,
+        prefix_positions: torch.Tensor | None = None,
+        prefix_padding_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         """Hash the step's n-grams once, upstream ``Transformer.forward`` order.
 
         Returns ``(hashes [T, n_engram_layers, n_hash_cols], token_mask)``;
-        look-back never crosses a document boundary or a masked position.
+        look-back never crosses a document boundary or a masked position.  CP
+        passes the bounded left prefix so local hashing sees real history; the
+        prefix rows are discarded before returning to the layers.
         """
         if self.engram_hash is None:
             return None, None
+        prefix_len = 0
+        if prefix_tokens is not None:
+            if prefix_tokens.numel():
+                prefix_len = prefix_tokens.size(0)
+                tokens = torch.cat((prefix_tokens, tokens), dim=0)
+                if positions is not None:
+                    if prefix_positions is None:
+                        raise ValueError(
+                            "CP Engram prefix positions are missing while "
+                            "positions are provided."
+                        )
+                    positions = torch.cat((prefix_positions, positions), dim=0)
+                if padding_mask is not None:
+                    if prefix_padding_mask is None:
+                        raise ValueError(
+                            "CP Engram prefix padding mask is missing while "
+                            "padding_mask is provided."
+                        )
+                    padding_mask = torch.cat((prefix_padding_mask, padding_mask), dim=0)
         if positions is not None:
             doc_ids = torch.cumsum(positions.eq(0).long(), 0) - 1
         else:
@@ -429,6 +587,10 @@ class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
             token_mask = text_T if token_mask is None else token_mask & text_T
             tokens = tokens.masked_fill(~token_mask, 0)
         hashes = cast(nn.Module, self.engram_hash)(tokens, doc_ids, token_mask)
+        if prefix_len:
+            hashes = hashes[prefix_len:]
+            if token_mask is not None:
+                token_mask = token_mask[prefix_len:]
         return hashes, token_mask
 
     def _embedded_inputs(
@@ -455,6 +617,9 @@ class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
         *,
         input_embeds: torch.Tensor | None = None,
         images: ImageBatch | None = None,
+        engram_prefix_tokens: torch.Tensor | None = None,
+        engram_prefix_positions: torch.Tensor | None = None,
+        engram_prefix_padding_mask: torch.Tensor | None = None,
     ):
         """Run the packed V4.1 stack with single-pass mHC and CSA2 state."""
         hidden = self._embedded_inputs(tokens, input_embeds=input_embeds)
@@ -468,10 +633,15 @@ class DeepSeekV41Model(MultimodalModel, DeepSeekV4Model):
             hidden = hidden.unsqueeze(1).repeat(1, self.hc_mult, 1)
 
         engram_hashes, engram_token_mask = self._engram_hashes(
-            tokens, positions, padding_mask
+            tokens,
+            positions,
+            padding_mask,
+            prefix_tokens=engram_prefix_tokens,
+            prefix_positions=engram_prefix_positions,
+            prefix_padding_mask=engram_prefix_padding_mask,
         )
         pre_mix = HcPre.identity_pre_mix(hidden, self.hc_mult)
-        sparse_state: list[torch.Tensor] = []
+        sparse_state: list[torch.Tensor | dict[int, torch.Tensor]] = []
         with spmd.no_typecheck():
             aux_loss_denominator = (
                 None if aux_loss_denominators is None else aux_loss_denominators[0]

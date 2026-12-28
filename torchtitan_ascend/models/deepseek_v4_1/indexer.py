@@ -36,7 +36,8 @@ dim, ``N`` = compressed pool size, ``K`` = selected slots.
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import NamedTuple, TYPE_CHECKING
+from types import SimpleNamespace
+from typing import Any, cast, NamedTuple, TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
@@ -73,11 +74,14 @@ REINDEX = IndexerMode.REINDEX
 REUSE = IndexerMode.REUSE
 
 
+IndexerKey = torch.Tensor | dict[int, torch.Tensor]
+
+
 class IndexerFeatures(NamedTuple):
     """Projected indexer tensors passed explicitly to fused KL loss kernels."""
 
     query: torch.Tensor
-    key: torch.Tensor
+    key: IndexerKey
     weights: torch.Tensor
 
 
@@ -124,7 +128,7 @@ def _student_logits(
     idx_k: torch.Tensor,
     weights: torch.Tensor,
     local_TK: torch.Tensor,
-    cu_seqlens: torch.Tensor,
+    cu_seqlens: torch.Tensor | None,
     compress_ratio: int,
 ) -> torch.Tensor:
     """The per-head scores at a document-local selection: the pass that
@@ -225,10 +229,108 @@ class Selector(Module):
             )
         return candidates
 
+    def _select_cross_doc_segment(
+        self,
+        idx_q: torch.Tensor,
+        weights: torch.Tensor,
+        bank: torch.Tensor,
+        meta,
+        seg,
+        candidates: torch.Tensor | None,
+        cursor: int,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Select one CP document segment using the packed selector path."""
+        ratio = self.compress_ratio
+        seg_len = seg.q_hi - seg.q_lo
+        rows = seg.q_hi // ratio
+        q_seg = idx_q[cursor : cursor + seg_len]
+        w_seg = weights[cursor : cursor + seg_len]
+        q_pad = q_seg.new_zeros((seg.q_hi, *q_seg.shape[1:]))
+        w_pad = w_seg.new_zeros((seg.q_hi, w_seg.size(-1)))
+        q_pad[seg.q_lo : seg.q_hi] = q_seg
+        w_pad[seg.q_lo : seg.q_hi] = w_seg
+        cand_pad = None
+        if candidates is not None:
+            cand_seg = candidates[cursor : cursor + seg_len, :rows]
+            cand_pad = torch.zeros(
+                (seg.q_hi, rows), dtype=torch.bool, device=idx_q.device
+            )
+            if cand_seg.size(1):
+                cand_pad[seg.q_lo : seg.q_hi, : cand_seg.size(1)] = cand_seg
+        metadata = SimpleNamespace(
+            cu_seq_q=torch.tensor(
+                [0, seg.q_hi], dtype=torch.int32, device=idx_q.device
+            ),
+            max_k=seg.q_hi,
+        )
+        indices, scores, cand_out = cast(Any, self)(
+            q_pad, bank, w_pad, metadata, candidates=cand_pad
+        )
+        if cand_out is not None:
+            cand_out = cand_out[seg.q_lo : seg.q_hi, :rows]
+        return (
+            indices[seg.q_lo : seg.q_hi],
+            scores[seg.q_lo : seg.q_hi],
+            cand_out,
+        )
+
+    def _forward_cross_doc(
+        self,
+        idx_q: torch.Tensor,
+        idx_k: dict[int, torch.Tensor],
+        weights: torch.Tensor,
+        meta,
+        candidates: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Run the per-document selection loop over a selector implementation."""
+        ratio = self.compress_ratio
+        topk = self.index_topk
+        out_indices: list[torch.Tensor] = []
+        out_scores: list[torch.Tensor] = []
+        out_candidates: list[torch.Tensor] = []
+        cursor = 0
+        for seg in meta.segments:
+            seg_len = seg.q_hi - seg.q_lo
+            rows = seg.q_hi // ratio
+            bank = idx_k[seg.doc_id][:rows]
+            indices, scores, cand_out = self._select_cross_doc_segment(
+                idx_q, weights, bank, meta, seg, candidates, cursor
+            )
+            if indices.size(1) < topk:
+                indices = F.pad(indices, (0, topk - indices.size(1)), value=-1)
+                scores = F.pad(scores, (0, topk - scores.size(1)), value=-torch.inf)
+            out_indices.append(indices)
+            out_scores.append(scores)
+            if cand_out is not None:
+                out_candidates.append(cand_out)
+            cursor += seg_len
+        indices_out = (
+            torch.cat(out_indices, dim=0)
+            if out_indices
+            else torch.empty((0, topk), dtype=torch.int32, device=idx_q.device)
+        )
+        scores_out = (
+            torch.cat(out_scores, dim=0) if out_scores else weights.new_empty((0, topk))
+        )
+        if out_candidates:
+            width = max(mask.size(1) for mask in out_candidates)
+            candidates_out = torch.cat(
+                [
+                    F.pad(mask, (0, width - mask.size(1)))
+                    if mask.size(1) < width
+                    else mask
+                    for mask in out_candidates
+                ],
+                dim=0,
+            )
+        else:
+            candidates_out = candidates
+        return indices_out, scores_out, candidates_out
+
     def forward(
         self,
         idx_q: torch.Tensor,
-        idx_k: torch.Tensor,
+        idx_k: torch.Tensor | dict[int, torch.Tensor],
         weights: torch.Tensor,
         attention_metadata: "VarlenAttentionMetadata | None",
         *,
@@ -241,6 +343,10 @@ class Selector(Module):
         for those entries, and the candidate pool this layer built (FULL mode
         with a candidate pool only).
         """
+        if isinstance(idx_k, dict):
+            return self._forward_cross_doc(
+                idx_q, idx_k, weights, attention_metadata, candidates
+            )
         num_cmp = idx_k.size(0)
         max_seqlen = (
             idx_q.size(0) if attention_metadata is None else attention_metadata.max_k
@@ -390,6 +496,36 @@ class HierarchicalIndexer(Indexer):
         x_rope = self.rope(x_rope, positions=positions)
         return torch.cat([x_nope, x_rope], dim=-1)
 
+    def _build_index_keys(
+        self,
+        latent: IndexerKey,
+        positions: torch.Tensor,
+        attention_metadata: "VarlenAttentionMetadata | None",
+    ) -> IndexerKey:
+        """Project and RoPE the shared index keys for a FULL layer."""
+        if not isinstance(latent, torch.Tensor):
+            raise ValueError("Packed FULL indexer requires a latent tensor.")
+        key = self.wk(latent)
+        remat.recompute_needs_tensor(key)
+        idx_k = self.k_norm(key)
+        # Entry j stands for the group starting at token j * ratio; index
+        # keys rotate at the same per-slot group starts as the compressed
+        # KV (per-document full groups; fixed-capacity padding slots carry
+        # position 0 and are unselectable via cu_seqlens_k).
+        if attention_metadata is not None:
+            from torchtitan_ascend.models.compression import compression_group_layout
+
+            num_slots = latent.size(0)
+            slots = torch.arange(num_slots, dtype=torch.int32, device=idx_k.device)
+            cmp_cu, _, start_tokens = compression_group_layout(
+                attention_metadata.cu_seq_q, self.compress_ratio, slots
+            )
+            start_tokens = torch.where(slots < cmp_cu[-1], start_tokens, 0)
+            group_positions = positions[start_tokens]
+        else:
+            group_positions = positions[:: self.compress_ratio]
+        return self._rope_partial(idx_k.unsqueeze(1), group_positions).squeeze(1)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -397,14 +533,14 @@ class HierarchicalIndexer(Indexer):
         positions: torch.Tensor,
         attention_metadata: "VarlenAttentionMetadata | None",
         *,
-        latent: torch.Tensor | None = None,
-        idx_k: torch.Tensor | None = None,
+        latent: IndexerKey | None = None,
+        idx_k: IndexerKey | None = None,
         topk_indices: torch.Tensor | None = None,
         topk_scores: torch.Tensor | None = None,
         candidates: torch.Tensor | None = None,
         indexer_features: IndexerFeatures | None = None,
     ) -> tuple[
-        torch.Tensor | None,
+        IndexerKey | None,
         torch.Tensor | None,
         torch.Tensor | None,
         torch.Tensor | None,
@@ -424,28 +560,7 @@ class HierarchicalIndexer(Indexer):
             assert (
                 latent is not None
             ), "A Full Mode indexer projects its keys from the compressor latent."
-            key = self.wk(latent)
-            remat.recompute_needs_tensor(key)
-            idx_k = self.k_norm(key)
-            # Entry j stands for the group starting at token j * ratio; index
-            # keys rotate at the same per-slot group starts as the compressed
-            # KV (per-document full groups; fixed-capacity padding slots carry
-            # position 0 and are unselectable via cu_seqlens_k).
-            if attention_metadata is not None:
-                from torchtitan_ascend.models.compression import (
-                    compression_group_layout,
-                )
-
-                num_slots = latent.size(0)
-                slots = torch.arange(num_slots, dtype=torch.int32, device=idx_k.device)
-                cmp_cu, _, start_tokens = compression_group_layout(
-                    attention_metadata.cu_seq_q, self.compress_ratio, slots
-                )
-                start_tokens = torch.where(slots < cmp_cu[-1], start_tokens, 0)
-                group_positions = positions[start_tokens]
-            else:
-                group_positions = positions[:: self.compress_ratio]
-            idx_k = self._rope_partial(idx_k.unsqueeze(1), group_positions).squeeze(1)
+            idx_k = self._build_index_keys(latent, positions, attention_metadata)
         else:
             assert idx_k is not None, (
                 "A Reindex Mode indexer rescores the shared index keys, which "
