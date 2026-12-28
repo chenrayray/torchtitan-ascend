@@ -36,12 +36,34 @@ stages:
           image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/common:latest
         outputs:
           need_build_ut: ${{ steps.set-skip.outputs.need_build_ut }}
+          cpu_image: ${{ steps.select-images.outputs.cpu_image }}
+          a2_image: ${{ steps.select-images.outputs.a2_image }}
         steps:
           - name: Checkout PR merge
             uses: checkout
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               fetch-depth: 0
+          - name: Select UT images
+            id: select-images
+            env:
+              TARGET_BRANCH: ${{ atomgit.event.pull_request.base.ref || atomgit.base_ref }}
+            run: |
+              set -eu
+              # Use the merge preview's first parent so a PR cannot switch its own images.
+              target_version=$(git show HEAD^1:assets/version.txt)
+              if [ "${TARGET_BRANCH:?Missing PR target branch}" = main ] && [ "$target_version" = 0.5.0 ]; then
+                # !528 pins torch in constraints.txt and CANN in ci/build.sh. Update both
+                # dated tags together after validating the next main baseline.
+                cpu=swr.cn-north-4.myhuaweicloud.com/atlas-ci/pr-torchtitan-ascend:2.16.0_x86_64_test_20261226
+                a2=swr.cn-north-4.myhuaweicloud.com/atlas-ci/pr-torchtitan-ascend:9.3.0-weekly.20261216.01_a2_2.16.0_aarch64_test_20261226
+              else
+                # Keep the existing images for v0.4.0 and other targets until each migrates.
+                cpu=swr.cn-north-4.myhuaweicloud.com/atlas-ci/torchtitan-ascend-pr:cpu-latest
+                a2=swr.cn-north-4.myhuaweicloud.com/atlas-ci/torchtitan-ascend-pr:a2-latest
+              fi
+              printf 'cpu_image=%s\na2_image=%s\n' "$cpu" "$a2" >> "$ATOMGIT_OUTPUT"
+              printf 'Target %s (%s) CPU=%s A2=%s\n' "$TARGET_BRANCH" "$target_version" "$cpu" "$a2"
           - name: Only_doc_commit
             id: filter
             uses: paths-changes-filter
@@ -168,7 +190,7 @@ stages:
         if: ${{ jobs.Detect_file_changes.outputs.need_build_ut == 'yes' }}
         runs-on: [self-hosted, default, x86, cpu=16]
         container:
-          image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/torchtitan-ascend-pr:cpu-latest
+          image: ${{ jobs.Detect_file_changes.outputs.cpu_image }}
         steps:
           - name: Checkout PR merge
             uses: checkout
@@ -182,7 +204,7 @@ stages:
         if: ${{ jobs.Detect_file_changes.outputs.need_build_ut == 'yes' }}
         runs-on: [self-hosted, default, npu=1]
         container:
-          image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/torchtitan-ascend-pr:a2-latest
+          image: ${{ jobs.Detect_file_changes.outputs.a2_image }}
         steps:
           - name: Checkout PR merge
             uses: checkout
@@ -196,7 +218,7 @@ stages:
         if: ${{ jobs.Detect_file_changes.outputs.need_build_ut == 'yes' }}
         runs-on: [self-hosted, default, npu=2]
         container:
-          image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/torchtitan-ascend-pr:a2-latest
+          image: ${{ jobs.Detect_file_changes.outputs.a2_image }}
         steps:
           - name: Checkout PR merge
             uses: checkout
@@ -210,7 +232,7 @@ stages:
         if: ${{ jobs.Detect_file_changes.outputs.need_build_ut == 'yes' }}
         runs-on: [self-hosted, npu=8]
         container:
-          image: swr.cn-north-4.myhuaweicloud.com/atlas-ci/torchtitan-ascend-pr:a2-latest
+          image: ${{ jobs.Detect_file_changes.outputs.a2_image }}
         steps:
           - name: Checkout PR merge
             uses: checkout
