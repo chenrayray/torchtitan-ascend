@@ -13,6 +13,36 @@ from torchtitan_ascend.experiments.rl.qwen4.consistent import _Route, tp4_sum
 from torchtitan_ascend.experiments.rl.qwen4.consistent_qsa import ordered_groups
 
 
+@pytest.mark.parametrize(
+    "mode,allow_hf32,expected",
+    [
+        (None, False, "KEEP_DTYPE"),
+        ("USE_FP32_ADD", False, "USE_FP32_ADD"),
+        (None, True, None),
+    ],
+)
+def test_qwen4_worker_matches_rollout_matmul_default(
+    monkeypatch, mode, allow_hf32, expected
+):
+    from torchtitan_ascend.experiments.rl.actors import bootstrap
+
+    matmul = SimpleNamespace(cube_math_type=mode, allow_hf32=allow_hf32)
+    levels = []
+    npu = SimpleNamespace(
+        matmul=matmul,
+        CubeMathType=SimpleNamespace(KEEP_DTYPE="KEEP_DTYPE"),
+        set_deterministic_level=levels.append,
+    )
+    monkeypatch.setitem(sys.modules, "torch_npu", SimpleNamespace(npu=npu))
+    monkeypatch.setattr(bootstrap, "setup_npu", lambda: None)
+    monkeypatch.setattr(torch, "use_deterministic_algorithms", lambda enabled: None)
+    monkeypatch.setattr(torch.utils, "deterministic", SimpleNamespace())
+    bootstrap.setup_qwen4_worker()
+    assert levels == [3]
+    assert matmul.cube_math_type == expected
+    assert matmul.allow_hf32 == allow_hf32
+
+
 def test_exact_scores_and_gradient(monkeypatch):
     from torchtitan.rl.trainer.losses import dapo, GRPOLoss
 

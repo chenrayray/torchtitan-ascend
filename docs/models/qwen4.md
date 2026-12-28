@@ -136,4 +136,6 @@ def multimodal_config(assets, tokenizer, dataloader, *, fused=False):
 
 每个训练槽只放一条右填充至 3072 token 的序列。启用 `torch_npu.npu.set_deterministic_level(3)`，关闭前缀缓存和路由回放（R3），不使用冻结的参考模型。
 
+在升级到`torch_npu 2.15.0`后，训练端默认使用Vector归约，vLLM-Ascend仍使用Cube归约。即使两端都启用确定性等级3，不同的归约顺序也会引入舍入差异。为对齐归约顺序，Qwen4训练和生成进程启动时默认将`torch.npu.matmul.cube_math_type`设为`torch.npu.CubeMathType.KEEP_DTYPE`，保留FP32输入。
+
 训练端独立选路并模拟 TP4 的 BF16 归约顺序，训练和生成端的 QSA 前向均使用相同的 Triton 内核，对所有有效位置按固定顺序做 FP32 归约，包括前 2048 个位置。反向仍使用掩码融合注意力重算。GRPO 裁剪前逐位核对所有回答 token 的 FP32 对数概率，包括零优势样本。非有限值或训推不bitwise一致会中止更新。检查 `bit_wise/checked_tokens/frac` 接近 1、`bit_wise/logprob_diff/max` 为 0，且第二步使用更新后的策略。该检查不覆盖其他词表项或反向梯度。
