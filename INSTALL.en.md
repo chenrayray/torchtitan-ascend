@@ -3,11 +3,12 @@
 ## Environment Requirements
 
 - Hardware and OS: Ascend 950PR&DT series products and Linux aarch64.
-- Software: Python 3.12, CANN 9.3.0-beta.2, and the matching driver and firmware.
+- Software: Python 3.12, CANN 9.3.0, and the matching driver and firmware.
 - Build tools: Git, curl, a compiler that supports C++20, Clang/LLD, and the zlib development library.
 
 | Component | Version |
 |---|---|
+| Python | `3.12` |
 | PyTorch | `2.16.0+cpu` |
 | Torchvision | `0.29.2+cpu` |
 | torch_npu | [2.16.0rc1](https://gitcode.com/Ascend/pytorch/releases/compatibility_release-pytorch2.16.0) |

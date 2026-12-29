@@ -7,7 +7,7 @@ git clone https://gitcode.com/Ascend/torchtitan-ascend.git
 cd torchtitan-ascend
 ```
 
-在已有环境中安装使用 CANN 9.3.0-beta.2。CI 镜像使用 [12 月 16 日的 CANN 周包](ci/OVERVIEW.zh.md#构建镜像)。[安装脚本](scripts/build-npu-wheels.sh)根据主机架构下载 CPython 3.12 的 torch_npu 官方 WHL（Linux aarch64 或 x86_64），校验 SHA-256 后安装。[constraints.txt](constraints.txt) 锁定配套版本。
+CI 镜像使用 [12 月 16 日的 CANN 周包](ci/OVERVIEW.zh.md#构建镜像)。[安装脚本](scripts/build-npu-wheels.sh)根据主机架构下载 CPython 3.12 的 torch_npu 官方 WHL（Linux aarch64 或 x86_64），校验 SHA-256 后安装。[constraints.txt](constraints.txt) 锁定配套版本。
 
 ## 构建 Docker 镜像
 
@@ -85,6 +85,7 @@ source .venv/bin/activate
 
 | 依赖 | 版本或 Git 提交 |
 | --- | --- |
+| Python | `3.12` |
 | torchtitan | `0.5.0` |
 | torch | `2.16.0+cpu` |
 | torch_npu | [2.16.0rc1](https://gitcode.com/Ascend/pytorch/releases/compatibility_release-pytorch2.16.0) |
