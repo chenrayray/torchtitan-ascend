@@ -10,12 +10,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
 
 import torch
 import torch_remat as remat
 from torchtitan.config import derive, override
 from torchtitan.models.common.moe.token_dispatcher import (
+    _ep_process_group,
     AllToAllTokenDispatcher,
     BaseEPTokenDispatcher,
 )
@@ -47,7 +47,6 @@ class AscendDeepEPTokenDispatcher(BaseEPTokenDispatcher):
 
     num_experts: int
     top_k: int
-    ep_mesh: Any
     _remat_module_fqn: str | None
     remat_region_name: Callable[[str], str]
     remat_should_recompute: Callable[[str], bool]
@@ -83,9 +82,10 @@ class AscendDeepEPTokenDispatcher(BaseEPTokenDispatcher):
 
     def init_buffer(self) -> None:
         """Resolve the EP group; the buffer itself is created on first dispatch."""
-        if self.ep_mesh is None:
+        group = _ep_process_group()
+        if group is None:
             raise ValueError("DeepEP requires expert parallel degree > 1")
-        if self.ep_mesh.size() % 2:
+        if group.size() % 2:
             raise ValueError("DeepEP requires an even expert parallel degree")
 
     def _ensure_buffer(self) -> None:
@@ -95,8 +95,10 @@ class AscendDeepEPTokenDispatcher(BaseEPTokenDispatcher):
         constructor barrier cannot deadlock.
         """
         if self._buffer_entry is None:
+            group = _ep_process_group()
+            assert group is not None
             self._buffer_entry = runtime.get_buffer(
-                self.ep_mesh.get_group(),
+                group,
                 hidden=self.hidden_dim,
                 num_max_tokens_per_rank=self.num_max_tokens_per_rank,
                 num_topk=self.top_k,
@@ -111,12 +113,12 @@ class AscendDeepEPTokenDispatcher(BaseEPTokenDispatcher):
         x_TD: torch.Tensor,
         topk_scores_TK: torch.Tensor,
         topk_expert_ids_TK: torch.Tensor,
-        num_local_tokens_per_expert_E: torch.Tensor,
+        routing_map_TE: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, DispatchState]:
         """Dispatch through the EPBuffer; received counts come from its handle."""
-        # Ignore the router-provided counts; DeepEP returns per-local-expert
+        # Ignore the router map; DeepEP returns per-local-expert
         # received counts in its handle.
-        del num_local_tokens_per_expert_E
+        del routing_map_TE
         if x_TD.dtype != torch.bfloat16:
             raise ValueError(f"DeepEP dispatch requires BF16 input, got {x_TD.dtype}")
         if x_TD.shape[0] > self.num_max_tokens_per_rank:

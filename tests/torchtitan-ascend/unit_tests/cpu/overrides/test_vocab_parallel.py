@@ -14,7 +14,7 @@ import torch.distributed as dist
 from torchtitan.components.optim import LRSchedulersContainer
 from torchtitan.config import override
 from torchtitan.config.override import apply_overrides, parse_cli_imports
-from torchtitan.models.common.embedding import Embedding
+from torchtitan.models.common.embedding import VocabParallelEmbedding
 
 from torchtitan_ascend.config.override_utils import add_override, override_target
 from torchtitan_ascend.overrides.vocab_parallel import (
@@ -59,11 +59,13 @@ def test_device_vp_selects_only_engram_and_preserves_the_recipe():
     assert not _needs_gloo(config)
     ((name, table, _, _),) = config.model.traverse(AscendVocabParallelEmbedding.Config)
     assert name.endswith(".engram_layer.multi_head_embedding.embedding")
-    assert type(config.model.tok_embeddings) is Embedding.Config
+    assert type(config.model.tok_embeddings) is VocabParallelEmbedding.Config
     original = next(
-        node for fqn, node, _, _ in base.model.traverse(Embedding.Config) if fqn == name
+        node
+        for fqn, node, _, _ in base.model.traverse(VocabParallelEmbedding.Config)
+        if fqn == name
     )
-    assert type(original) is Embedding.Config
+    assert type(original) is VocabParallelEmbedding.Config
     assert table.num_embeddings == original.num_embeddings
     assert table.vp_plan["apply_modules"] == [""]
     assert table.vp_plan["apply_vfsdp_modules"] == [""]
@@ -127,8 +129,8 @@ def test_invalid_device_vp_options(options, message):
 @pytest.mark.parametrize(
     "section, field, value, message",
     [
-        ("training", "enable_cpu_offload", True, "CPU offload"),
-        ("training", "disable_cuda_graphs", False, "graph"),
+        ("parallelism", "fsdp_enable_cpu_offloading", True, "CPU offload"),
+        ("training", "disable_accelerator_graphs", False, "graph"),
         ("parallelism", "pipeline_parallel_degree", 2, "TP=CP=PP=1"),
     ],
 )
@@ -209,7 +211,7 @@ def test_recipe_preserves_ordered_patterns_and_excludes_other_tables(host):
     assert _needs_gloo(cfg) is host
     assert (
         type(cfg.model.layers[0].engram_layer.multi_head_embedding.embedding)
-        is Embedding.Config
+        is VocabParallelEmbedding.Config
     )
     assert plan.apply_modules == patterns
     with pytest.raises(ValueError, match="matched no"):

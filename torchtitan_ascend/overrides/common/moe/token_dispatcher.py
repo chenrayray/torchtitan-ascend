@@ -12,10 +12,10 @@ from dataclasses import dataclass
 import spmd_types as spmd
 import torch
 import torch_remat as remat
-from torch.distributed.device_mesh import DeviceMesh
 from torchtitan.config import derive, override
 from torchtitan.distributed.spmd_types import maybe_set_sparse_mesh
 from torchtitan.models.common.moe.token_dispatcher import (
+    _ep_process_group,
     AllToAllDispatchMetadata,
     AllToAllTokenDispatcher,
     LocalDispatchMetadata,
@@ -30,7 +30,6 @@ from torchtitan_ascend.overrides.common.moe.permute import permute, unpermute
 class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
     """Use paired permutation maps for local and EP token routing."""
 
-    ep_mesh: DeviceMesh | None
     num_experts: int
     remat_region_name: Callable[[str], str]
     remat_should_recompute: Callable[[str], bool]
@@ -50,7 +49,7 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
         x_TD: torch.Tensor,
         topk_scores_TK: torch.Tensor,
         topk_expert_ids_TK: torch.Tensor,
-        num_local_tokens_per_expert_E: torch.Tensor,
+        routing_map_TE: torch.Tensor,
     ) -> tuple[
         torch.Tensor, torch.Tensor, LocalDispatchMetadata | AllToAllDispatchMetadata
     ]:
@@ -63,8 +62,7 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
             x_TD: Input token features [T, D] from the current rank.
             topk_scores_TK: Routing weights [T, K], saved for combine().
             topk_expert_ids_TK: Selected global expert IDs [T, K], in [0, E).
-            num_local_tokens_per_expert_E: Counts [E] of this rank's token
-                assignments to every global expert, including remote experts.
+            routing_map_TE: Boolean token-to-expert assignments [T, E].
 
         Returns:
             routed_input_RD: Expert-grouped token features [R, D]. Without
@@ -74,15 +72,10 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
             metadata: Routing weights, inverse permutation maps and all-to-all
                 splits needed by combine() to restore and merge expert outputs.
         """
-        if spmd.is_type_checking():
-            spmd.mutate_type(
-                num_local_tokens_per_expert_E,
-                src=spmd.P,
-                dst={"dp": spmd.V, "cp": spmd.V, "tp": spmd.V},
-            )
+        num_local_tokens_per_expert_E = routing_map_TE.sum(dim=0)
 
         # EP=1: local dispatch — no all-to-all needed.
-        if self.ep_mesh is None:
+        if _ep_process_group() is None:
             routed_input_ND, local_sorted_indices_N = permute(
                 x_TD, topk_expert_ids_TK.to(torch.int32)
             )
@@ -134,13 +127,13 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
         num_local_tokens_per_expert_E: torch.Tensor,
     ) -> tuple[torch.Tensor, ...]:
         """Return tensors only from the complete dispatch remat region."""
-        assert self.ep_mesh is not None
-        ep_size = self.ep_mesh.size()
+        pg = _ep_process_group()
+        assert pg is not None
+        ep_size = pg.size()
         routed_input_ND, local_sorted_indices_N = permute(
             x_TD, topk_expert_ids_TK.to(torch.int32)
         )
         with maybe_set_sparse_mesh():
-            pg = "ep"
             if spmd.is_type_checking():
                 num_local_tokens_per_expert_E = spmd.reinterpret_mesh(
                     num_local_tokens_per_expert_E, spmd.current_mesh()
@@ -221,7 +214,7 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
             out_TD: Routing-weighted sum of top-K expert outputs [T, D],
                 arranged in the original local token order.
         """
-        if self.ep_mesh is None:
+        if _ep_process_group() is None:
             remat.recompute_needs_tensor(routed_output_RD)
             return unpermute(
                 routed_output_RD,
@@ -253,8 +246,10 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
     ) -> torch.Tensor:
         with maybe_set_sparse_mesh():
             routed_output_RD = unpermute(routed_output_RD, ep_sorted_indices_R)
+            pg = _ep_process_group()
+            assert pg is not None
             routed_output_RD = self._combine_token_exchange(
-                routed_output_RD, "ep", input_splits, output_splits
+                routed_output_RD, pg, input_splits, output_splits
             )
         if spmd.is_type_checking():
             routed_output_RD = spmd.reinterpret_mesh(

@@ -20,7 +20,7 @@ import torch_remat as remat
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.tensor import DTensor
 
-from torchtitan.config import Function
+from torchtitan.config import CallableFunction, Function
 from torchtitan.distributed.fsdp import resolve_fsdp_mesh
 from torchtitan.distributed.parallelism_context import ParallelismContext
 from torchtitan.models.base.module import Module
@@ -415,7 +415,7 @@ class PLELayer(Module):
         norm_conv: GroupedOffsetRMSNorm.Config
         conv1d: Conv1d.Config
         convolution: Function.Config = field(
-            default_factory=lambda: Function.Config(fn=ple_convolution)
+            default_factory=lambda: CallableFunction.Config(fn=ple_convolution)
         )
 
     def __init__(self, config: Config):

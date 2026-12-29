@@ -6,9 +6,6 @@ import torch
 
 
 @pytest.mark.npu
-@pytest.mark.xfail(
-    reason="triton-ascend cannot lower aten.index inside the mask subgraph"
-)
 def test_compiled_flex_preserves_short_packed_mask_gqa_gradients():
     if not hasattr(torch, "npu") or not torch.npu.is_available():
         pytest.skip("requires one visible Ascend NPU")

@@ -6,9 +6,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-import torch.distributed as dist
 from torchtitan.config import derive, override
-from torchtitan.observability.profiler import Profiler
+from torchtitan.observability.profiler import (
+    CuspyTraceProfiler,
+    KinetoTraceProfiler,
+    Profiler,
+)
 
 logger = logging.getLogger(__name__)
 torch_npu: Any = None
@@ -21,10 +24,18 @@ def _get_torch_npu() -> Any:
 
 
 class NPUProfiler(Profiler):
-    """Collect profiling data for CPU/NPU devices."""
+    """Keep the upstream lifecycle and mark the override as applied."""
 
     @dataclass(kw_only=True, slots=True)
     class Config(Profiler.Config):
+        pass
+
+
+class NPUTraceProfiler(KinetoTraceProfiler):
+    """Record CPU and NPU activities using the torch_npu trace backend."""
+
+    @dataclass(kw_only=True, slots=True)
+    class Config(KinetoTraceProfiler.Config):
         start_step: int | None = None
         end_step: int | None = None
         save_dir: str | None = None
@@ -40,7 +51,7 @@ class NPUProfiler(Profiler):
 
         def __post_init__(self) -> None:
             if self.start_step is None and self.end_step is None:
-                Profiler.Config.__post_init__(self)
+                KinetoTraceProfiler.Config.__post_init__(self)
             elif self.start_step is None or self.end_step is None:
                 raise ValueError("start_step and end_step must be provided together")
             elif self.start_step < 0 or self.end_step <= self.start_step:
@@ -72,56 +83,58 @@ class NPUProfiler(Profiler):
                 raise ValueError(
                     "ranks must contain nonnegative global ranks, or be [-1] or None for all ranks"
                 )
-            if cast(Profiler.Config, self).cuspy is not None:
-                raise ValueError("NPU profiling cannot be combined with cuspy")
 
-    def build_torch_profiler(
-        self, *, global_step: int, base_folder: str, leaf_folder: str
+        def build(self, *, rank: int, **kwargs):
+            if self.ranks is not None and self.ranks != [-1] and rank not in self.ranks:
+                return None
+            return KinetoTraceProfiler.Config.build(self, rank=rank, **kwargs)
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        global_step: int,
+        base_folder: str,
+        leaf_folder: str,
+        rank: int,
     ):
-        """Start a periodic schedule or a relative one-shot profiling window."""
-        cfg = cast(Profiler, self)._config
-        if not cfg.enable_profiling:
-            return None
-
-        rank = dist.get_rank() if dist.is_initialized() else 0
-        if cfg.ranks is not None and cfg.ranks != [-1] and rank not in cfg.ranks:
-            return None
-
+        cfg = config
         trace_dir = (
-            os.path.join(base_folder, cfg.save_traces_folder)
+            os.path.join(base_folder, cfg.save_folder)
             if cfg.save_dir is None
             else cfg.save_dir
         )
 
         # Use the recipe's periodic schedule when no explicit window is provided.
         if cfg.start_step is None:
-            warmup, active = cfg.profiler_warmup, cfg.profiler_active
-            wait = cfg.profile_freq - (warmup + active)
+            warmup, active = cfg.warmup, cfg.active
+            wait = cfg.freq - (warmup + active)
             additional_params = {
                 key: value
                 for key, value in [
-                    ("repeat", cfg.profiler_repeat),
-                    ("skip_first", cfg.profiler_skip_first),
-                    ("skip_first_wait", cfg.profiler_skip_first_wait),
+                    ("repeat", cfg.repeat),
+                    ("skip_first", cfg.skip_first),
+                    ("skip_first_wait", cfg.skip_first_wait),
                 ]
                 if value is not None
             }
             logger.info(
                 "Profiling every %d steps from restored step %d on rank %d; "
                 "traces will be saved at %s",
-                cfg.profile_freq,
+                cfg.freq,
                 global_step,
                 rank,
                 trace_dir,
             )
         else:
             wait, warmup = 0, 0
-            active = cfg.end_step - cfg.start_step
+            end_step = cast(int, cfg.end_step)
+            active = end_step - cfg.start_step
             additional_params = {"repeat": 1, "skip_first": cfg.start_step}
             logger.info(
                 "Profiling global steps (%d, %d] on rank %d; traces will be saved at %s",
                 global_step + cfg.start_step,
-                global_step + cfg.end_step,
+                global_step + end_step,
                 rank,
                 trace_dir,
             )
@@ -174,7 +187,7 @@ class NPUProfiler(Profiler):
         if cfg.start_step is None:
             prof.step_num = global_step
         prof.__enter__()
-        return prof
+        self.backend = self._torch_profiler = prof
 
 
 @override(
@@ -218,17 +231,17 @@ def npu_profiler(
         profile_memory: Record profiler memory events, separate from snapshots.
         ranks: Global ranks to collect; [-1] or None collects all ranks.
         save_dir: Explicit output directory, used directly. None resolves the original
-            save_traces_folder relative to the training output directory.
+            save_folder relative to the training output directory.
 
     Returns:
         Configuration that builds NPU Profiler.
     """
-    return derive(
-        cfg,
-        NPUProfiler.Config,
-        enable_profiling=(
-            cfg.enable_profiling if enable_profiling is None else enable_profiling
-        ),
+    if isinstance(cfg.trace, CuspyTraceProfiler.Config):
+        raise ValueError("NPU profiling cannot be combined with cuspy")
+    enabled = cfg.trace is not None if enable_profiling is None else enable_profiling
+    trace = derive(
+        cfg.trace or KinetoTraceProfiler.Config(),
+        NPUTraceProfiler.Config,
         start_step=start_step,
         end_step=end_step,
         level=level,
@@ -242,3 +255,4 @@ def npu_profiler(
         ranks=None if ranks is None else list(ranks),
         save_dir=save_dir,
     )
+    return derive(cfg, NPUProfiler.Config, trace=trace if enabled else None)

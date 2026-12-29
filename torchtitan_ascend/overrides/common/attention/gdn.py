@@ -10,9 +10,15 @@ from importlib import import_module
 
 import torch
 import torch.nn.functional as F
+import torch_remat as remat
 from torchtitan.config import derive, override
 from torchtitan.models.base.module import Module
-from torchtitan.models.common.attention.gdn import GDN, GDNKernel, InnerGDN
+from torchtitan.models.common.attention.gdn import (
+    _split_in_proj,
+    GDN,
+    GDNKernel,
+    InnerGDN,
+)
 from torchtitan.models.common.attention.linear_attention import LinearAttentionMetadata
 
 from torchtitan_ascend.device import require_device
@@ -158,9 +164,7 @@ class AscendInnerGDN(InnerGDN):
 
     def forward(
         self,
-        query_TC,
-        key_TC,
-        value_TC,
+        mixed_qkv_TC,
         a_TH,
         b_TH,
         conv_q_weight_C1W,
@@ -181,9 +185,7 @@ class AscendInnerGDN(InnerGDN):
                 "fla-npu GDN does not support context-parallel attention metadata"
             )
         return super().forward(
-            query_TC,
-            key_TC,
-            value_TC,
+            mixed_qkv_TC,
             a_TH,
             b_TH,
             conv_q_weight_C1W,
@@ -233,43 +235,28 @@ class AscendFusedQKVGDN(GDN):
             GDN.Config.__post_init__(self)
             if self.seq_len <= 0:
                 raise ValueError("Fused GDN requires a positive seq_len")
-            q, k, v = self.in_proj_q, self.in_proj_k, self.in_proj_v
             if (
-                q.bias
-                or k.bias
-                or v.bias
+                self.in_proj.bias
                 or self.key_head_dim <= 0
                 or self.key_head_dim != self.value_head_dim
-                or q.out_features != k.out_features
-                or q.out_features % self.key_head_dim
-                or v.out_features != self.n_heads * self.value_head_dim
             ):
                 raise ValueError(
-                    "Fused GDN requires bias-free QKV with equal head widths"
+                    "Fused GDN requires bias-free QKV with equal positive head widths"
                 )
 
     def __init__(self, config: Config):
         super().__init__(config)
         self.seq_len = config.seq_len
-        self.qkv_heads = (
-            config.in_proj_q.out_features // config.key_head_dim,
-            config.in_proj_k.out_features // config.key_head_dim,
-            config.n_heads,
-        )
+        self.qkv_heads = (config.n_key_heads, config.n_key_heads, config.n_heads)
 
     def forward(self, x_TD, attention_metadata=None):
         from fsdp_turbo.ops.npu.causal_conv1d_ascendc import AscendCCausalConv1dFunction
 
-        qkv_TC = F.linear(
-            x_TD,
-            torch.cat(
-                (self.in_proj_q.weight, self.in_proj_k.weight, self.in_proj_v.weight)
-            ),
+        projected_TC = self.in_proj(x_TD)
+        remat.recompute_needs_tensor(projected_TC)
+        qkv_TC, a_TH, b_TH, gate_THK = _split_in_proj(
+            projected_TC, self.in_proj_split_sizes, self.value_head_dim
         )
-        gate_THK = self.in_proj_z(x_TD).unflatten(
-            -1, (self.qkv_heads[-1], self.value_head_dim)
-        )
-        a_TH, b_TH = self.in_proj_a(x_TD), self.in_proj_b(x_TD)
         weight_CW = torch.cat(
             (self.conv_q.weight, self.conv_k.weight, self.conv_v.weight)
         ).squeeze(1)

@@ -3,8 +3,8 @@
 # Apply runtime pins after overrides remove CUDA-only extras.
 -r requirements.txt
 # Keep the PyTorch / torch_npu ABI baseline when resolving dependencies.
-torch==2.15.0+cpu
-torch-npu==2.15.0.post1
+torch==2.16.0+cpu
+torch-npu==2.16.0rc1
 torchvision==0.29.2+cpu
 # Keep optional installs and the test environment on the same versions.
 pytest==8.3.5
@@ -13,7 +13,7 @@ transformers==5.19.0
 numpy==1.26.4
 pyarrow==21.0.0
 # Select the wheel matching the NPU generation.
-flash-linear-attention-npu-a2==26.11.0.dev20261207+db3d36b
-flash-linear-attention-npu-a5==26.11.0.dev20261207+db3d36b
+flash-linear-attention-npu-a2==26.12.0.dev20261218+67960a1
+flash-linear-attention-npu-a5==26.12.0.dev20261218+67960a1
 # The patched source build reuses this release wheel's BishengIR payload.
-triton-ascend==3.6.0
+triton-ascend==3.6.0.post3

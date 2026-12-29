@@ -66,7 +66,9 @@ class _SparseAdamConfig(BaseOptimizer.Config):
         if not math.isfinite(self.eps) or self.eps <= 0:
             raise ValueError("Host SparseAdam eps must be finite and positive")
 
-    def build(self, *, params) -> BaseOptimizer:
+    def build(
+        self, *, params, parallelism_context: ParallelismContext | None = None
+    ) -> BaseOptimizer:
         return _sparse_adam_impl()(
             params, row_grads=self.row_grads, lr=self.lr, betas=self.betas, eps=self.eps
         )
@@ -90,7 +92,8 @@ def _host_container_config(base: type[OptimizersContainer.Config]):
             config: Config,
             *,
             model_parts: list[torch.nn.Module],
-            enable_cuda_graph: bool = False,
+            parallelism_context: ParallelismContext | None = None,
+            enable_accelerator_graph: bool = False,
         ) -> None:
             from fsdp_turbo.distributed.vocab_parallel import host_vocab_row_grads
 
@@ -102,7 +105,10 @@ def _host_container_config(base: type[OptimizersContainer.Config]):
                 raise ValueError("Host VP requires a trainable Host vocabulary")
             config = _route_host_vocab_parameters(config, model, rows)
             super().__init__(
-                config, model_parts=model_parts, enable_cuda_graph=enable_cuda_graph
+                config,
+                model_parts=model_parts,
+                parallelism_context=parallelism_context,
+                enable_accelerator_graph=enable_accelerator_graph,
             )
             if torch.accelerator.is_available():
                 device = torch.device("npu", torch.accelerator.current_device_index())

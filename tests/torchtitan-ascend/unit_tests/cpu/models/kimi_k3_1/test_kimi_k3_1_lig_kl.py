@@ -75,7 +75,9 @@ def test_indexer_kl_retention_preserves_gradients_and_single_metric(
     indices = torch.tensor([[0, -1], [0, 1], [2, -1], [-1, -1]])
     padding = torch.tensor([False, False, False, True])
     offsets = torch.tensor([0, 2, 4], dtype=torch.int32)
-    metadata = VarlenAttentionMetadata(offsets, offsets, 2, 2)
+    metadata = VarlenAttentionMetadata(
+        cu_seq_q=offsets, cu_seq_k=offsets, max_q=2, max_k=2
+    )
     results = []
     for checkpointed in [False, True]:
         module = build()

@@ -323,8 +323,8 @@ def test_native_routed_forward_passes_cumulative_offsets_to_both_projections():
     x = torch.randn(2, 64, dtype=torch.bfloat16, requires_grad=True)
     scores = torch.full((2, 2), 0.5, requires_grad=True)
     ids = torch.tensor([[0, 2], [2, 0]])
-    counts = torch.tensor([2, 0, 2])
-    output = module(x, scores, ids, counts)
+    routing_map = torch.zeros(2, 3, dtype=torch.bool).scatter_(1, ids, True)
+    output = module(x, scores, ids, routing_map)
     assert len(calls) == 2
     for offsets in calls:
         torch.testing.assert_close(offsets, torch.tensor([2, 2, 4], dtype=torch.int32))

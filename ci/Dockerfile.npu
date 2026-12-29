@@ -1,20 +1,40 @@
-# syntax=docker/dockerfile:1
 # SPDX-License-Identifier: BSD-3-Clause
 ARG PYTHON_VERSION=3.12
 ARG CANN_VERSION=9.3.0-beta.2
 ARG DEVICE=a2
+ARG CANN_CHANNEL=release
+ARG A2_BASE_IMAGE=ascendai/cann:${CANN_VERSION}-910b-ubuntu22.04-py${PYTHON_VERSION}
+ARG A5_BASE_IMAGE=ascendai/cann:${CANN_VERSION}-950-ubuntu22.04-py${PYTHON_VERSION}
 
-FROM ascendai/cann:${CANN_VERSION}-910b-ubuntu22.04-py${PYTHON_VERSION} AS a2-base
+FROM ${A2_BASE_IMAGE} AS a2-base
 ENV CI_DEVICE=a2 TORCH_NPU_DEVICE_CAPABILITY=8.0
 
-FROM ascendai/cann:${CANN_VERSION}-950-ubuntu22.04-py${PYTHON_VERSION} AS a5-base
+FROM ${A5_BASE_IMAGE} AS a5-base
 ENV CI_DEVICE=a5
 
-FROM ${DEVICE}-base
+FROM ${DEVICE}-base AS release
+
+FROM release AS weekly
+ARG CORPORATE_CA=
+COPY ci/install-cann-weekly.sh /tmp/
+RUN bash /tmp/install-cann-weekly.sh
+ENV ASCEND_HOME_PATH=/usr/local/Ascend/cann-9.3.0
+ENV ASCEND_TOOLKIT_HOME=${ASCEND_HOME_PATH} ASCEND_AICPU_PATH=${ASCEND_HOME_PATH} \
+    ASCEND_OPP_PATH=${ASCEND_HOME_PATH}/opp TOOLCHAIN_HOME=${ASCEND_HOME_PATH}/toolkit \
+    CMAKE_PREFIX_PATH=${ASCEND_HOME_PATH}/toolkit/tools/tikicpulib/lib/cmake:${ASCEND_HOME_PATH}/lib64/cmake \
+    PYTHONPATH=${ASCEND_HOME_PATH}/python/site-packages \
+    PATH=${ASCEND_HOME_PATH}/bin:${ASCEND_HOME_PATH}/tools/ccec_compiler/bin:/opt/cann-python/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/lib64:/usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver:/opt/cann-python/lib
+
+FROM ${CANN_CHANNEL}
 SHELL ["/bin/bash", "-eo", "pipefail", "-c"]
 ARG CORPORATE_CA=
 ARG TORCH_DEVICE_BACKEND_AUTOLOAD=0
-ENV VIRTUAL_ENV=/opt/venv UV_SYSTEM_CERTS=1
+ARG PIP_INDEX_URL
+ARG UV_INDEX_URL
+ENV VIRTUAL_ENV=/opt/venv UV_SYSTEM_CERTS=1 UV_HTTP_TIMEOUT=120 PIP_DEFAULT_TIMEOUT=120
+# Keep packed mask indexing in Flex Attention subgraphs on NPU.
+ENV TORCHINDUCTOR_NPU_BACKEND=triton_experimental
 ENV PATH=/opt/venv/bin:${PATH}
 WORKDIR /opt/torchtitan-ascend
 COPY requirements*.txt constraints.txt overrides.txt ./
@@ -27,14 +47,23 @@ COPY scripts/build-npu-wheels.sh scripts/
 COPY fixes/ fixes/
 # CANN setup places runtime libraries before the driver stubs.
 RUN --mount=type=cache,target=/root/.cache source /usr/local/Ascend/ascend-toolkit/set_env.sh \
+    && bash fixes/ops-transformer/torch216-mla-string-view.sh "$ASCEND_HOME_PATH/python/site-packages" \
     && bash scripts/build-npu-wheels.sh \
     && uv pip install -c constraints.txt --override overrides.txt \
         --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi/nightly/ "flash-linear-attention-npu-$CI_DEVICE"
 
+COPY ci/install-kimi-dsa.sh ci/
+RUN --mount=type=cache,target=/root/.cache if [[ "$CI_DEVICE" == a5 ]]; then bash ci/install-kimi-dsa.sh; fi
+
 COPY . .
 RUN --mount=type=cache,target=/root/.cache uv pip install -c constraints.txt --override overrides.txt --no-build-isolation -e . \
     && bash scripts/install-training-assets.sh /opt/torchtitan
-RUN --mount=type=cache,target=/root/.cache uv pip install -c constraints.txt --override overrides.txt --no-deps --group ci
+RUN --mount=type=cache,target=/root/.cache if [[ "$CI_DEVICE" == a5 ]]; then \
+        uv pip install -c constraints.txt --override overrides.txt --no-deps --no-build-isolation \
+            -r pyproject.toml --extra quant --excludes requirements.txt; \
+    else \
+        uv pip install -c constraints.txt --override overrides.txt --no-deps --group ci; \
+    fi
 
 ENTRYPOINT ["bash", "/opt/torchtitan-ascend/ci/entrypoint.sh"]
 CMD ["bash"]

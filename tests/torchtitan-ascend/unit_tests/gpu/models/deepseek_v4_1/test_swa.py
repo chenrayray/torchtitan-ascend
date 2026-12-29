@@ -26,7 +26,7 @@ def test_swa_fused_matches_reference():
             window_size=window,
             softmax_scale=dim**-0.5,
             compress_ratio=0,
-            index_topk=0,
+            aux_loss=None,
         )
     ).npu()
     metadata = VarlenAttentionMetadata(cu_seq_q=cu, cu_seq_k=cu, max_q=1024, max_k=1024)

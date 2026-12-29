@@ -14,6 +14,7 @@ import torch
 from torchtitan.models.common.linear import Linear
 from torchtitan.models.common.nn_modules import RMSNorm
 from torchtitan.models.common.rope import ComplexRoPE
+from torchtitan.models.deepseek_v4.compressor import InnerIndexer
 
 from torchtitan_ascend.models.deepseek_v4_1.cp_plan import make_segment_lengths
 
@@ -188,6 +189,7 @@ class TestAscendSelector:
             index_head_dim=32,
             rope_head_dim=rope_dim,
             index_topk=4,
+            inner_indexer=InnerIndexer.Config(ratio=2, topk=4),
             selector=Selector.Config(
                 mode=FULL,
                 compress_ratio=2,
@@ -208,6 +210,7 @@ class TestAscendSelector:
             index_head_dim=32,
             rope_head_dim=rope_dim,
             index_topk=4,
+            inner_indexer=InnerIndexer.Config(ratio=2, topk=4),
             selector=Selector.Config(
                 mode=REINDEX,
                 compress_ratio=2,

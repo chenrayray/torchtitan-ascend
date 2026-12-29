@@ -872,7 +872,7 @@ class AscendInnerKDA(InnerKDA):
             with spmd.no_typecheck():
                 offsets = varlen.cu_seq_q.cpu()
             return replace(
-                metadata, varlen=varlen._replace(cu_seq_q=offsets, cu_seq_k=offsets)
+                metadata, varlen=replace(varlen, cu_seq_q=offsets, cu_seq_k=offsets)
             )
 
     def __init__(self, config: Config):

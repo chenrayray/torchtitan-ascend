@@ -26,9 +26,12 @@ def _validate_config(config: Trainer.Config) -> None:
     policy = config.activation_remat
     if not isinstance(policy, TurboOpReplayRematConfig):
         raise ValueError("Do not replace activation_remat after applying Turbo replay")
-    if config.model.local_compile_regions:
+    if config.model.local_compile.regions:
         raise ValueError("Turbo replay requires model local compilation to be disabled")
-    if not config.training.disable_cuda_graphs or config.optim.enable_cuda_graph:
+    if (
+        not config.training.disable_accelerator_graphs
+        or config.optim.enable_accelerator_graph
+    ):
         raise ValueError("Turbo replay requires graph execution to be disabled")
     if (
         config.validator is not None

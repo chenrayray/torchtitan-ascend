@@ -12,7 +12,7 @@ from hyper_parallel.core.fully_shard.utils import CPUOffloadPolicy
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.fsdp import DataParallelMeshDims, MixedPrecisionPolicy
 from torch.distributed.tensor import Shard
-from torchtitan.config import TORCH_DTYPE_MAP, TrainingConfig
+from torchtitan.config import PrecisionConfig, TORCH_DTYPE_MAP
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.distributed.fsdp import (
     get_fsdp_reshard_after_forward_policy,
@@ -91,7 +91,7 @@ def apply_hyper_parallel_fsdp(
     model: KimiK31Model,
     *,
     parallelism_context: ParallelismContext,
-    training: TrainingConfig,
+    precision: PrecisionConfig,
     parallelism: ParallelismConfig,
 ) -> None:
     """Apply HyperParallel FSDP without changing model computation."""
@@ -107,8 +107,8 @@ def apply_hyper_parallel_fsdp(
         mesh, mesh_dims = _flatten_fsdp_shard_axes(mesh, mesh_dims)
     expert_mesh, expert_mesh_dims = resolve_sparse_fsdp_mesh(parallelism_context)
     mp_policy = MixedPrecisionPolicy(
-        param_dtype=TORCH_DTYPE_MAP[training.mixed_precision_param],
-        reduce_dtype=TORCH_DTYPE_MAP[training.mixed_precision_reduce],
+        param_dtype=TORCH_DTYPE_MAP[precision.param_dtype],
+        reduce_dtype=TORCH_DTYPE_MAP[precision.reduce_dtype],
         cast_forward_inputs=False,
     )
     options = {
@@ -119,7 +119,7 @@ def apply_hyper_parallel_fsdp(
             parallelism.fsdp_reshard_after_forward, parallelism_context.pp_enabled
         ),
     }
-    if training.enable_cpu_offload:
+    if parallelism.fsdp_enable_cpu_offloading:
         options["offload_policy"] = CPUOffloadPolicy()
     if model.vision_encoder is not None:
         # Match native FSDP: cast pixels to the compute dtype at the encoder

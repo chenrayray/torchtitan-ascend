@@ -13,7 +13,6 @@ from torchtitan.models.common.decoder_sharding import (
     colwise_sharding_config,
     lm_head_sharding_config,
     norm_sharding_config,
-    pre_lm_head_norm_sharding_config,
     replicated_activation_placement,
     replicated_state_sharding_config,
     residual_activation_placement,
@@ -69,8 +68,8 @@ def _set_engram_sharding(config) -> None:
     layout = replicated_activation_placement()
     config.multi_head_embedding.embedding.sharding_config = replace(
         _REPLICATED_WEIGHT,
-        in_src_shardings={"input": layout},
-        out_src_shardings=spmd.SpmdType(
+        input_shardings={"input": layout},
+        output_shardings=spmd.SpmdType(
             layout.local_type,
             partition_spec=spmd.PartitionSpec(*layout.partition_spec, None),
         ),
@@ -104,7 +103,7 @@ def set_hy4_sharding_config(config, *, enable_sp: bool, enable_ep: bool) -> None
     config.tok_embeddings.sharding_config = token_embedding_sharding_config(
         enable_sp=False
     )
-    config.norm.sharding_config = pre_lm_head_norm_sharding_config(enable_sp=False)
+    config.norm.sharding_config = norm_sharding_config(enable_sp=False)
     config.lm_head.sharding_config = lm_head_sharding_config()
     config.hc_head.sharding_config = replicated_state_sharding_config(
         "hc_fn", "hc_base", "hc_scale"

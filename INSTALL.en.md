@@ -8,14 +8,14 @@
 
 | Component | Version |
 |---|---|
-| PyTorch | `2.15.0+cpu` |
+| PyTorch | `2.16.0+cpu` |
 | Torchvision | `0.29.2+cpu` |
-| torch_npu | [2.15.0.post1 (v26.3.0-pytorch2.15.0)](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0) |
-| Triton-Ascend | `3.6.0` |
-| TorchTitan | `0.4.0`, commit `45e33cd413b64cb37a7840cfd3c9765d3c639ae1` |
-| FLA NPU | `26.11.0.dev20261207+db3d36b` |
+| torch_npu | [2.16.0rc1](https://gitcode.com/Ascend/pytorch/releases/compatibility_release-pytorch2.16.0) |
+| Triton-Ascend | `3.6.0.post3` |
+| TorchTitan | `0.5.0`, commit `cfd0d6e12a137fd36175b5fa3a69d240705894da` |
+| FLA NPU | `26.12.0.dev20261218+67960a1` |
 
-For the supported scope of each model, see [Models and Recipes](README.en.md#models-and-recipes).
+For CI images with CANN `9.3.0-weekly.20261216.01`, see [Build Images](ci/OVERVIEW.md#build-images). For the supported scope of each model, see [Models and Recipes](README.en.md#models-and-recipes).
 
 ## Prepare the Environment
 
@@ -39,15 +39,14 @@ export TORCH_DEVICE_BACKEND_AUTOLOAD=0
 
 ```bash
 uv pip install --index-url https://download.pytorch.org/whl/cpu \
-    'torch==2.15.0+cpu' 'torchvision==0.29.2+cpu'
+    'torch==2.16.0+cpu' 'torchvision==0.29.2+cpu'
 ```
 
 ### torch_npu
 
-The project targets CANN 9.3.0-beta.2. The upstream release lists CANN 9.3.0.
-The installer downloads the official CPython 3.12 Linux aarch64 wheel pinned in
-[constraints.txt](constraints.txt) and checks
-its SHA-256 before installation.
+The installer downloads the official CPython 3.12 wheel for Linux aarch64 or
+x86_64 and verifies its SHA-256 before installation. See [constraints.txt](constraints.txt)
+for the pinned versions.
 
 ```bash
 bash torchtitan-ascend/scripts/build-npu-wheels.sh --ensure-torch-npu
@@ -58,15 +57,15 @@ bash torchtitan-ascend/scripts/build-npu-wheels.sh --ensure-torch-npu
 ```bash
 uv pip install --reinstall-package triton-ascend \
     --extra-index-url https://mirrors.huaweicloud.com/ascend/repos/pypi \
-    'triton-ascend==3.6.0'
+    'triton-ascend==3.6.0.post3'
 export TRITON_ASCEND_BISHENGIR_PATH="$(python -c \
     'import triton; print(triton.__path__[0] + "/backends/ascend/bishengir")')"
 test -x "$TRITON_ASCEND_BISHENGIR_PATH/bin/bishengir-compile"
 
 uv pip install 'cmake>=3.20,<4.0' 'ninja>=1.11.1' wheel setuptools 'pybind11==3.1.0'
-git clone --branch v3.6.0 --single-branch \
+git clone --branch v3.6.0.post3 --single-branch \
     https://github.com/triton-lang/triton-ascend.git
-git -C triton-ascend checkout --detach 97e8a2be1e46817c359f55c0e6464e49480d0b1f
+git -C triton-ascend checkout --detach 89e4bfea95e050244baa9240811e497c7df1461b
 git -C triton-ascend apply \
     ../torchtitan-ascend/fixes/triton-ascend/TA-3-cxx20-launcher.patch \
     ../torchtitan-ascend/fixes/triton-ascend/zero-stride-store.patch
@@ -83,7 +82,7 @@ cd ..
 
 ```bash
 git clone https://github.com/pytorch/torchtitan.git
-git -C torchtitan checkout 45e33cd413b64cb37a7840cfd3c9765d3c639ae1
+git -C torchtitan checkout cfd0d6e12a137fd36175b5fa3a69d240705894da
 ```
 
 ### FLA NPU
@@ -97,7 +96,7 @@ uv pip install -c torchtitan-ascend/constraints.txt \
 python -m fla_npu_opp_manage --status
 ```
 
-On Ascend 910B, replace the package name in the command with `flash-linear-attention-npu-a2`. The wheel includes the Python interface, the Stable ABI library, and the precompiled OPP. When Python starts, `fla_npu_opp_env.pth` registers the built-in `fla_npu_transformer` in `ASCEND_CUSTOM_OPP_PATH`. For details, see the [FLA source commit](https://github.com/flashserve/flash-linear-attention-npu/commit/db3d36b36560687f1c119fa155fa6694ab9a4df6).
+On Ascend 910B, replace the package name in the command with `flash-linear-attention-npu-a2`. The wheel includes the Python interface, the Stable ABI library, and the precompiled OPP. When Python starts, `fla_npu_opp_env.pth` registers the built-in `fla_npu_transformer` in `ASCEND_CUSTOM_OPP_PATH`.
 
 ## Install This Project
 

@@ -1,13 +1,44 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Bound captured mask inputs in NPU backward sparse-mask materialization.
+"""Handle short vision inputs, backward mask reads and deterministic Flex tiling.
 
-Remove when torch_npu bounds the compact backward template's mask indices
-before evaluating captured tensor reads, as its forward template already does.
+Remove the forward workaround once NPU Flex decoding reliably merges empty
+KV splits. Remove the backward workaround when torch_npu bounds the compact
+backward template's mask indices before evaluating captured tensor reads.
+Remove the tiling workaround when NPU validates deterministic Flex choices
+before selecting a kernel.
 """
 
 from functools import wraps
 
 from torchtitan_ascend.patches import patch
+
+
+@patch(
+    target=(
+        "torchtitan.models.common.attention.attention:"
+        "FlexInnerAttention.compiled_flex_attn"
+    ),
+    kind="wrap",
+    deferred=True,
+)
+def short_vision_flex(original):
+    @wraps(original)
+    def compiled_flex_attn(q, k, v, *, block_mask, kernel_options, **kwargs):
+        # NPU Flex decoding can produce NaNs when merging empty KV splits.
+        # See https://gitcode.com/Ascend/pytorch/issues/7032
+        # Match torch_npu._use_flex_decoding: only 0 < query length < 128.
+        if (
+            block_mask is not None
+            and getattr(block_mask.mask_mod, "__module__", None)
+            == "torchtitan.models.common.vision_encoder"
+            and 0 < q.size(-2) < 128
+        ):
+            kernel_options = {**kernel_options, "FORCE_USE_FLEX_ATTENTION": True}
+        return original(
+            q, k, v, block_mask=block_mask, kernel_options=kernel_options, **kwargs
+        )
+
+    return compiled_flex_attn
 
 
 @patch(
@@ -36,3 +67,19 @@ def bounded_backward_mask(original):
         return original(self, name, grid, source, *args, **kwargs)
 
     return initialize
+
+
+@patch(
+    target="torch_npu._inductor.kernel.flex_attention:prefer_max_tiling_without_benchmark",
+    deferred=True,
+)
+def deterministic_flex_tiling(original):
+    from torch._inductor import config
+
+    @wraps(original)
+    def prefer_compile_only():
+        # Deterministic selection skips timing but can pick a tile that
+        # overflows UB. Let NPU precompile in order and accept the first fit.
+        return config.deterministic or original()
+
+    return prefer_compile_only

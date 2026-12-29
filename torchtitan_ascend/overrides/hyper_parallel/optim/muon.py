@@ -10,6 +10,7 @@ from hyper_parallel.core.optimizer.dtensor_compat import detect_dtensor_backend
 from hyper_parallel.core.optimizer.muon import Muon as _HyperParallelMuon
 from hyper_parallel.core.optimizer.swap_optimizer import swap_optimizer
 from torchtitan.components.optim import BaseOptimizer
+from torchtitan.distributed import ParallelismContext
 
 from ._dtensor import group_parameters_for_hsdp
 from ._utils import initialize_group_steps, iter_parameters, materialize_param_groups
@@ -57,6 +58,7 @@ class HyperParallelMuon(_HyperParallelMuon, BaseOptimizer):
             self,
             *,
             params: Iterable[dict[str, Any]] | Iterable[torch.Tensor],
+            parallelism_context: ParallelismContext | None = None,
         ) -> torch.optim.Optimizer:
             """Build Muon and optionally wrap it with optimizer-state swap."""
             config = replace(self)

@@ -36,9 +36,9 @@ def turbo(monkeypatch):
 def _recipe():
     recipe = qwen3_moe_debug()
     recipe.activation_remat = None
-    recipe.model.local_compile_regions = []
-    recipe.training.disable_cuda_graphs = True
-    recipe.optim.enable_cuda_graph = False
+    recipe.model.local_compile.regions = []
+    recipe.training.disable_accelerator_graphs = True
+    recipe.optim.enable_accelerator_graph = False
     return recipe
 
 
@@ -142,8 +142,8 @@ def test_replay_preserves_moonep_recipe(turbo):
 
     recipe = kimi_k3_7b_moonep()
     recipe.activation_remat = None
-    recipe.model.local_compile_regions = []
-    recipe.optim.enable_cuda_graph = False
+    recipe.model.local_compile.regions = []
+    recipe.optim.enable_accelerator_graph = False
     _, expert, *_ = next(iter(recipe.model.traverse(RoutedExperts.Config)))
     dispatcher = expert.token_dispatcher
     config = apply_op_replay(

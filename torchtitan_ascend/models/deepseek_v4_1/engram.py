@@ -20,7 +20,7 @@ import torch_remat as remat
 
 from torchtitan.models.base.module import Module
 from torchtitan.models.common import Linear
-from torchtitan.models.common.embedding import Embedding
+from torchtitan.models.common.embedding import VocabParallelEmbedding
 
 from .engram_fp8 import fp8_row_ste
 
@@ -369,12 +369,12 @@ class NgramHashState(Module):
         return torch.cat(hashes, dim=-1) + self.offsets
 
 
-class EngramEmbedding(Embedding):
+class EngramEmbedding(VocabParallelEmbedding):
     """The engram table as torchtitan's vocab-parallel embedding: the local
     half of the inference code's ``ParallelEngramEmbedding``, with the fp8
     STE on the gathered rows.
 
-    The table must be divisible by the TP degree (Embedding.forward ranges
+    The table must be divisible by the TP degree (VocabParallelEmbedding.forward ranges
     ids by ceil chunks while the framework shards with torch.chunk; dead-row
     padding via ``EngramLayer.Config.pad_table_rows_to``, and the generic
     even-sharding validation rejects anything else); quantizing partial
@@ -386,7 +386,7 @@ class EngramEmbedding(Embedding):
     num_embeddings: int
 
     @dataclass(kw_only=True, slots=True)
-    class Config(Embedding.Config):
+    class Config(VocabParallelEmbedding.Config):
         # simulate the hub's fp8 storage on the gathered rows (STE)
         fp8_embed: bool = True
 

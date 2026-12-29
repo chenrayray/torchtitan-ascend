@@ -28,12 +28,12 @@ def _validate_vocab_parallel_engine_config(engine) -> bool:
     ):
         return False
 
-    from torchtitan.models.common.embedding import Embedding
+    from torchtitan.models.common.embedding import VocabParallelEmbedding
 
     model_config = engine.model_config
     vp_nodes = [
         node
-        for _, node, *_ in model_config.traverse(Embedding.Config)
+        for _, node, *_ in model_config.traverse(VocabParallelEmbedding.Config)
         if getattr(node, "is_vocab_parallel_embedding", False)
     ]
     has_host_table = any(node.requires_cpu_backend for node in vp_nodes)
@@ -61,13 +61,16 @@ def _validate_vocab_parallel_engine_config(engine) -> bool:
         parallelism.pipeline_parallel_degree,
     ) != (1, 1, 1):
         raise ValueError("Vocabulary parallelism currently requires TP=CP=PP=1")
-    if model_config.local_compile_regions:
+    if model_config.local_compile.regions:
         raise ValueError("Vocabulary parallelism requires local compilation disabled")
-    if not config.training.disable_cuda_graphs or config.optim.enable_cuda_graph:
+    if (
+        not config.training.disable_accelerator_graphs
+        or config.optim.enable_accelerator_graph
+    ):
         raise ValueError("Vocabulary parallelism requires graph execution disabled")
     if config.optim.ema is not None:
         raise ValueError("Vocabulary parallelism does not support EMA")
-    if config.training.enable_cpu_offload:
+    if parallelism.fsdp_enable_cpu_offloading:
         raise ValueError("Vocabulary parallelism requires Titan CPU offload disabled")
     if (
         getattr(config, "create_seed_checkpoint", False)

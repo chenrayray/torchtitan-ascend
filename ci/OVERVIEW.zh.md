@@ -6,9 +6,9 @@
 
 | 目标 | 镜像名称 | 基础镜像 |
 | ------ | ------ | ------ |
-| CPU | `torchtitan-ascend:0.4.0-cpu-bookworm-py3.12` | `python:3.12-slim-bookworm` |
-| Ascend 910B（`a2`） | `torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-910b-ubuntu22.04-py3.12` |
-| Ascend 950（`a5`） | `torchtitan-ascend:0.4.0-cann9.3.0-beta.2-950-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-950-ubuntu22.04-py3.12` |
+| CPU | `torchtitan-ascend:0.5.0-cpu-bookworm-py3.12` | `python:3.12-slim-bookworm` |
+| Ascend 910B（`a2`） | `torchtitan-ascend:0.5.0-cann9.3.0-weekly.20261216.01-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-910b-ubuntu22.04-py3.12` |
+| Ascend 950（`a5`） | `torchtitan-ascend:0.5.0-cann9.3.0-weekly.20261216.01-950-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-950-ubuntu22.04-py3.12` |
 
 [CPU 镜像](Dockerfile.cpu) 和 [NPU 镜像](Dockerfile.npu) 共用[基础依赖安装步骤](install-common.sh)。A2 和 A5 分别使用对应的 CANN 基础镜像和 FLA 包。修改项目代码时，Docker 可复用已安装的依赖和编译好的后端。
 
@@ -18,11 +18,11 @@
 
 ## 构建镜像
 
-在 aarch64 构建机的仓库根目录执行，主机需已安装 Docker，并能访问依赖下载源。
+在仓库根目录使用 Docker Buildx 和 BuildKit 在线构建，构建上下文为整个仓库。CPU 示例对应 x86_64 流水线。A2 和 A5 在 aarch64 构建机上执行，无需挂载 NPU 或提前安装 CANN。
 
 | 构建变量 | 用途 | 默认值 |
 | ------ | ------ | ------ |
-| `PLATFORM` | 目标容器架构（NPU 镜像要求 `linux/arm64`） | `linux/arm64` |
+| `PLATFORM` | 目标容器架构 | CPU 使用 Docker 默认架构，NPU 使用 `linux/arm64` |
 | `MAX_JOBS` | 源码编译并行度，按主机内存调整 | `32` |
 | `CORPORATE_CA_FILE` | 企业 HTTPS 网关的 PEM 格式 CA 证书路径 | 自动查找宿主机证书 |
 
@@ -31,13 +31,17 @@
 bash ci/build.sh cpu 3.12
 
 # Ascend 910B
-bash ci/build.sh a2 3.12 9.3.0-beta.2
+bash ci/build.sh a2 3.12 9.3.0-weekly.20261216.01
 
 # Ascend 950
-bash ci/build.sh a5 3.12 9.3.0-beta.2
+bash ci/build.sh a5 3.12 9.3.0-weekly.20261216.01
 ```
 
-依次传入目标、Python 版本和 CANN 版本；CPU 构建无需指定 CANN 版本。脚本用这些参数选择基础镜像，并结合[项目版本](../assets/version.txt)生成上表中的标签。
+[构建脚本](build.sh) 根据目标选择 Dockerfile。CPU 不传 CANN 版本。NPU 周包构建从上表的 beta.2 镜像开始，[安装脚本](install-cann-weekly.sh) 在镜像内卸载旧版，在线下载并校验 Toolkit、对应芯片的 Ops 和 NNAL，安装后核验 HCOMM 周包时间戳。下载文件名保留 `~`，输出镜像标签用 `-`。第三个参数传 `9.3.0-beta.2` 可沿用原基础镜像中的 CANN。
+
+直接调用 Docker 时，CPU 用 `-f ci/Dockerfile.cpu`。NPU 用 `-f ci/Dockerfile.npu --build-arg DEVICE=a2 --build-arg CANN_CHANNEL=weekly`，A5 改为 `DEVICE=a5`。`CANN_VERSION` 仅用于选择基础镜像，保留默认值 `9.3.0-beta.2`。NPU CI 镜像使用 `TORCHINDUCTOR_NPU_BACKEND=triton_experimental` 并应用 [MLA 编译修复](../fixes/README.md)。A5 镜像按 [Kimi K3.1 安装说明](../docs/models/kimi_k3_1.md#安装-dsa-训练算子)调用[构建脚本](install-kimi-dsa.sh)安装 SFAG 和 LIG 算子，支持 96 个查询头的梯度测试。
+
+可追加 `--build-arg CPU_BASE_IMAGE=...`、`--build-arg A2_BASE_IMAGE=...` 或 `--build-arg A5_BASE_IMAGE=...` 选择同版本、同架构的镜像源。CPU 支持 `--build-arg DEBIAN_MIRROR=https://mirrors.huaweicloud.com`。NPU 支持用 `PIP_INDEX_URL` 和 `UV_INDEX_URL` 构建参数指定公开的 PyPI 镜像。上游测试源码须与 `ci/install-common.sh` 中的提交一致。
 
 依赖或编译环境变化时更新镜像。完整重建可追加 `--no-cache`。
 
@@ -70,7 +74,7 @@ bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 
 ### 单测专用依赖
 
-CPU 和 NPU 镜像均安装 `ci` 依赖组中的 TorchAO。CPU 镜像还安装 `ci-cpu` 组中的 Triton、Dist-MoE 和项目可选依赖 HyperParallel 和 FSDPTurbo。版本统一在 [pyproject.toml](../pyproject.toml) 声明，安装使用 `--no-deps` 跳过加速器运行时依赖。
+CPU 和 A2 镜像使用 `ci` 依赖组中的 TorchAO。A5 镜像使用 `quant` 中配套的 TorchAO 和 TorchAO-Ascend，供 MXFP8、HIF8 和 W4A8 用例使用。CPU 镜像还安装 `ci-cpu` 组中的 Triton、Dist-MoE 和项目可选依赖 HyperParallel 和 FSDPTurbo。版本统一在 [pyproject.toml](../pyproject.toml) 声明，安装使用 `--no-deps` 跳过加速器运行时依赖。
 
 在 GitCode 的 CPU 和 A2 双卡任务中，当 PR 修改了依赖声明或镜像尚未预装对应包时，[`ci/run-testlist.sh`](run-testlist.sh) 按 PR 声明的版本刷新测试依赖；版本未变化且包已就绪时直接复用镜像内环境。本地运行清单直接使用镜像中的依赖。
 
@@ -81,7 +85,7 @@ GitCode 的 A2 任务调用[安装脚本](../scripts/build-npu-wheels.sh) 的 `-
 在宿主机执行，使用镜像内 `/opt/torchtitan-ascend` 的代码：
 
 ```bash
-docker run --rm torchtitan-ascend:0.4.0-cpu-bookworm-py3.12 \
+docker run --rm torchtitan-ascend:0.5.0-cpu-bookworm-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh cpu
 ```
 
@@ -95,7 +99,7 @@ docker run --rm --network host --ipc host \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
-    torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12 \
+    torchtitan-ascend:0.5.0-cann9.3.0-weekly.20261216.01-910b-ubuntu22.04-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
@@ -164,7 +168,7 @@ tests/unit_tests/cpu/config/test_configurable.py::TestConfigurable::test_valid_c
 
 ```bash
 # CPU
-docker run --rm -it -v "$PWD":/workspace/torchtitan-ascend torchtitan-ascend:0.4.0-cpu-bookworm-py3.12 bash
+docker run --rm -it -v "$PWD":/workspace/torchtitan-ascend torchtitan-ascend:0.5.0-cpu-bookworm-py3.12 bash
 ```
 
 ```bash
@@ -175,7 +179,7 @@ docker run --rm -it --network host --ipc host \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
     -v "$PWD":/workspace/torchtitan-ascend \
-    torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12 bash
+    torchtitan-ascend:0.5.0-cann9.3.0-weekly.20261216.01-910b-ubuntu22.04-py3.12 bash
 ```
 
 ### 4. 收集并核对新增用例

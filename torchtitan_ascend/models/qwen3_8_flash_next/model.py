@@ -23,23 +23,21 @@ from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.distributed.parallelism_context import ParallelismContext
 from torchtitan.distributed.spmd_types import (
     annotate_input_spmd_types,
-    current_spmd_mesh,
     set_current_spmd_mesh,
     spmd_dense_sp_enabled,
     spmd_local_context,
-    spmd_redistribute_per_axis,
 )
 from torchtitan.models.base import BaseModel
 from torchtitan.models.common.activation import Softmax
 from torchtitan.models.common.attention import AttentionMetadata, AttentionMetadataMap
 from torchtitan.models.common.decoder import TransformerBlock
 from torchtitan.models.common.decoder_sharding import (
-    replicated_activation_placement,
     residual_activation_placement,
     token_id_placement,
 )
 from torchtitan.models.common.linear import Linear, maybe_gather_tp_input
 from torchtitan.models.common.moe import MoE, TokenChoiceTopKRouter
+from torchtitan.models.common.multimodal import replicate_to_residual
 from torchtitan.models.common.nn_modules import Identity
 from torchtitan.models.qwen3_5.model import Qwen35Model
 
@@ -51,24 +49,6 @@ from .state_dict_adapter import Qwen38FlashNextStateDictAdapter
 
 # T = packed tokens, D = model dimension, S = residual streams, C = S * D.
 # E = experts, K = selected experts.
-
-
-def replicate_to_residual(x: torch.Tensor) -> torch.Tensor:
-    """Return ``x`` in the residual-stream layout.
-
-    With sequence parallelism the residual stream is TP sequence-sharded while
-    PLE and the embedding scatter produce TP-Replicate activations. Without SP
-    the residual stream is already TP-invariant, so this is the identity.
-    """
-    if not spmd_dense_sp_enabled():
-        return x
-    return spmd_redistribute_per_axis(
-        x,
-        current_spmd_mesh(),
-        replicated_activation_placement(),
-        residual_activation_placement(enable_sp=True),
-        async_op=False,
-    )
 
 
 class Float32Softmax(Softmax):

@@ -88,5 +88,5 @@ def ft_config(
             group_size=group_size,
             min_replica_size=min_replica_size,
         ),
-        training=replace(base.training, disable_cuda_graphs=True),
+        training=replace(base.training, disable_accelerator_graphs=True),
     )

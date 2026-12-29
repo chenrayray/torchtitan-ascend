@@ -22,7 +22,7 @@ def _muse_spark_npu_dist_moe_adapter(config: Trainer.Config) -> None:
     )
 
     # NPU does not run CUDA graphs. Compile only loss to avoid a remat graph mismatch.
-    config.training.disable_cuda_graphs = True
+    config.training.disable_accelerator_graphs = True
     config.model.local_compile_regions = ["loss"]
     config.override.imports = [
         *config.override.imports,

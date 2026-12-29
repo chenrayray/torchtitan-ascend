@@ -5,6 +5,7 @@
 
 """Packed vision FA and optional Ascend RoPE for Kimi K3 and K3.1."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import accumulate
@@ -14,7 +15,6 @@ import torch
 from torchtitan.config import derive
 from torchtitan.models.common.attention import FlexInnerAttention
 from torchtitan.models.common.rope import ComplexRoPE
-from torchtitan.models.common.vision_encoder import RopeApply
 from torchtitan.models.kimi_k2_7 import vision_encoder
 from torchtitan.models.kimi_k3.vision_encoder import KimiK3VisionEncoder
 
@@ -102,7 +102,7 @@ class AscendPackedKimiVisionEncoder(KimiK3VisionEncoder):
     merge_kernel_size: tuple[int, int]
     interpolation_mode: str
     pos_embed: torch.nn.Parameter
-    rotary_pos_emb: vision_encoder.VisionRotaryEmbedding2D
+    rotary_pos_emb: torch.nn.Module
     _cached_freq_table: torch.Tensor | None
     patch_embed: torch.nn.Module
     layers: torch.nn.ModuleDict
@@ -112,7 +112,7 @@ class AscendPackedKimiVisionEncoder(KimiK3VisionEncoder):
     @dataclass(kw_only=True, slots=True)
     class Config(KimiK3VisionEncoder.Config):
         use_ascend_rotary: bool = False
-        fused_rope_apply: RopeApply | None = None
+        fused_rope_apply: Callable | None = None
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
@@ -191,7 +191,7 @@ def npu_packed_vision_attention(
     config: KimiK3VisionEncoder.Config,
     *,
     use_ascend_rotary: bool = False,
-    fused_rope_apply: RopeApply | None = None,
+    fused_rope_apply: Callable | None = None,
 ) -> AscendPackedKimiVisionEncoder.Config:
     """Select packed FA and optionally enable Ascend vision RoPE."""
     attention = config.block.attn

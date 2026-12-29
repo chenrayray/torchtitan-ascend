@@ -14,17 +14,17 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch_remat as remat
-from torchtitan.config import TrainingConfig
+from torchtitan.config import PrecisionConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.distributed.parallelism_context import ParallelismContext
 from torchtitan.models.common import Linear, RMSNorm
 from torchtitan.models.common.attention import AttentionMetadata
 from torchtitan.models.common.aux_loss import register_aux_loss_zero_hook
 from torchtitan.models.common.feed_forward import DenseFeedForward
-from torchtitan.models.common.flops import quadratic_attention_flops_per_token
 from torchtitan.models.kimi_k3.model import (
     AttentionResidual,
     KimiK3Model,
+    KimiK3MultimodalModel,
     KimiK3TransformerBlock,
 )
 from torchtitan.models.kimi_k3.moe import KimiLatentMoE
@@ -120,7 +120,7 @@ class KimiK31TransformerBlock(KimiK3TransformerBlock):
         return out_TD, block_residual_TND
 
 
-class KimiK31Model(KimiK3Model):
+class KimiK31TextModel(KimiK3Model):
     """Reuse K3 input packing and residuals with the DSA loss step hook."""
 
     state_dict_adapter_cls = KimiK31StateDictAdapter
@@ -129,41 +129,11 @@ class KimiK31Model(KimiK3Model):
     class Config(KimiK3Model.Config):
         layers: list[KimiK3TransformerBlock.Config]
 
-        def get_nparams_and_flops(
-            self, model: torch.nn.Module, seq_len: int
-        ) -> tuple[int, int]:
-            """Replace the dense MLA estimate with absorbed DSA and index work."""
-            nparams, flops = KimiK3Model.Config.get_nparams_and_flops(
-                self, model, seq_len
-            )
-            for layer in self.layers:
-                attention = layer.attention
-                if isinstance(attention, KimiDSAAttention.Config):
-                    qk_tail = attention.qk_rope_head_dim
-                    latent = attention.kv_lora_rank
-                    indexer = attention.indexer
-                    flops -= quadratic_attention_flops_per_token(
-                        num_heads=attention.n_heads,
-                        qk_head_dim=attention.qk_nope_head_dim + qk_tail,
-                        v_head_dim=attention.v_head_dim,
-                        seq_len=seq_len,
-                    )
-                    flops += quadratic_attention_flops_per_token(
-                        num_heads=attention.n_heads,
-                        qk_head_dim=latent + qk_tail,
-                        v_head_dim=latent,
-                        seq_len=min(seq_len, indexer.index_topk),
-                    )
-                    flops += (
-                        6 * indexer.num_index_heads * indexer.index_head_dim * seq_len
-                    )
-            return nparams, flops
-
     def _apply_fsdp(
         self,
         *,
         parallelism_context: ParallelismContext,
-        training: TrainingConfig,
+        precision: PrecisionConfig,
         parallelism: ParallelismConfig,
     ) -> None:
         """Select FSDP without changing the model's computation."""
@@ -171,7 +141,7 @@ class KimiK31Model(KimiK3Model):
         if backend == "torch":
             super()._apply_fsdp(
                 parallelism_context=parallelism_context,
-                training=training,
+                precision=precision,
                 parallelism=parallelism,
             )
             return
@@ -183,7 +153,7 @@ class KimiK31Model(KimiK3Model):
         apply_hyper_parallel_fsdp(
             self,
             parallelism_context=parallelism_context,
-            training=training,
+            precision=precision,
             parallelism=parallelism,
         )
 
@@ -193,3 +163,11 @@ class KimiK31Model(KimiK3Model):
     ) -> None:
         super()._register_optimizer_hooks(optimizers, model_parts, parallelism_context)
         register_aux_loss_zero_hook(optimizers, model_parts, parallelism_context)
+
+
+class KimiK31Model(KimiK31TextModel, KimiK3MultimodalModel):
+    """Keep the K3 vision encoder alongside the K3.1 DSA hooks."""
+
+    @dataclass(kw_only=True, slots=True)
+    class Config(KimiK3MultimodalModel.Config, KimiK31TextModel.Config):
+        pass

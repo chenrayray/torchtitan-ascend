@@ -84,8 +84,8 @@ config = apply_op_replay(
 - 当前接入要求 NPU。TorchTitan 本地 MoE 的 checkpoint 和回放 scope 都可以覆盖整层。保留的路由决策、辅助损失更新以及只在前向执行的专家计数不进入回放队列。该路径依赖 `torch_remat` 的内部接口 `_checkpoint_context_fn` 和 `_active_save_op`。
 - Turbo 在每次 checkpoint 内按算子重载、调用顺序取回结果。自定义模块若还有只在前向执行的计算，应在模型侧明确保留这些计算，或把 scope 缩小到前向和重算调用顺序一致的子模块。
 - TP、CP、EP 和 PP 由模型配方和 TorchTitan 配置。CP 需使用对应的并行注意力实现。跨 rank 通信位于重计算范围内时，建议显式设置 `recompute_plan.early_stop=False`，让各 rank 完整执行通信。分布式通信算子本身不能回放。并行组合和流水线调度需分别验证。
-- 关闭模型局部编译，保持 `model.local_compile_regions` 为空。
-- 要求 `training.disable_cuda_graphs=True`、`optim.enable_cuda_graph=False`；不叠加 `torch_remat` 的 saved-tensor hooks。
+- 关闭模型局部编译，保持 `model.local_compile.regions` 为空。
+- 要求 `training.disable_accelerator_graphs=True`、`optim.enable_accelerator_graph=False`。不叠加 `torch_remat` 的 saved-tensor hooks。
 - 分布式 MoE 的运行时由原配方和 TorchTitan 管理。Op Replay 按实际执行的保留区域处理重算。若区域记录了反向所需的输入恢复方式，checkpoint 在输出处触发重算，先恢复输入再执行区域内部的反向。此处依赖 `torch_remat` 的内部接口 `_state`、`saved_input_recipes` 和 `_checkpoint_recompute_boundary`。
 - 以 [MoonEP](../models/kimi_k3.md) 为例，整层重算时保留专家输出，通信和专家反向重算仍由 MoonEP 管理。只选择 Attention 模块时，仅为该子树配置重算区域名。选择方法时，区域名覆盖方法所属模块的子树。若后端仅凭区域名决定是否重算，方法外调用的专家也可能额外重算。其他后端的保留区域和通信顺序需单独验证。
 - 当前不支持 validator、SDC replay 和 seed checkpoint 创建，对应配置须关闭。

@@ -60,7 +60,7 @@ def _quantized_sft_recipe(
         vq4_experts_path=os.environ["QWEN4_VQ4_EXPERTS"] if mode == "vq4" else "",
     )
     config.training.steps = steps
-    config.training.dtype = "float32"
+    config.precision.dtype = "float32"
     config.activation_remat = Qwen4ActivationRematConfig()
     config.optim.max_norm = float("inf")
     optimizer = {

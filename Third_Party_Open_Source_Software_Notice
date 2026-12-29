@@ -4,7 +4,7 @@
 
 ## TorchTitan
 
-TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause。本仓使用的基线为 [TorchTitan 0.4.0](https://github.com/pytorch/torchtitan/tree/45e33cd413b64cb37a7840cfd3c9765d3c639ae1)。部分适配来自后续上游 PR，具体来源见文件头。
+TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause。本仓使用的基线为 [TorchTitan 0.5.0](https://github.com/pytorch/torchtitan/tree/cfd0d6e12a137fd36175b5fa3a69d240705894da)。部分适配来自后续上游 PR，具体来源见文件头。
 
 - `torchtitan_ascend/models/` 与 `torchtitan_ascend_recipes/models/` 包含 TorchTitan 的模型及训练配方代码，适用范围见各文件头。DeepSeek V3、V4、V4.1 和 Hy4 Flash 配方中的上游片段沿用 BSD-3-Clause。`torchtitan_ascend_recipes/experiments/sft/qwen4.py` 的训练配置片段来自基线的 `torchtitan_recipes/tests/models/llama3.py`。
 - `torchtitan_ascend_recipes/rl/alphabet_sort.py` 的强化学习配方改编自基线的 `torchtitan_recipes/rl/alphabet_sort.py`，保留 Meta 的版权声明。
@@ -31,11 +31,15 @@ TorchTitan 版权归 Meta Platforms, Inc. and affiliates，采用 BSD-3-Clause�
 
 ## Attention Gym
 
-`torchtitan_ascend/models/qwen3_8_flash_next/sparse_v.py` 中的兼容实现和 `torchtitan_ascend/patches/common/gather_attn.py` 中的索引、掩码、带 sink 的 softmax 及输出计算均含 Attention Gym 参考实现片段。源文件为 [attn_gym/sparse/gather_attn/impl/reference.py](https://github.com/meta-pytorch/attention-gym/blob/196697810a86deafe4a8f9d84bf60af62975306f/attn_gym/sparse/gather_attn/impl/reference.py)。Attention Gym 的版权归 Driss Guessous（Copyright (c) 2023, Driss Guessous），采用 BSD-3-Clause，完整条款见 LICENSE。
+Attention Gym 的版权归 Driss Guessous（Copyright (c) 2023, Driss Guessous），采用 BSD-3-Clause，完整条款见 LICENSE。
+
+- `torchtitan_ascend/models/qwen3_8_flash_next/sparse_v.py` 的兼容实现参考[旧版的 reference.py](https://github.com/meta-pytorch/attention-gym/blob/196697810a86deafe4a8f9d84bf60af62975306f/attn_gym/sparse/gather_attn/impl/reference.py)。
+- `torchtitan_ascend/patches/common/gather_attn.py` 调用 [Attention Gym 0.0.21 的 reference.py](https://github.com/meta-pytorch/attention-gym/blob/8491af2a7f3a6bc619f37f5dc4050fd76695e6ea/attn_gym/sparse/gather_attn/impl/reference.py)，仅在 NPU 上将 KV 高级索引替换为扁平化的 embedding 查表。
 
 ## torch_npu
 
-本仓在运行时调用 torch_npu 接口。安装基线 [torch_npu 2.15.0.post1](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0) 对应的 [Ascend/pytorch f2cc30ec](https://gitcode.com/Ascend/pytorch/blob/f2cc30ec31a4c9a7ec5f05fdc01203d1590fa584/LICENSE) 使用 BSD-3-Clause，具体版权声明和条款见该版本的 LICENSE。torch_npu 由用户单独安装。
+本仓在运行时调用 torch_npu 接口。安装基线 [torch_npu 2.16.0rc1](https://gitcode.com/Ascend/pytorch/releases/compatibility_release-pytorch2.16.0) 对应的 [Ascend/pytorch 9764ffd7](https://gitcode.com/Ascend/pytorch/blob/9764ffd7be6e2580f0aaadc6d81ab4a397fa338d/LICENSE) 使用 BSD-3-Clause，具体版权声明和条款见该版本的 LICENSE。torch_npu 由用户单独安装。
+
 
 ## 源码仓库中的安装补丁
 

@@ -134,7 +134,7 @@ def test_lig_kl_loss_gradients_scaling_and_teacher_detach(heads, tokens, empty):
         denominator=torch.tensor(denominator, device="npu"),
         padding_mask_T=padding.npu(),
         attention_metadata=VarlenAttentionMetadata(
-            offsets, offsets, tokens - 32, tokens - 32
+            cu_seq_q=offsets, cu_seq_k=offsets, max_q=tokens - 32, max_k=tokens - 32
         ),
         indexer_features=actual_features,
     )
@@ -212,7 +212,10 @@ class TestTensorParallelLIGKL(DTensorTestBase):
                 denominator=torch.tensor(denominator, device="npu"),
                 padding_mask_T=padding.npu(),
                 attention_metadata=VarlenAttentionMetadata(
-                    offsets, offsets, tokens - 32, tokens - 32
+                    cu_seq_q=offsets,
+                    cu_seq_k=offsets,
+                    max_q=tokens - 32,
+                    max_k=tokens - 32,
                 ),
                 indexer_features=actual_features,
             )
@@ -276,7 +279,9 @@ def _check_replayed_teacher_and_kl(*, mesh=None):
         leaf(tokens, index_heads, dtype=torch.float32),
     )
     offsets = torch.tensor([0, 64, tokens], dtype=torch.int32, device="npu")
-    metadata = VarlenAttentionMetadata(offsets, offsets, 64, 64)
+    metadata = VarlenAttentionMetadata(
+        cu_seq_q=offsets, cu_seq_k=offsets, max_q=64, max_k=64
+    )
     positions = torch.arange(tokens, device="npu")
     padding = positions >= 120
     valid = (

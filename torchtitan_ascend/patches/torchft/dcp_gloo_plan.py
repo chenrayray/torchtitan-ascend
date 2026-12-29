@@ -5,7 +5,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 #
-# Adapted from TorchTitan components/checkpointer/dcp.py at 45e33cd.
+# Adapted from TorchTitan components/checkpointer/dcp.py at 2bef44c.
 
 """Exchange synchronous DCP save plans over the checkpointer's Gloo group, keeping the plan
 exchange off the HCCL world group where torch_npu object collectives break under recovery churn
@@ -33,7 +33,7 @@ def gloo_plan_dcp_save(original):
         from torchtitan.components.checkpointer.dcp import AsyncMode
         from torchtitan.tools.garbage_collector import GarbageCollector
 
-        if async_mode != AsyncMode.DISABLED or self.pg is None or to_hf:
+        if to_hf or async_mode != AsyncMode.DISABLED or self.pg is None:
             return original(
                 self,
                 state_dict,

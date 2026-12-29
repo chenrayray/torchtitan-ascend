@@ -68,13 +68,17 @@ def _dense_reference(
 
 
 @pytest.mark.npu
-@pytest.mark.parametrize(("ratio", "lengths"), [(1, (5, 3)), (2, (5, 3)), (2, (5, 1))])
+@pytest.mark.parametrize(
+    ("ratio", "lengths"), [(1, (5, 3)), (2, (129, 3)), (2, (5, 1))]
+)
 def test_packed_attention_matches_dense_output_lse_and_gradients(ratio, lengths):
     pytest.importorskip("torch_npu")
     if not torch.npu.is_available():
         pytest.skip("requires one visible Ascend NPU and SparseFlashMla")
     from torchtitan_ascend.device import get_device_name
 
+    # SparseFlashMlaGrad requires a left window of 127 and right window of 0.
+    window = 128
     torch.manual_seed(17)
     tokens = sum(lengths)
     compressed_length = sum(length // ratio for length in lengths)
@@ -107,7 +111,7 @@ def test_packed_attention_matches_dense_output_lse_and_gradients(ratio, lengths)
         npu_inputs[3],
         512**-0.5,
         ratio,
-        3,
+        window,
         cu.npu(),
         cu_cmp.npu(),
         legacy_residual,
@@ -118,7 +122,7 @@ def test_packed_attention_matches_dense_output_lse_and_gradients(ratio, lengths)
         ref_inputs[3],
         lengths,
         ratio,
-        3,
+        window,
     )
     torch.testing.assert_close(output.cpu().float(), ref_output, atol=0.03, rtol=0.03)
     torch.testing.assert_close(lse.cpu(), ref_lse, atol=5e-3, rtol=5e-3)
@@ -167,18 +171,8 @@ def test_reference_and_fused_sparse_indexer_loss_gradients_match(ratio):
         torch.randn(2).float(),
     ]
     scores = torch.randn(tokens, indices.size(1)).masked_fill(indices < 0, -torch.inf)
-    metadata_args = (
-        torch.tensor([0, 5, 8], dtype=torch.int32),
-        torch.tensor([0, 5, 8], dtype=torch.int32),
-        5,
-        5,
-    )
-    metadata = VarlenAttentionMetadata(
-        *(
-            value.npu() if isinstance(value, torch.Tensor) else value
-            for value in metadata_args
-        )
-    )
+    cu = torch.tensor([0, 5, 8], dtype=torch.int32, device="npu")
+    metadata = VarlenAttentionMetadata(cu_seq_q=cu, cu_seq_k=cu, max_q=5, max_k=5)
     padding = torch.zeros(tokens, dtype=torch.bool).npu()
     denominator = torch.tensor(float(tokens)).npu()
     outputs = []

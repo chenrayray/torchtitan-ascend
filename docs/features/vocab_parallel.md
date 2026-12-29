@@ -26,8 +26,8 @@ config = apply_vocab_parallel(
         "apply_modules": ["layers.{*}.engram_layer.multi_head_embedding.embedding"],
     },
     vocab_fsdp_plan={
-        "param_dtype": base.training.mixed_precision_param,
-        "reduce_dtype": base.training.mixed_precision_reduce,
+        "param_dtype": base.precision.param_dtype,
+        "reduce_dtype": base.precision.reduce_dtype,
     },
 )
 ```
@@ -37,9 +37,9 @@ config = apply_vocab_parallel(
 ### 分片与选表
 
 - `vocab_parallel_size` 是每张词表的分片数，须大于 1。训练进程总数必须是分片数的整数倍，词表行数没有此要求。
-- `vp_plan.apply_modules` 指定相对于模型根节点的模块路径。示例中的 `{*}` 匹配任意层号。省略该字段时，默认选择所有层内的原生 `Embedding.Config`。
+- `vp_plan.apply_modules` 指定相对于模型根节点的模块路径。示例中的 `{*}` 匹配任意层号。省略该字段时，默认选择所有层内的原生 `VocabParallelEmbedding.Config`。
 - 显式指定时，列表不能为空，每条规则都要匹配到原生词表。按规则顺序选表，重复匹配只保留第一次。若设置 `apply_vfsdp_modules`，其值须与 `apply_modules` 一致。
-- 不支持 Embedding 子类或 Decoder 顶层的 `tok_embeddings`。
+- 不支持 `VocabParallelEmbedding` 子类或 Decoder 顶层的 `tok_embeddings`。
 
 ## 通过命令行启用 VP
 

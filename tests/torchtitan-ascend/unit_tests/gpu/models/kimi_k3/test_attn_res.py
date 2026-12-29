@@ -29,9 +29,7 @@ def test_attn_res_packing_and_gradients(monkeypatch, partial):
             values_float.square().mean(-1, keepdim=True) + eps
         )
         scores = (keys * (gamma.float() * project.float())).sum(-1)
-        return (
-            (scores.softmax(-1).unsqueeze(1) @ values_float).squeeze(1).to(values.dtype)
-        )
+        return (scores.softmax(-1).unsqueeze(-1) * values_float).sum(1).to(values.dtype)
 
     monkeypatch.setattr(MODULE, "_num_attn_res_cores", lambda: 48)
     monkeypatch.setattr(MODULE._AttentionResidual, "apply", kernel)

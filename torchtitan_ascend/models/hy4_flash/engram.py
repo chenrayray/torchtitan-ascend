@@ -12,7 +12,7 @@ import torch.nn as nn
 import torch_remat as remat
 
 from torchtitan.models.base.module import Module
-from torchtitan.models.common import Embedding, Linear, RMSNorm
+from torchtitan.models.common import Linear, RMSNorm, VocabParallelEmbedding
 
 
 def _fp8_round_trip(x: torch.Tensor) -> torch.Tensor:
@@ -31,7 +31,7 @@ class Hy4EngramEmbedding(Module):
     class Config(Module.Config):
         head_vocab_sizes: tuple[int, ...]
         embedding_dim: int
-        embedding: Embedding.Config
+        embedding: VocabParallelEmbedding.Config
 
     def __init__(self, config: Config):
         super().__init__()

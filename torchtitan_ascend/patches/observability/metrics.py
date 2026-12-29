@@ -2,7 +2,6 @@
 """Use Ascend device and quantization information for MFU reporting."""
 
 import logging
-import math
 from functools import wraps
 
 from torchtitan_ascend.device import get_cube_core_num
@@ -28,7 +27,7 @@ _ASCEND_950_BF16_PEAK_FLOPS = {
 @patch(target="torchtitan.tools.utils:get_peak_flops", kind="wrap")
 def apply(original):
     @wraps(original)
-    def get_peak_flops(device_name: str) -> float:
+    def get_peak_flops(device_name: str) -> float | None:
         soc = device_name.removeprefix("Ascend")
         if soc.startswith("910B"):
             peak_flops = _ASCEND_910B_BF16_PEAK_FLOPS.get(soc)
@@ -38,7 +37,7 @@ def apply(original):
                 "BF16 peak FLOPS unavailable for %s; MFU will be reported as N/A",
                 device_name,
             )
-            return math.nan
+            return None
         if "Ascend910_93" in device_name:
             return 354e12
         for name, peak_flops_by_core_num in _ASCEND_950_BF16_PEAK_FLOPS.items():
@@ -51,27 +50,11 @@ def apply(original):
                         device_name,
                         cube_core_num,
                     )
-                    return math.nan
+                    return None
                 return peak_flops_by_core_num[cube_core_num]
         return original(device_name)
 
     return get_peak_flops
-
-
-@patch(
-    target="torchtitan.observability.metrics:compute_training_performance_metrics",
-    deferred=True,
-)
-def omit_unavailable_mfu(original):
-    @wraps(original)
-    def compute(*, gpu_peak_flops, has_quantization, **kwargs):
-        return original(
-            gpu_peak_flops=gpu_peak_flops,
-            has_quantization=has_quantization or math.isnan(gpu_peak_flops),
-            **kwargs,
-        )
-
-    return compute
 
 
 @patch(target="torchtitan.quantization.utils:has_quantization", deferred=True)

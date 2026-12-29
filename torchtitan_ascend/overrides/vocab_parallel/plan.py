@@ -11,7 +11,7 @@ from torchtitan.config import Configurable, derive
 from torchtitan.config.transform import ModelConfigTransform
 from torchtitan.models.base.module import Module
 from torchtitan.models.common.decoder import Decoder
-from torchtitan.models.common.embedding import Embedding
+from torchtitan.models.common.embedding import VocabParallelEmbedding
 
 if TYPE_CHECKING:
     from fsdp_turbo.fsdp_turbo_config import FSDPPlanConfig, VPPlanConfig
@@ -112,7 +112,7 @@ def prepare_vp_plan(
 
 
 @dataclass(kw_only=True, slots=True)
-class VocabParallelTarget(Embedding.Config):
+class VocabParallelTarget(VocabParallelEmbedding.Config):
     """An embedding selected in explicit recipe pattern order."""
 
     selection_index: int
@@ -134,9 +134,9 @@ class VocabTableSelectionTransform(ModelConfigTransform):
             if not matches:
                 raise ValueError(f"VP pattern matched no model config: {pattern!r}")
             for name, node, parent, attr in matches:
-                if type(node) is not Embedding.Config:
+                if type(node) is not VocabParallelEmbedding.Config:
                     raise ValueError(
-                        f"VP target {name!r} requires plain Embedding.Config"
+                        f"VP target {name!r} requires a VocabParallelEmbedding.Config"
                     )
                 if isinstance(model, Decoder.Config) and name == "tok_embeddings":
                     raise ValueError("Decoder.tok_embeddings is managed by Titan FSDP")

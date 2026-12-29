@@ -35,10 +35,23 @@ class _OptionalRLStubFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         def _fake_getattr(attr: str) -> object:
             if attr.startswith("__"):
                 raise AttributeError(attr)
+            if spec.name == "vllm.utils" and attr == "torch_utils":
+                return importlib.import_module("vllm.utils.torch_utils")
+            if attr == "MultiModalFieldConfig":
+                return type(
+                    "MultiModalFieldConfig",
+                    (),
+                    {"batched": staticmethod(lambda modality: modality)},
+                )
+            if attr == "support_torch_compile":
+                return lambda **kwargs: lambda cls: cls
             if attr == "endpoint":
                 return lambda fn: fn
 
             class _StubObj:
+                def __class_getitem__(cls, _item):
+                    return cls
+
                 def __init__(self, *_args: object, **_kwargs: object) -> None:
                     pass
 
@@ -103,7 +116,7 @@ def test_build_ascend_rl_config_uses_explicit_arguments_without_env(monkeypatch)
             return base_model
 
         alphabet_sort.set_rl_policy_models(config, _fake_policy, dp=2)
-        assert seen_calls == [(config.trainer.training.max_context_length, 2)] * 2
+        assert seen_calls == [(config.trainer.model.max_context_length, 2)] * 2
         assert config.trainer.parallelism.expert_parallel_degree == 2
         assert config.generator.parallelism.expert_parallel_degree == 2
     finally:

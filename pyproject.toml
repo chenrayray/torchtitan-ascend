@@ -61,7 +61,7 @@ known_first_party = ["tests", "torchtitan_ascend", "torchtitan_ascend_recipes"]
 python-version = "3.12"
 search-path = ["pre-commit/stubs"]
 project-includes = ["torchtitan_ascend/**/*.py", "torchtitan_ascend_recipes/**/*.py", "pre-commit/**/*.py"]
-# Match TorchTitan v0.4.0: tests are excluded from Pyrefly.
+# Match TorchTitan v0.5.0: tests are excluded from Pyrefly.
 project-excludes = ["**/tests/**"]
 # These external runtime packages are unavailable in the isolated lint env.
 # Internal Ascend modules remain fully checked.

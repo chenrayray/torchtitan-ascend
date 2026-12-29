@@ -46,8 +46,10 @@ def _configure_text_reference(config: Trainer.Config) -> Trainer.Config:
         ),
         shuffle=False,
     )
-    config.training = replace(config.training, steps=50, disable_cuda_graphs=True)
-    config.optim.enable_cuda_graph = False
+    config.training = replace(
+        config.training, steps=50, disable_accelerator_graphs=True
+    )
+    config.optim.enable_accelerator_graph = False
     config.debug.seed = 42
     config.debug.deterministic = True
     config.debug.deterministic_warn_only = False

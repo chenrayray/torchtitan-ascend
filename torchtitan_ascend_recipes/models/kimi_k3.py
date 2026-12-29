@@ -1,3 +1,4 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
@@ -15,7 +16,7 @@ from torchtitan.components.data.multimodal.mm_datasets import (
 from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
 from torchtitan.components.optim import LRSchedulersContainer, Optim
 from torchtitan.components.tokenizer import MultiModalTokenizer
-from torchtitan.config import derive, TrainingConfig
+from torchtitan.config import derive, PrecisionConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.config.transform import (
     apply_transforms,
@@ -38,8 +39,8 @@ from torchtitan.models.kimi_k3.attention import KimiMLAAttention
 from torchtitan.models.kimi_k3.model import KimiK3Model
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
+from torchtitan_recipes.models.kimi_k3 import dist_muon_optimizer
 from torchtitan_recipes.tests.models.kimi_k3 import (
-    _dist_muon_optimizer,
     _kimi_k3_multimodal_dataloader,
     _KimiK3TrainerConfig,
     kimi_k3_debugmodel,
@@ -66,9 +67,9 @@ def apply_npu_adapter(
     """Apply Ascend KDA kernels, batch FLOPs metrics, and runtime settings."""
     from torchtitan_ascend.overrides.common.attention.kda import npu_kda
 
-    config.model.local_compile_regions = [
+    config.model.local_compile.regions = [
         region
-        for region in config.model.local_compile_regions
+        for region in config.model.local_compile.regions
         if region != _GATED_RMSNORM_REGION
     ]
     # Cold-cache Triton compile takes minutes; init must cover it (train_timeout tier starts after step 1).
@@ -201,7 +202,7 @@ def kimi_k3_debugmodel_npu(
         dataset=config.dataloader.dataset,
         num_packing_bins=1,
     )
-    config.optim.optimizer = _dist_muon_optimizer(
+    config.optim.optimizer = dist_muon_optimizer(
         config.model,
         muon_lr=1e-5,
         adamw_lr=1e-5,
@@ -226,10 +227,10 @@ def kimi_k3_7b_npu(
     config.model = build_model_config(
         "kimi-k3-7B",
         parallelism=config.parallelism,
-        seq_len=config.training.max_context_length,
+        seq_len=config.model.max_context_length,
         attn_backend=attn_backend,
     )
-    config.optim.optimizer = _dist_muon_optimizer(
+    config.optim.optimizer = dist_muon_optimizer(
         config.model,
         muon_lr=1e-5,
         adamw_lr=1e-5,
@@ -464,7 +465,7 @@ def kimi_k3_93l_npu_64p(
         model=model,
         dataloader=dataloader,
         optim=Optim.Config(
-            optimizer=_dist_muon_optimizer(
+            optimizer=dist_muon_optimizer(
                 model,
                 muon_lr=8e-4,
                 adamw_lr=8e-4,
@@ -477,15 +478,14 @@ def kimi_k3_93l_npu_64p(
                 min_lr_factor=0.0,
             ),
         ),
+        precision=PrecisionConfig(dtype="bfloat16"),
         training=TrainingConfig(
             num_tokens_per_microbatch_per_dp_rank=seq_len,
             num_tokens_per_train_step=seq_len
             * parallelism.data_parallel_shard_degree
             * 8,
-            max_context_length=seq_len,
             steps=10,
-            dtype="bfloat16",
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         parallelism=parallelism,
         checkpointer=None,

@@ -1,2 +1,3 @@
 # Override CUDA-only extras from TorchTitan's attn-gym dependency.
-attn-gym
+attn-gym==0.0.21
+datasets==4.7.0

@@ -144,6 +144,7 @@ def test_k3_manual_finalization_precedes_forward(has_backward, is_fsdp, expected
     # without creating process groups, tensors, or a fully sharded model.
     submod = object.__new__(FSDPProbe) if is_fsdp else object()
     stage = SimpleNamespace(
+        _forward_context_factories={},
         store=lambda: None,
         is_first=True,
         submod=submod,

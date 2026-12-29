@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
-import math
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -74,19 +73,20 @@ def test_unknown_ascend_peak_only_omits_mfu(
         device_memory_monitor=monitor,
         has_quantization=has_quantization,
     )
-    assert math.isnan(metrics.gpu_peak_flops)
+    assert metrics.gpu_peak_flops is None
     assert f"BF16 peak FLOPS unavailable for {warning_device};" in caplog.text
 
     metrics.ntokens_since_last_log = 16
     metrics.num_flops_per_token = 10**12
     metrics.data_loading_times = [0.0]
     metrics.step_last_log = 0
-    metrics.logger = Mock()
+    metrics.loggers = [Mock()]
     with caplog.at_level("INFO", logger=titan_metrics.__name__):
-        metrics.log(1, 0.0, 0.0, 0.0)
+        metrics.log_async(1, 0.0, 0.0, 0.0, num_flops=16 * 10**12)
+        metrics.flush()
     assert "mfu: N/A" in caplog.text
 
-    logged = metrics.logger.log.call_args.args[0]
+    logged = metrics.loggers[0].log.call_args.args[0]
     assert logged["throughput(tps)"] > 0
     assert logged["tflops"] == pytest.approx(logged["throughput(tps)"])
     assert "mfu(%)" not in logged

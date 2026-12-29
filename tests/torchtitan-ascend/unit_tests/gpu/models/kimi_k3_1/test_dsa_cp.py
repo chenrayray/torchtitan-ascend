@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.npu, pytest.mark.multi_gpu]
 
 def _fused_config(*, cp, heads, aux):
     from torchtitan.config.transform import convert_config_type
-    from torchtitan.models.kimi_k3.flavors import _mla_config
+    from torchtitan.models.kimi_k3.flavors import mla_config
 
     from torchtitan_ascend.models.kimi_k3_1.flavors import _make_dsa_config
     from torchtitan_ascend.overrides.kimi_k3_1.dsa import npu_lightning_indexer, npu_sfa
@@ -36,7 +36,7 @@ def _fused_config(*, cp, heads, aux):
     )
     from torchtitan_ascend.overrides.kimi_k3_1.lig_kl import npu_lig_kl
 
-    mla = _mla_config(
+    mla = mla_config(
         dim=12,
         num_heads=heads,
         q_lora_rank=8,
@@ -93,11 +93,13 @@ class TestFusedDSAContextParallel(DTensorTestBase):
         dtype = torch.bfloat16
         boundaries, padding = [0, 333, 3072, 4096], 3072
         aux = heads == 96
-        reference = (
-            _fused_config(cp=False, heads=heads, aux=aux).build().to(device, dtype)
-        )
+        from torchtitan.tools.utils import set_default_dtype
+
         config = _fused_config(cp=True, heads=heads, aux=aux)
-        local = config.build().to(device, dtype)
+        with set_default_dtype(dtype):
+            reference = _fused_config(cp=False, heads=heads, aux=aux).build().to(device)
+            local = config.build().to(device)
+        reference.init_states()
         local.load_state_dict(reference.state_dict())
         tokens = boundaries[-1]
         x = torch.randn(tokens, 12).to(device=device, dtype=dtype).requires_grad_()
@@ -114,7 +116,9 @@ class TestFusedDSAContextParallel(DTensorTestBase):
         )
         offsets = torch.tensor(boundaries, dtype=torch.int32, device=device)
         maximum = max(b - a for a, b in zip(boundaries, boundaries[1:]))
-        metadata = VarlenAttentionMetadata(offsets, offsets, maximum, maximum)
+        metadata = VarlenAttentionMetadata(
+            cu_seq_q=offsets, cu_seq_k=offsets, max_q=maximum, max_k=maximum
+        )
         denominator = torch.tensor(float(max(1, padding)), device=device)
         selected = {}
 

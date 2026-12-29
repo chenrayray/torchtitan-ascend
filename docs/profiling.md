@@ -50,21 +50,21 @@
 
 #### 一、公共周期模式
 
-不提供 `start_step/end_step` 时，使用原 `config.profiler` 的公共调度参数。
+不提供 `start_step` 和 `end_step` 时，使用 `config.profiler.trace` 的调度参数。若原配置的 `trace` 为 `None`，显式开启采集后使用下表默认值。
 
 | 字段                         | 默认值   | 用途                                                             |
 | ---------------------------- | -------- | ---------------------------------------------------------------- |
-| `profile_freq`             | `10`   | 每个周期的总步数，包含等待、预热和有效记录。                     |
-| `profiler_warmup`          | `3`    | 每周期采集器预热步数，预热数据不作为正式记录结果。               |
-| `profiler_active`          | `1`    | 每周期有效记录步数。                                             |
-| `profiler_repeat`          | `None` | `None` 或 `0` 表示不限周期数；正整数限制采集周期数，`1` 表示只采一次。 |
-| `profiler_skip_first`      | `None` | `None` 或 `0` 表示不跳过；正整数表示跳过最初多少个全局训练步。 |
-| `profiler_skip_first_wait` | `None` | `None` 或 `0` 表示首周期正常等待；非零非负整数表示跳过首次等待，之后周期仍正常等待。 |
+| `freq`                     | `10`   | 每个周期的总步数，包含等待、预热和有效记录。                     |
+| `warmup`                   | `3`    | 每周期采集器预热步数，预热数据不作为正式记录结果。               |
+| `active`                   | `1`    | 每周期有效记录步数。                                             |
+| `repeat`                   | `None` | `None` 或 `0` 表示不限周期数；正整数限制采集周期数，`1` 表示只采一次。 |
+| `skip_first`               | `None` | `None` 或 `0` 表示不跳过；正整数表示跳过最初多少个全局训练步。 |
+| `skip_first_wait`          | `None` | `None` 或 `0` 表示首周期正常等待；非零非负整数表示跳过首次等待，之后周期仍正常等待。 |
 
-周期模式要求 `profile_freq >= profiler_warmup + profiler_active`。频率与有效记录步数应为正整数，预热、重复次数及跳过步数应为非负整数。默认周期如下：
+周期模式要求 `freq >= warmup + active`。频率与有效记录步数应为正整数，预热、重复次数及跳过步数应为非负整数。默认周期如下：
 
 ```text
-等待步数 = profile_freq - profiler_warmup - profiler_active
+等待步数 = freq - warmup - active
 默认周期：10 = 6 + 3 + 1
 
 训练步数   1  2  3  4  5  6 | 7  8  9 | 10
@@ -74,10 +74,10 @@
 训练步指完整训练迭代，不是梯度累积中的单个 microbatch。自定义周期时，先设置公共字段，再调用配置函数，例如：
 
 ```python
-config.profiler.profile_freq = 10
-config.profiler.profiler_warmup = 3
-config.profiler.profiler_active = 1
-config.profiler.profiler_repeat = 1
+from torchtitan.observability.profiler import KinetoTraceProfiler
+from torchtitan_ascend.overrides.profiler import npu_profiler
+
+config.profiler.trace = KinetoTraceProfiler.Config(freq=10, repeat=1)
 config.profiler = npu_profiler(config.profiler, enable_profiling=True)
 ```
 
@@ -115,7 +115,7 @@ config.profiler = npu_profiler(
 
 | 字段 | 默认值 | 用途 |
 |---|---|---|
-| `save_traces_folder` | `"profiling/traces"` | 未指定 `save_dir` 时，与训练输出根目录 `base_folder` 拼接；绝对路径保持原样。 |
+| `trace.save_folder` | `"profiling/traces"` | 未指定 `save_dir` 时，与训练输出根目录 `base_folder` 拼接；绝对路径保持原样。 |
 | `save_dir` | `None` | 显式指定时直接作为时间线输出目录，不拼接 `base_folder`；相对路径以启动时工作目录为基准。 |
 | `analyse_flag` | `True` | 采集结束后自动解析结果。 |
 | `data_simplification` | `False` | 是否启用底层采集数据精简。 |
@@ -128,10 +128,10 @@ config.profiler = npu_profiler(
 
 | 字段                            | 默认值                          | 用途                                                         |
 | ------------------------------- | ------------------------------- | ------------------------------------------------------------ |
-| `enable_memory_snapshot`      | `False`                       | 开启独立的内存快照；目标 NPU 环境的 API 支持需单独验证。 |
-| `memory_snapshot_freq`        | `None`                        | 默认使用 `profile_freq` 作为快照间隔，也可单独设置正整数。 |
-| `save_memory_snapshot_folder` | `"profiling/memory_snapshot"` | 内存快照输出子目录，相对于 `base_folder`。                 |
-| `memory_snapshot_max_entries` | `1000000`                     | 内存历史事件保留上限，应为正整数；缓冲满后淘汰最旧事件。     |
+| `memory_snapshot`             | `None`                        | 设为 `MemorySnapshotProfiler.Config()` 开启独立快照，目标 NPU 环境的 API 支持需单独验证。 |
+| `memory_snapshot.freq`        | `10`                          | 快照间隔为正整数，独立于时间线的采集周期。                 |
+| `memory_snapshot.save_folder` | `"profiling/memory_snapshot"` | 内存快照输出子目录，相对于 `base_folder`。                 |
+| `memory_snapshot.max_entries` | `1000000`                     | 内存历史事件保留上限，应为正整数；缓冲满后淘汰最旧事件。     |
 
 ## 查看结果与排查
 
@@ -139,6 +139,6 @@ config.profiler = npu_profiler(
 
 ## 使用限制
 
-- `cuspy` 是 CUDA 专用选项，NPU 必须保持 `None`。
+- NPU 时间线不支持 `CuspyTraceProfiler`，也不能与 CUDA 专用的 `kernel_spans` 同时启用。
 - 采集会增加运行开销，不要用采集时的吞吐代表正常训练性能。
 - 分享结果前检查其中的路径、调用栈和模型信息。

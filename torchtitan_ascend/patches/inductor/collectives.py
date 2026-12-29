@@ -1,58 +1,45 @@
+# Copyright (c) 2026, Huawei Technologies Co., Ltd
 # SPDX-License-Identifier: BSD-3-Clause
-"""Preserve collective lifetimes in the experimental NPU compiler."""
-
-from functools import wraps
+"""Match NPU functional broadcast's eager layout during graph capture."""
 
 from torchtitan_ascend.patches import patch
 
 
+def _register_npu_broadcast_fake():
+    import torch
+    from torch._subclasses.fake_impls import (
+        _is_op_registered_to_fake_rule,
+        register_op_impl,
+    )
+    from torch.compiler import config
+
+    if not torch.distributed.is_available():
+        return
+    op = torch.ops._c10d_functional.broadcast.default
+    if _is_op_registered_to_fake_rule(op):
+        return
+
+    @register_op_impl(op)
+    def broadcast(fake_mode, func, input, src, group_name):
+        if input.device.type != "npu":
+            return NotImplemented
+        # Eager broadcast returns a contiguous clone. Preserving a transposed
+        # input's strides here makes a compiled reshape reorder that clone.
+        with fake_mode:
+            return torch.empty_like(input, memory_format=torch.contiguous_format)
+
+    # Old AOTAutograd and FX graphs already encode the wrong reshape strides.
+    tag = "torchtitan-ascend-broadcast-layout-v1"
+    previous = config.cache_key_tag
+    if tag not in previous.split("|"):
+        config.cache_key_tag = f"{previous}|{tag}" if previous else tag
+
+
 @patch(
-    target="torch_npu._inductor.triton_experimental.lowering:_register_npu_inductor_fallbacks",
-    kind="wrap",
+    target="torch_npu.utils._dynamo:_register_npu_broadcast_fake",
+    kind="polyfill",
     deferred=True,
 )
-def collective_lowerings(original):
-    import torch
-    from torch._inductor import lowering
-    from torch_npu._inductor.triton_experimental import lowering as npu_lowering
-
-    def broadcast_layout(fx_node, *args, **kwargs):
-        # Native broadcast lowering calls broadcast_, which needs contiguous
-        # HCCL storage. Preserve that requirement for transposed NPU inputs.
-        if args[0].get_device().type == "npu":
-            return lowering.require_contiguous(fx_node, *args, **kwargs)
-        return lowering.constrain_to_fx_strides(fx_node, *args, **kwargs)
-
-    def wait_layout(fx_node, *args, **kwargs):
-        inp = args[0]
-        if isinstance(inp, (list, tuple)):
-            inp = next(iter(inp), None)
-        if inp is not None and inp.get_device().type == "npu":
-            # A layout copy before wait loses the storage holding the work.
-            return args, kwargs
-        return lowering.constrain_to_fx_strides(fx_node, *args, **kwargs)
-
-    @wraps(original)
-    def register(*args, **kwargs):
-        # The fallback blacklist includes collectives. Exempt them during
-        # registration so upstream IR retains mutation and volatile reads.
-        is_lowering_fallback = npu_lowering.is_lowering_fallback
-
-        def preserve_collectives(op):
-            if lowering.in_namespace(op, "_c10d_functional"):
-                return False
-            return is_lowering_fallback(op)
-
-        npu_lowering.is_lowering_fallback = preserve_collectives
-        try:
-            result = original(*args, **kwargs)
-        finally:
-            npu_lowering.is_lowering_fallback = is_lowering_fallback
-        ops = torch.ops._c10d_functional
-        lowering.add_layout_constraint(ops.broadcast, broadcast_layout)
-        lowering.add_layout_constraint(ops.wait_tensor, wait_layout)
-        if hasattr(ops, "wait_tensors"):
-            lowering.add_layout_constraint(ops.wait_tensors, wait_layout)
-        return result
-
-    return register
+def broadcast_layout(original):
+    _register_npu_broadcast_fake()
+    return _register_npu_broadcast_fake

@@ -1,24 +1,85 @@
 diff --git a/third_party/ascend/include/TritonToStructured/PtrAnalysis.h b/third_party/ascend/include/TritonToStructured/PtrAnalysis.h
-index ec57440..201edc7 100644
+index 6167cd5..90cf0dc 100644
 --- a/third_party/ascend/include/TritonToStructured/PtrAnalysis.h
 +++ b/third_party/ascend/include/TritonToStructured/PtrAnalysis.h
-@@ -98,7 +98,10 @@ struct PtrState {
+@@ -103,7 +103,10 @@ struct PtrState {
    LogicalResult addState(PtrState &lhsState, PtrState &rhsState, Operation *op,
                           OpBuilder &builder);
  
 -  triton::AddPtrOp createAddPtrOp(OpBuilder &builder, Location loc);
-+  // Loads may drop zero-stride axes and broadcast the loaded value back.
-+  // Stores must preserve those axes together with their values and masks.
++  // Loads may broadcast the result back. Stores must retain the axes of
++  // the values and masks even when multiple lanes alias the same address.
 +  triton::AddPtrOp createAddPtrOp(OpBuilder &builder, Location loc,
-+                                bool preserveZeroStrideAxes = false);
++                                 bool preserveZeroStrideAxes = false);
  
    triton::MakeTensorPtrOp createMakeTensorPtrOp(OpBuilder &builder,
                                                  Location loc);
+diff --git a/third_party/ascend/lib/TritonToStructured/CannonicalizerConverter.cpp b/third_party/ascend/lib/TritonToStructured/CannonicalizerConverter.cpp
+index 58229ed..78013cc 100644
+--- a/third_party/ascend/lib/TritonToStructured/CannonicalizerConverter.cpp
++++ b/third_party/ascend/lib/TritonToStructured/CannonicalizerConverter.cpp
+@@ -367,9 +367,8 @@ LoadBroadcastConverter::matchAndRewrite(triton::LoadOp loadOp,
+ 
+ // Move store before broadcast when possible:
+ // If store.ptr is defined by a triton::BroadcastOp, the broadcast axes refer
+-// to the same memory locations (every pointer along a broadcast axis points
+-// to the same address), so storing once at the first index of each broadcast
+-// axis is sufficient. Rewrite
++// to the same memory locations. The first lane can represent the write
++// only if the mask is invariant along those axes. Rewrite
+ //   %ptr   = tt.broadcast %ptr_src            // e.g. [32,1] -> [32,32]
+ //   %mask  = tt.broadcast %mask_src?          // optional, same expansion
+ //   tt.store %ptr, %val, %mask?
+@@ -403,6 +402,25 @@ StoreBroadcastConverter::matchAndRewrite(triton::StoreOp storeOp,
+   if (broadcastAxes.empty())
+     return failure();
+ 
++  // A mask may select a single nonzero lane even when the pointers alias.
++  // Slicing such a mask at lane zero would silently drop that write.
++  if (Value mask = storeOp.getMask()) {
++    if (auto broadcast = mask.getDefiningOp<triton::BroadcastOp>()) {
++      auto maskShape =
++          cast<RankedTensorType>(broadcast.getSrc().getType()).getShape();
++      for (auto axis : broadcastAxes)
++        if (maskShape[axis] != 1)
++          return failure();
++    } else if (!mask.getDefiningOp<triton::SplatOp>()) {
++      auto constant = mask.getDefiningOp<arith::ConstantOp>();
++      if (!constant)
++        return failure();
++      auto dense = dyn_cast<DenseElementsAttr>(constant.getValue());
++      if (!dense || !dense.isSplat())
++        return failure();
++    }
++  }
++
+   Location loc = storeOp.getLoc();
+   SmallVector<OpFoldResult> offsets, sizes, strides;
+   for (size_t i = 0; i < resultShape.size(); ++i) {
+diff --git a/third_party/ascend/lib/TritonToStructured/ImplicitPermute.cpp b/third_party/ascend/lib/TritonToStructured/ImplicitPermute.cpp
+index 4ca0dc5..cb51886 100644
+--- a/third_party/ascend/lib/TritonToStructured/ImplicitPermute.cpp
++++ b/third_party/ascend/lib/TritonToStructured/ImplicitPermute.cpp
+@@ -175,6 +175,14 @@ LogicalResult StoreConverter::matchAndRewrite(triton::StoreOp op,
+     // no need to rewrite
+     return success();
+   }
++  // The implicit addptr permutation drops broadcast axes. A store must
++  // keep the same number of lanes as its value and mask.
++  if (oldPtr.getDefiningOp<triton::AddPtrOp>() &&
++      llvm::any_of(tf.ptrState.stateInfo, [](const auto &axis) {
++        return isZero(axis.stride) && !isOne(axis.shape);
++      }))
++    return rewriter.notifyMatchFailure(op, "permutation drops store lanes");
++
+   auto newMask = tf.createNewMask(oldMask, loc, rewriter);
+ 
+   if (!newPtr) {
 diff --git a/third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp b/third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp
-index ea9a294..6216531 100644
+index 92f2d5f..42b6f28 100644
 --- a/third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp
 +++ b/third_party/ascend/lib/TritonToStructured/MemOpConverter.cpp
-@@ -224,60 +224,6 @@ LogicalResult rewriteCatPointerStore(triton::StoreOp op, triton::CatOp catOp,
+@@ -225,60 +225,6 @@ LogicalResult rewriteCatPointerStore(triton::StoreOp op, triton::CatOp catOp,
    return success();
  }
  
@@ -79,7 +140,7 @@ index ea9a294..6216531 100644
  } // namespace
  
  LogicalResult LoadConverter::matchAndRewrite(triton::LoadOp op,
-@@ -349,14 +295,6 @@ LogicalResult StoreConverter::matchAndRewrite(triton::StoreOp op,
+@@ -350,14 +296,6 @@ LogicalResult StoreConverter::matchAndRewrite(triton::StoreOp op,
        return success();
    }
  
@@ -94,15 +155,12 @@ index ea9a294..6216531 100644
    MemOpTransformer tf(MemOpTransformer::MemType::store, optimizeDynamicOffset);
  
    auto newPtr = tf.createNewPtr(oldPtr, loc, rewriter);
-@@ -596,14 +534,18 @@ Value MemOpTransformer::createNewPtr(Value oldPtr, const Location loc,
+@@ -613,14 +551,15 @@ Value MemOpTransformer::createNewPtr(Value oldPtr, const Location loc,
  
    for (auto it = ptrState.stateInfo.rbegin(); it != ptrState.stateInfo.rend();
         ++it) {
 -    if (isZero(it->stride)) {
-+    // Removing a zero-stride axis is a load-only optimization: the result
-+    // is broadcast back by materializeImplicitBroadcast(). A store has no
-+    // corresponding inverse broadcast, and its lane masks need not agree.
-+    if (isZero(it->stride) && currentType == MemType::load) {
++    if (currentType == MemType::load && isZero(it->stride)) {
        ptrState.shouldLinearize = true;
      }
    }
@@ -111,34 +169,35 @@ index ea9a294..6216531 100644
  
 -  return ptrState.createAddPtrOp(rewriter, loc);
 +  return ptrState.createAddPtrOp(rewriter, loc,
-+                                currentType == MemType::store);
++                                 currentType == MemType::store);
  }
  
- Value MemOpTransformer::createNewMask(Value oldMask, const Location loc,
-@@ -669,7 +611,7 @@ Value MemOpTransformer::createNewMask(Value oldMask, const Location loc,
-                                         itMask->dimIndex, itMask->hasBroadCast,
+ Value MemOpTransformer::createNewAddPtr(Value oldPtr, const Location loc,
+@@ -862,7 +801,8 @@ Value MemOpTransformer::createNewMask(Value oldMask, const Location loc,
                                          itMask->currentType, itMask->rhs);
  
--    if (!isZero(itPtr->stride)) {
-+    if (!isZero(itPtr->stride) || currentType == MemType::store) {
+     // Keep the full axis list until permuteIds has been applied.
+-    if (ptrState.isPermuted || !isZero(itPtr->stride)) {
++    if (ptrState.isPermuted || currentType == MemType::store ||
++        !isZero(itPtr->stride)) {
        newMaskInfo.emplace_back(newInfo);
      }
  
 diff --git a/third_party/ascend/lib/TritonToStructured/PtrAnalysis.cpp b/third_party/ascend/lib/TritonToStructured/PtrAnalysis.cpp
-index ed5acbf..7dc7532 100644
+index 04101a4..270fcab 100644
 --- a/third_party/ascend/lib/TritonToStructured/PtrAnalysis.cpp
 +++ b/third_party/ascend/lib/TritonToStructured/PtrAnalysis.cpp
-@@ -601,7 +601,8 @@ LogicalResult PtrState::addState(PtrState &lhsState, PtrState &rhsState,
+@@ -752,7 +752,8 @@ LogicalResult PtrState::addState(PtrState &lhsState, PtrState &rhsState,
    return success();
  }
  
 -triton::AddPtrOp PtrState::createAddPtrOp(OpBuilder &builder, Location loc) {
 +triton::AddPtrOp PtrState::createAddPtrOp(OpBuilder &builder, Location loc,
-+                                        bool preserveZeroStrideAxes) {
-   SmallVector<int64_t> tensorSizes;
-   SmallVector<OpFoldResult> tensorStrides;
++                                          bool preserveZeroStrideAxes) {
+   const bool hasDynamicOffsets = !dynamicOffsets.empty();
  
-@@ -610,7 +611,7 @@ triton::AddPtrOp PtrState::createAddPtrOp(OpBuilder &builder, Location loc) {
+   // Dynamic tensors use logical dimensions. Split affine dimensions cannot
+@@ -790,7 +791,7 @@ triton::AddPtrOp PtrState::createAddPtrOp(OpBuilder &builder, Location loc) {
  
    for (auto id : permuteIds) {
      auto info = stateInfo[id];
@@ -147,3 +206,21 @@ index ed5acbf..7dc7532 100644
        continue;
      tensorStrides.emplace_back(info.stride);
      tensorSizes.emplace_back(getIntAttr(info.shape).value());
+@@ -858,7 +859,7 @@ triton::AddPtrOp PtrState::createAddPtrOp(OpBuilder &builder, Location loc) {
+     cachedRange.push_back(broadcastValue);
+   };
+ 
+-  // Use reduced tile positions after removing zero-stride axes.
++  // Use the tile positions of the axes retained above.
+   for (size_t i = 0; i < tensorStrides.size(); ++i)
+     emitAffineRange(tensorStrides[i], i);
+ 
+@@ -911,7 +912,7 @@ triton::AddPtrOp PtrState::createAddPtrOp(OpBuilder &builder, Location loc) {
+       if (!identityPermute || dataType.getRank() != tensorSizes.size()) {
+         SmallVector<int64_t> permutedSizes;
+         for (size_t id : permuteIds) {
+-          if (isZero(stateInfo[id].stride)) {
++          if (isZero(stateInfo[id].stride) && !preserveZeroStrideAxes) {
+             if (dataType.getDimSize(id) != 1)
+               return nullptr;
+             continue;

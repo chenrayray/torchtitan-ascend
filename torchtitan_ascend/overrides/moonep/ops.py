@@ -226,7 +226,7 @@ class _MoonEP(torch.autograd.Function):
         x_TD,
         scores_TK,
         ids_TK,
-        counts_E,
+        routing_map_TE,
         w13_E2FD,
         w2_EDF,
         recompute,
@@ -234,7 +234,7 @@ class _MoonEP(torch.autograd.Function):
         runtime = dispatcher.runtime
         runtime.stage_weights(projections)
         dispatched_RD, _, metadata = dispatcher.dispatch(
-            x_TD, scores_TK, ids_TK, counts_E
+            x_TD, scores_TK, ids_TK, routing_map_TE
         )
         ctx.runtime = runtime
         ctx.projections = projections
@@ -303,7 +303,7 @@ def routed_experts(
     x_TD,
     scores_TK,
     ids_TK,
-    counts_E,
+    routing_map_TE,
     w13_E2FD,
     w2_EDF,
     region,
@@ -317,7 +317,7 @@ def routed_experts(
         x_TD,
         scores_TK,
         ids_TK,
-        counts_E,
+        routing_map_TE,
         w13_E2FD,
         w2_EDF,
         recompute,

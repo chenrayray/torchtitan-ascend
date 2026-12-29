@@ -15,9 +15,20 @@ fi
 
 python -m venv "$VIRTUAL_ENV"
 pip install --no-cache-dir uv 'setuptools>=77' wheel
-uv pip install -c constraints.txt --override overrides.txt --index-url https://download.pytorch.org/whl/cpu torch torchvision
+# Use the CPU wheel index for PyTorch and the configured PyPI mirror for its dependencies.
+uv pip install -c constraints.txt --override overrides.txt --torch-backend cpu torch torchvision
 uv pip install -c constraints.txt --override overrides.txt -r requirements.txt -r requirements-dev.txt
 
 # The TorchTitan wheel omits the upstream test suite.
 version=$(uv pip show torchtitan | sed -n 's/^Version: //p')
-git clone --depth=1 --branch "v$version" https://github.com/pytorch/torchtitan.git /opt/torchtitan
+for attempt in 1 2 3; do
+    git clone --depth=1 --branch "v$version" https://github.com/pytorch/torchtitan.git /opt/torchtitan && break
+    if (( attempt == 3 )); then exit 1; fi
+done
+# Update the test revision with the TorchTitan requirement.
+expected_revision=cfd0d6e12a137fd36175b5fa3a69d240705894da
+actual_revision=$(git -C /opt/torchtitan rev-parse HEAD)
+if [[ "$actual_revision" != "$expected_revision" ]]; then
+    echo "Unexpected TorchTitan v$version revision: $actual_revision (expected $expected_revision)" >&2
+    exit 1
+fi

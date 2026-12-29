@@ -113,7 +113,7 @@ class Qwen4TextModel(BaseModel):
     @dataclass(kw_only=True, slots=True)
     class Config(BaseModel.Config):
         weights_path: str
-        context_length: int = 1024
+        max_context_length: int = 1024
         rank: int = 8
         alpha: float = 16.0
         debug_fixture: bool = False

@@ -5,7 +5,8 @@ set -euo pipefail
 usage() {
     echo "Usage: $0 cpu <python-version> [docker build options...]"
     echo "       $0 <a2|a5> <python-version> <cann-version> [docker build options...]"
-    echo 'Environment: PLATFORM (default linux/arm64), MAX_JOBS (default 32),'
+    echo 'CANN examples: 9.3.0-weekly.20261216.01, 9.3.0-beta.2'
+    echo 'Environment: PLATFORM (Docker default for CPU, linux/arm64 for NPU), MAX_JOBS (default 32),'
     echo '             CORPORATE_CA_FILE (PEM to trust inside the image)'
 }
 target=${1:-}
@@ -25,22 +26,36 @@ repo_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 version=$(<"$repo_dir/assets/version.txt")
 python_version=$2
 shift 2
-platform="${PLATFORM:-linux/arm64}"
 if [[ $target == cpu ]]; then
     dockerfile=ci/Dockerfile.cpu
     tag="$version-cpu-bookworm-py$python_version"
     build_args=("$@")
+    if [[ -n ${PLATFORM:-} ]]; then
+        build_args+=(--platform "$PLATFORM")
+    fi
 else
-    if [[ $platform != linux/arm64 ]]; then
+    if [[ ${PLATFORM:-linux/arm64} != linux/arm64 ]]; then
         echo "The $target target requires PLATFORM=linux/arm64." >&2
         exit 2
     fi
     cann_version=$1
     shift
     dockerfile=ci/Dockerfile.npu
-    tag="$version-cann$cann_version-$chip-ubuntu22.04-py$python_version"
-    build_args=(--build-arg "MAX_JOBS=${MAX_JOBS:-32}" "$@"
-                --build-arg "CANN_VERSION=$cann_version" --build-arg "DEVICE=$target")
+    # The weekly .run filename uses a tilde, which Docker tags cannot contain.
+    cann_tag=${cann_version//～/-}
+    cann_tag=${cann_tag//\~/-}
+    tag="$version-cann$cann_tag-$chip-ubuntu22.04-py$python_version"
+    channel=release
+    case "$cann_tag" in
+        9.3.0-weekly.20261216.01)
+            channel=weekly
+            cann_version=9.3.0-beta.2
+            ;;
+        *weekly*) echo "Unsupported CANN weekly version: $cann_version" >&2; exit 2 ;;
+    esac
+    build_args=(--platform linux/arm64 --build-arg "MAX_JOBS=${MAX_JOBS:-32}" "$@"
+                --build-arg "CANN_CHANNEL=$channel" --build-arg "CANN_VERSION=$cann_version"
+                --build-arg "DEVICE=$target")
 fi
 
 # The corporate gateway inspects TLS, so pip/uv need its root CA.
@@ -65,6 +80,6 @@ else
     echo "No corporate CA found; the image will not trust a TLS-inspecting proxy." >&2
 fi
 
-exec docker build --platform "$platform" -f "$repo_dir/$dockerfile" \
+exec docker build -f "$repo_dir/$dockerfile" \
     -t "torchtitan-ascend:$tag" "${build_args[@]}" \
     --build-arg "PYTHON_VERSION=$python_version" "$repo_dir"

@@ -26,9 +26,8 @@ modes:
 - ``REINDEX`` rescores the shared index keys with its own query.
 - ``REUSE`` carries the shared top-k forward without computing anything.
 
-The selection itself is a small eager implementation (``:class:``Selector``):
-plain einsum scoring, visibility/candidate masking and top-k, instead of the
-fused ``lightning_indexer`` kernel V4's ``Indexer.select`` calls.
+Without a candidate pool, ``Selector`` uses V4's ``InnerIndexer``. Candidate
+pools require per-document masking before the local top-k selection.
 
 Shape suffixes: ``T`` = packed tokens, ``H`` = index heads, ``Di`` = index head
 dim, ``N`` = compressed pool size, ``K`` = selected slots.
@@ -47,10 +46,14 @@ from torchtitan.models.base.module import Module
 from torchtitan.models.common.linear import Linear
 from torchtitan.models.common.nn_modules import RMSNorm
 from torchtitan.models.common.rope import RoPE
+from torchtitan.models.deepseek_v4.attention import (
+    DeepSeekV4CompressedSparseAttentionMetadata,
+)
 from torchtitan.models.deepseek_v4.compressor import (
     compressed_cu_seqlens,
     compressed_gather_indices,
     Indexer,
+    InnerIndexer,
 )
 
 if TYPE_CHECKING:
@@ -123,6 +126,21 @@ def _selection_mask(
     return visible, ends - 1, ends > pool_start, pool_start
 
 
+def _index_metadata(
+    cu: torch.Tensor, max_length: int, ratio: int
+) -> DeepSeekV4CompressedSparseAttentionMetadata:
+    """Only document offsets are used after V4.1 has pooled the shared KV."""
+    return DeepSeekV4CompressedSparseAttentionMetadata(
+        cu_seq_q=cu,
+        cu_seq_k=cu,
+        max_q=max_length,
+        max_k=max_length,
+        cu_seq_compressed=compressed_cu_seqlens(cu, ratio),
+        group_start=cu.new_empty(0),
+        group_first=cu.new_empty(0, dtype=torch.bool),
+    )
+
+
 def _student_logits(
     idx_q: torch.Tensor,
     idx_k: torch.Tensor,
@@ -136,9 +154,16 @@ def _student_logits(
     """
     # Same lookup as idx_k[gather_TK] (invalid slots read row 0), but the
     # backward avoids NPU's sort-based IndexPutWithSortV2 slow path.
-    selected_TKD = F.embedding(
-        compressed_gather_indices(local_TK, cu_seqlens, compress_ratio), idx_k
-    )
+    if cu_seqlens is None:
+        # A single CP segment already indexes its own document's key bank.
+        gather_TK = local_TK.clamp_min(0).long()
+    else:
+        gather_TK = compressed_gather_indices(
+            local_TK,
+            _index_metadata(cu_seqlens, idx_q.size(0), compress_ratio),
+            compress_ratio,
+        )
+    selected_TKD = F.embedding(gather_TK, idx_k)
     logits_THK = torch.einsum("thd,tkd->thk", idx_q, selected_TKD)
     logits_THK = logits_THK.relu() * weights.unsqueeze(-1)
     return logits_THK.sum(dim=1).masked_fill(local_TK < 0, -torch.inf)
@@ -168,6 +193,10 @@ class Selector(Module):
         self.index_topk = config.index_topk
         self.candidate_topk_blocks = config.candidate_topk_blocks
         self.candidate_block_size = config.candidate_block_size
+        if not self.has_candidate_pool:
+            self.inner_indexer = InnerIndexer.Config(
+                ratio=config.compress_ratio, topk=config.index_topk
+            ).build()
 
     @property
     def has_candidate_pool(self) -> bool:
@@ -356,24 +385,23 @@ class Selector(Module):
             if attention_metadata is None
             else attention_metadata.cu_seq_q
         )
-        cu_seqlens_k = compressed_cu_seqlens(cu_seqlens, self.compress_ratio)
         if not self.has_candidate_pool:
             topk = min(self.index_topk, max_seqlen // self.compress_ratio, num_cmp)
             with torch.no_grad():
-                indices, _ = Indexer.select(
+                indices, _ = self.inner_indexer(
                     idx_q,
                     idx_k,
                     weights,
-                    max_seqlen=max_seqlen,
-                    ratio=self.compress_ratio,
-                    topk=self.index_topk,
-                    cu_seqlens=cu_seqlens,
+                    attention_metadata=_index_metadata(
+                        cu_seqlens, max_seqlen, self.compress_ratio
+                    ),
                     return_scores=False,
                 )
             scores = _student_logits(
                 idx_q, idx_k, weights, indices, cu_seqlens, self.compress_ratio
             )
             return indices[:, :topk], scores[:, :topk], candidates
+        cu_seqlens_k = compressed_cu_seqlens(cu_seqlens, self.compress_ratio)
         visible_TN, newest_T1, newest_valid_T1, pool_start_T1 = _selection_mask(
             cu_seqlens,
             cu_seqlens_k,
@@ -437,6 +465,7 @@ class HierarchicalIndexer(Indexer):
     @dataclass(kw_only=True, slots=True)
     class Config(Indexer.Config):
         # Redeclared so Configurable wires build() to this subclass.
+        inner_indexer: InnerIndexer.Config
         mode: IndexerMode = REUSE
         compress_ratio: int = 0
         index_topk: int = 0

@@ -22,6 +22,7 @@ from torchtitan.components.optim.utils import (
     init_optim_state,
     load_flat_optim_state_dict,
 )
+from torchtitan.distributed import ParallelismContext
 
 from ._dtensor import restore_checkpoint_layout
 
@@ -122,14 +123,16 @@ class HyperParallelOptimizersContainer(OptimizersContainer):
         config: Config,
         *,
         model_parts: list[nn.Module],
-        enable_cuda_graph: bool = False,
+        enable_accelerator_graph: bool = False,
+        parallelism_context: ParallelismContext | None = None,
     ) -> None:
         token = _HYPER_PARALLEL_CONTAINER_BUILD_ACTIVE.set(True)
         try:
             super().__init__(
                 config,
                 model_parts=model_parts,
-                enable_cuda_graph=enable_cuda_graph,
+                enable_accelerator_graph=enable_accelerator_graph,
+                parallelism_context=parallelism_context,
             )
         finally:
             _HYPER_PARALLEL_CONTAINER_BUILD_ACTIVE.reset(token)

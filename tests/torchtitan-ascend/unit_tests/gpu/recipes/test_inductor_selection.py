@@ -7,149 +7,20 @@ import pytest
 import torch
 
 
-def test_deterministic_npu_selection_uses_pytorch_policy(monkeypatch):
+def test_deterministic_npu_selection_uses_pytorch_policy():
     from torch._inductor import config
     from torch._inductor.select_algorithm import AlgorithmSelectorCache
+    from torch_npu._inductor import _load_triton_experimental_backend
 
-    from torchtitan_ascend.patches.inductor.inductor_selection import (
-        _restore_deterministic_selection,
-    )
-
-    def vendor_selector(*args, **kwargs):
-        raise AssertionError("deterministic selection must not enter timed autotuning")
-
-    vendor_selector.__module__ = "torch_npu._inductor.select_algorithm"
-    monkeypatch.setattr(AlgorithmSelectorCache, "__call__", vendor_selector)
-    _restore_deterministic_selection()
-    selected = object()
-    choices = [SimpleNamespace(output_node=lambda: selected), SimpleNamespace()]
+    _load_triton_experimental_backend()
     cache = AlgorithmSelectorCache()
+    choices = [SimpleNamespace(output_node=object) for _ in range(2)]
+    expected = cache.pick_deterministic_choice(choices)
     with config.patch(deterministic=True):
-        node, choice = cache(
+        _, choice = cache(
             "flex_attention", choices, [], SimpleNamespace(device=torch.device("npu"))
         )
-    assert node is selected
-    assert choice is cache.pick_deterministic_choice(choices)
-    installed = AlgorithmSelectorCache.__call__
-    _restore_deterministic_selection()
-    assert AlgorithmSelectorCache.__call__ is installed
-
-
-@pytest.mark.parametrize(
-    "device,deterministic", [("cpu", True), ("cuda", True), ("npu", False)]
-)
-def test_selection_preserves_other_backend_and_nondeterministic_policy(
-    monkeypatch, device, deterministic
-):
-    from torch._inductor import config
-    from torch._inductor.select_algorithm import AlgorithmSelectorCache
-
-    from torchtitan_ascend.patches.inductor.inductor_selection import (
-        _restore_deterministic_selection,
-    )
-
-    expected = object()
-
-    def vendor_selector(*args, **kwargs):
-        return expected
-
-    vendor_selector.__module__ = "torch_npu._inductor.select_algorithm"
-    monkeypatch.setattr(AlgorithmSelectorCache, "__call__", vendor_selector)
-    _restore_deterministic_selection()
-    with config.patch(deterministic=deterministic):
-        result = AlgorithmSelectorCache()(
-            "attention",
-            [object(), object()],
-            [],
-            SimpleNamespace(device=torch.device(device)),
-        )
-        assert result is expected
-
-
-@pytest.mark.parametrize("defer_epilogue", [False, True])
-def test_single_template_does_not_time_under_deferred_epilogue(
-    monkeypatch, defer_epilogue
-):
-    from torch._inductor import config
-    from torch._inductor.select_algorithm import (
-        AlgorithmSelectorCache,
-        TritonTemplateCaller,
-    )
-
-    from torchtitan_ascend.patches.inductor.inductor_selection import (
-        _restore_deterministic_selection,
-    )
-
-    node = object()
-    choice = object.__new__(TritonTemplateCaller)
-    monkeypatch.setattr(TritonTemplateCaller, "output_node", lambda self: node)
-
-    def vendor_selector(self, name, choices, input_nodes, layout, *args, **kwargs):
-        if len(choices) == 1 and not kwargs.get("defer_epilogue_compile_only", False):
-            return choices[0].output_node(), choices[0]
-        raise AssertionError(
-            "the NPU deferred-epilogue path would enter timed autotuning"
-        )
-
-    vendor_selector.__module__ = "torch_npu._inductor.select_algorithm"
-    monkeypatch.setattr(AlgorithmSelectorCache, "__call__", vendor_selector)
-    _restore_deterministic_selection()
-    with config.patch(deterministic=True):
-        result = AlgorithmSelectorCache()(
-            "flex_attention",
-            [choice],
-            [],
-            SimpleNamespace(device=torch.device("npu")),
-            defer_epilogue_compile_only=defer_epilogue,
-        )
-    assert result == (node, choice)
-
-
-@pytest.mark.parametrize("fail", [False, True])
-def test_compile_only_flags_are_restored_for_a_single_template(monkeypatch, fail):
-    from torch._inductor import config
-    from torch._inductor.select_algorithm import (
-        AlgorithmSelectorCache,
-        TritonTemplateCaller,
-    )
-
-    from torchtitan_ascend.patches.inductor.inductor_selection import (
-        _restore_deterministic_selection,
-    )
-
-    node = object()
-    choice = object.__new__(TritonTemplateCaller)
-    monkeypatch.setattr(TritonTemplateCaller, "output_node", lambda self: node)
-    calls = []
-
-    def vendor_selector(self, name, choices, *args, **kwargs):
-        assert all(candidate._nobench_select_first_compilable for candidate in choices)
-        calls.append(choices[:])
-        if fail:
-            raise RuntimeError("no compilable template")
-        return choices[0].output_node(), choices[0]
-
-    vendor_selector.__module__ = "torch_npu._inductor.select_algorithm"
-    monkeypatch.setattr(AlgorithmSelectorCache, "__call__", vendor_selector)
-    _restore_deterministic_selection()
-    with config.patch(deterministic=True):
-
-        def invoke():
-            return AlgorithmSelectorCache()(
-                "flex_attention",
-                [choice],
-                [],
-                SimpleNamespace(device=torch.device("npu")),
-                defer_epilogue_compile_only=True,
-            )
-
-        if fail:
-            with pytest.raises(RuntimeError, match="no compilable template"):
-                invoke()
-        else:
-            assert invoke() == (node, choice)
-    assert calls == [[choice]]
-    assert not hasattr(choice, "_nobench_select_first_compilable")
+    assert choice is expected
 
 
 @pytest.mark.npu

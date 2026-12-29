@@ -9,11 +9,16 @@ trap 'rm -rf "$build_dir"' EXIT
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0 MAX_JOBS="${MAX_JOBS:-16}"
 
 # GitCode rejects uv's HEAD request, so download the pinned wheel with GET.
-pin='https://gitcode.com/Ascend/pytorch/releases/download/v26.3.0-pytorch2.15.0/torch_npu-2.15.0.post1-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=b1f388fa95070b4bd388585e5547d37d0ab17459a2fc400954c57ca549930467'
-url=${pin%#sha256=*}
+arch=$(uname -m)
+case "$arch" in
+    aarch64) sha256=d3a3e68e17a61025d335320cac8a5a04a89bff7f114cc1d986263f616a379a68 ;;
+    x86_64) sha256=b3d2da70500ae842fcefd1d8a26ff835141bcdedeb5e3743a1409ce7b6638e71 ;;
+    *) echo "Unsupported torch_npu wheel architecture: $arch" >&2; exit 1 ;;
+esac
+url="https://gitcode.com/Ascend/pytorch/releases/download/compatibility_release-pytorch2.16.0/torch_npu-2.16.0rc1-cp312-cp312-manylinux_2_28_${arch}.whl"
 wheel="$build_dir/${url##*/}"
 curl -fsSL --proto '=https' --retry 3 -o "$wheel" "$url"
-echo "${pin##*#sha256=}  $wheel" | sha256sum --check -
+echo "$sha256  $wheel" | sha256sum --check -
 "${install[@]}" --python "$(command -v python)" --no-deps --force-reinstall "$wheel"
 if [[ "${1:-}" == --ensure-torch-npu ]]; then exit 0; fi
 
@@ -27,7 +32,10 @@ if [[ "${1:-}" == --release-triton ]]; then exit 0; fi
 release=$(uv pip show triton-ascend)
 version=$(sed -n 's/^Version: //p' <<< "$release")
 site_packages=$(sed -n 's/^Location: //p' <<< "$release")
-git clone --depth=1 --branch "v$version" https://github.com/triton-lang/triton-ascend.git
+for attempt in 1 2 3; do
+    git clone --depth=1 --branch "v$version" https://github.com/triton-lang/triton-ascend.git && break
+    if (( attempt == 3 )); then exit 1; fi
+done
 cd triton-ascend
 # Triton builds against prebuilt LLVM and only needs first-level submodules.
 git submodule update --init --depth=1

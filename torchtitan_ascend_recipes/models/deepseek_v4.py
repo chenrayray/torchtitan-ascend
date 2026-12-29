@@ -86,7 +86,7 @@ def deepseek_v4_debugmodel_npu(
             ),
         ),
         training=TrainingConfig(
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
             num_tokens_per_microbatch_per_dp_rank=8 * model.max_context_length,
             max_context_length=model.max_context_length,
             steps=10,

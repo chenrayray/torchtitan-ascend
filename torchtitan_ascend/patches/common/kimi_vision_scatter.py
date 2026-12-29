@@ -2,11 +2,10 @@
 # Copyright (c) 2026, Huawei Technologies Co., Ltd. All rights reserved.
 #
 # SPDX-License-Identifier: BSD-3-Clause
-# Adapted from TorchTitan #6217 for v0.4.0. See LICENSE.
+# Adapted from TorchTitan #6217. See LICENSE.
 
 """Backport pytorch/torchtitan#6217 to the Kimi K3 packed-vision consumer."""
 
-import spmd_types as spmd
 import torch
 
 from torchtitan_ascend.patches import patch
@@ -14,9 +13,10 @@ from torchtitan_ascend.patches import patch
 
 @patch(target="torchtitan.models.kimi_k3.model:scatter_vision_embeds", deferred=True)
 def apply(original):
+    # Let torch_npu finish FSDP registration before spmd_types imports torch.
+    import spmd_types as spmd
+
     def scatter_vision_embeds(inputs_embeds, *, vision_embeds, vision_positions):
-        # Kimi consumes the return value. Leave v0.4.0's public in-place helper
-        # intact for callers that observe writes through aliases.
         if (
             len(vision_positions) > 1
             and type(inputs_embeds) is torch.Tensor
@@ -47,7 +47,7 @@ def apply(original):
                     return result
 
         return original(
-            inputs_embeds.clone(),
+            inputs_embeds,
             vision_embeds=vision_embeds,
             vision_positions=vision_positions,
         )

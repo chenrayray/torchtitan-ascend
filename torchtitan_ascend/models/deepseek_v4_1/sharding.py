@@ -23,7 +23,6 @@ from torchtitan.models.common.decoder_sharding import (
     dense_param_placement,
     lm_head_sharding_config,
     norm_sharding_config,
-    pre_lm_head_norm_sharding_config,
     replicated_state_sharding_config,
     residual_activation_placement,
     rope_cache_sharding_config,
@@ -72,10 +71,8 @@ def csa2_inner_attention_sharding_config(*, compress_ratio: int) -> ShardingConf
             }
         )
     return ShardingConfig(
-        in_src_shardings=input_shardings,
-        in_dst_shardings=dict(input_shardings),
-        out_src_shardings=query_states,
-        out_dst_shardings=query_states,
+        input_shardings=input_shardings,
+        output_shardings=query_states,
         local_spmd=True,
     )
 
@@ -83,12 +80,7 @@ def csa2_inner_attention_sharding_config(*, compress_ratio: int) -> ShardingConf
 def selector_sharding_config() -> ShardingConfig:
     replicated_activation = dense_activation_placement(tp=spmd.R, cp=spmd.S(0))
     return ShardingConfig(
-        in_src_shardings={
-            "idx_q": replicated_activation,
-            "idx_k": replicated_activation,
-            "weights": replicated_activation,
-        },
-        in_dst_shardings={
+        input_shardings={
             "idx_q": replicated_activation,
             "idx_k": replicated_activation,
             "weights": replicated_activation,
@@ -103,8 +95,8 @@ def hc_pre_sharding_config(*, enable_sp: bool) -> ShardingConfig:
         state_shardings=replicated_state_sharding_config(
             "hc_fn", "hc_base", "hc_scale"
         ).state_shardings,
-        in_src_shardings={"x": hc_branch_layout, "pre_mix": hc_mix_layout},
-        out_src_shardings=(
+        input_shardings={"x": hc_branch_layout, "pre_mix": hc_mix_layout},
+        output_shardings=(
             residual_activation_placement(enable_sp=enable_sp),
             hc_mix_layout,
             hc_mix_layout,
@@ -188,10 +180,8 @@ def engram_sharding_config(*, enable_sp: bool) -> ShardingConfig:
     ids = token_id_placement()
     mask_dst = token_id_placement(enable_sp=enable_sp)
     return ShardingConfig(
-        in_src_shardings={"x": hc_stream, "hash_ids": ids, "token_mask": ids},
-        in_dst_shardings={"x": hc_stream, "hash_ids": ids, "token_mask": mask_dst},
-        out_src_shardings=hc_stream,
-        out_dst_shardings=hc_stream,
+        input_shardings={"x": hc_stream, "hash_ids": ids, "token_mask": mask_dst},
+        output_shardings=hc_stream,
         state_shardings={"q_weight": scale_state, "k_weight": scale_state},
     )
 
@@ -204,10 +194,8 @@ def ngram_hash_sharding_config() -> ShardingConfig:
     ids = token_id_placement()
     constant = dense_param_placement(tp=spmd.I)
     return ShardingConfig(
-        in_src_shardings={"input_ids": ids, "doc_ids": ids, "token_mask": ids},
-        in_dst_shardings={"input_ids": ids, "doc_ids": ids, "token_mask": ids},
-        out_src_shardings=ids,
-        out_dst_shardings=ids,
+        input_shardings={"input_ids": ids, "doc_ids": ids, "token_mask": ids},
+        output_shardings=ids,
         state_shardings={
             "primes": constant,
             "offsets": constant,
@@ -237,7 +225,7 @@ def set_deepseek_v4_1_sharding_config(
     config.tok_embeddings.sharding_config = token_embedding_sharding_config(
         enable_sp=enable_sp
     )
-    config.norm.sharding_config = pre_lm_head_norm_sharding_config(enable_sp=enable_sp)
+    config.norm.sharding_config = norm_sharding_config(enable_sp=enable_sp)
     config.lm_head.sharding_config = lm_head_sharding_config()
     # The model-level NgramHashState gets an identity token-placement
     # contract so the hash computation is covered by the SPMD type system.

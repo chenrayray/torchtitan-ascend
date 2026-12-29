@@ -119,7 +119,7 @@ def set_rl_policy_models(config, build_policy: Callable, *, dp: int = 1) -> None
     from torchtitan.rl.generator.parallelism import InferenceParallelismConfig
 
     trainer, generator = config.trainer, config.generator
-    seq_len = trainer.training.max_context_length
+    seq_len = trainer.model.max_context_length
     trainer.parallelism = ParallelismConfig(
         data_parallel_shard_degree=dp, expert_parallel_degree=dp
     )

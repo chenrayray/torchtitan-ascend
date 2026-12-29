@@ -8,9 +8,10 @@ advanced-indexing backward is itself inaccurate there.
 import pytest
 import torch
 
-from torchtitan.models.deepseek_v4.compressor import Indexer
+from torchtitan.models.deepseek_v4.compressor import InnerIndexer
 
 from torchtitan_ascend.models.deepseek_v4_1.indexer import (
+    _index_metadata,
     _student_logits,
     compressed_gather_indices,
 )
@@ -19,7 +20,11 @@ T, N, H, D, K, RATIO = 24, 12, 3, 5, 4, 2
 
 
 def reference(idx_q, idx_k, weights, local_TK, cu_seqlens):
-    selected_TKD = idx_k[compressed_gather_indices(local_TK, cu_seqlens, RATIO)]
+    selected_TKD = idx_k[
+        compressed_gather_indices(
+            local_TK, _index_metadata(cu_seqlens, T, RATIO), RATIO
+        )
+    ]
     logits_THK = torch.einsum("thd,tkd->thk", idx_q, selected_TKD)
     logits_THK = logits_THK.relu() * weights.unsqueeze(-1)
     return logits_THK.sum(dim=1).masked_fill(local_TK < 0, -torch.inf)
@@ -76,7 +81,7 @@ def test_student_logits_matches_advanced_indexing(device, dtype, tol):
 
 @pytest.mark.parametrize("device", ["cpu", "npu"])
 def test_select_scores_match_student_logits(device):
-    """Selector's two-stage path must keep Indexer.select's discrete picks and scores."""
+    """Selector's two-stage path must keep InnerIndexer's discrete picks and scores."""
     if device == "npu" and not torch.npu.is_available():
         pytest.skip("NPU is unavailable")
     torch.manual_seed(9)
@@ -88,14 +93,11 @@ def test_select_scores_match_student_logits(device):
         torch.randn(T, H, device=device, dtype=dtype, requires_grad=True),
     )
     with torch.no_grad():
-        indices, ref_scores = Indexer.select(
+        indices, ref_scores = InnerIndexer.Config(ratio=RATIO, topk=K).build()(
             idx_q,
             idx_k,
             weights,
-            max_seqlen=T,
-            ratio=RATIO,
-            topk=K,
-            cu_seqlens=cu_seqlens,
+            attention_metadata=_index_metadata(cu_seqlens, T, RATIO),
             return_scores=True,
         )
     scores = _student_logits(idx_q, idx_k, weights, indices, cu_seqlens, RATIO)

@@ -19,6 +19,7 @@ from torchtitan.models.common.rope import (
     ComplexRoPE,
     CosSinRoPE,
 )
+from torchtitan.models.qwen3_5.rope import MRoPE
 
 from torchtitan_ascend.device import require_device
 
@@ -147,3 +148,40 @@ class AscendCosSinRoPE(CosSinRoPE):
 )
 def npu_rotary_cossin(cfg: CosSinRoPE.Config) -> AscendCosSinRoPE.Config:
     return derive(cfg, AscendCosSinRoPE.Config)
+
+
+class AscendMRoPE(MRoPE):
+    """Gather interleaved T/H/W positions without compiled advanced indexing."""
+
+    @dataclass(kw_only=True, slots=True)
+    class Config(MRoPE.Config):
+        pass
+
+    def _compute_mrope_cache(self, position_ids: torch.Tensor) -> torch.Tensor:
+        if not torch.compiler.is_compiling():
+            # Keep the upstream _maybe_check_max_pos check and indexing semantics.
+            return super()._compute_mrope_cache(position_ids)
+
+        cfg = self.config
+        assert isinstance(cfg, MRoPE.Config)
+        # Unlike advanced indexing, gather requires non-negative row indices.
+        position_ids = torch.where(
+            position_ids < 0, position_ids + self.cache.shape[0], position_ids
+        )
+        # Each half of both cos and sin uses the same T/H/W interleave.
+        width = self.cache.shape[-1]
+        column = torch.arange(width, device=self.cache.device) % (width // 4)
+        rows = position_ids[:, :1].expand(-1, width)
+        for axis in (1, 2):
+            use_axis = (column % 3 == axis) & (column < cfg.mrope_section[axis] * 3)
+            rows = torch.where(use_axis, position_ids[:, axis : axis + 1], rows)
+        return self.cache.gather(0, rows.long()).unsqueeze(1)
+
+
+@override(
+    target=MRoPE.Config,
+    exact=True,
+    description="Use gather for three-axis MRoPE cache lookups on Ascend",
+)
+def npu_mrope(cfg: MRoPE.Config) -> AscendMRoPE.Config:
+    return derive(cfg, AscendMRoPE.Config)

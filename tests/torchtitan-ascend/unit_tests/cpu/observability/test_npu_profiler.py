@@ -23,31 +23,34 @@ from torchtitan.config.override import (
     OverrideConfig,
     parse_cli_imports,
 )
-from torchtitan.observability.profiler import CuspyProfilerConfig, Profiler
+from torchtitan.observability.profiler import (
+    CuspyTraceProfiler,
+    KinetoTraceProfiler,
+    MemorySnapshotProfiler,
+    Profiler,
+)
 
 TARGET = "torchtitan_ascend.overrides.profiler.npu_profiler"
 MODULE = "torchtitan_ascend.overrides.profiler"
 
 
 def make_profiler_config(**overrides):
-    # Keep public test inputs independent of TorchTitan's defaults.
-    options = dict(
-        enable_profiling=False,
-        profile_freq=10,
-        profiler_warmup=3,
-        profiler_active=1,
-        profiler_repeat=None,
-        profiler_skip_first=None,
-        profiler_skip_first_wait=None,
-        save_traces_folder="test-traces",
-        enable_memory_snapshot=False,
-        memory_snapshot_freq=None,
-        save_memory_snapshot_folder="test-snapshots",
-        memory_snapshot_max_entries=1234,
-        cuspy=None,
+    enabled = overrides.pop("enable_profiling", True)
+    snapshot = overrides.pop("enable_memory_snapshot", False)
+    freq = overrides.pop("memory_snapshot_freq", 10)
+    folder = overrides.pop("save_memory_snapshot_folder", "test-snapshots")
+    entries = overrides.pop("memory_snapshot_max_entries", 1234)
+    trace = KinetoTraceProfiler.Config(
+        save_folder=overrides.pop("save_folder", "test-traces"), **overrides
     )
-    options.update(overrides)
-    return Profiler.Config(**options)
+    return Profiler.Config(
+        trace=trace if enabled else None,
+        memory_snapshot=MemorySnapshotProfiler.Config(
+            save_folder=folder, freq=freq, max_entries=entries
+        )
+        if snapshot
+        else None,
+    )
 
 
 class FakeProfile:
@@ -135,9 +138,12 @@ def runtime(profiler_module, monkeypatch):
             enable_profiling=True,
             **options,
         )
-        return config.build().build_torch_profiler(
-            global_step=global_step, base_folder=base_folder, leaf_folder=leaf_folder
-        )
+        return config.trace.build(
+            global_step=global_step,
+            base_folder=base_folder,
+            leaf_folder=leaf_folder,
+            rank=rank() if initialized() else 0,
+        ).backend
 
     return SimpleNamespace(
         npu=npu.profiler, rank=rank, initialized=initialized, build=build
@@ -170,13 +176,13 @@ def recorded_steps(actions):
 def test_factory_preserves_public_fields_without_mutation(profiler_module):
     original = make_profiler_config(
         enable_profiling=True,
-        profile_freq=20,
-        profiler_warmup=2,
-        profiler_active=3,
-        profiler_repeat=2,
-        profiler_skip_first=4,
-        profiler_skip_first_wait=1,
-        save_traces_folder="traces",
+        freq=20,
+        warmup=2,
+        active=3,
+        repeat=2,
+        skip_first=4,
+        skip_first_wait=1,
+        save_folder="traces",
         enable_memory_snapshot=True,
         memory_snapshot_freq=7,
         save_memory_snapshot_folder="snapshots",
@@ -188,7 +194,11 @@ def test_factory_preserves_public_fields_without_mutation(profiler_module):
     assert type(config.build()) is profiler_module.NPUProfiler
     assert config is not original
     for name, value in before.items():
-        assert getattr(config, name) == value
+        if name == "trace":
+            for option in fields(value):
+                assert getattr(config.trace, option.name) == getattr(value, option.name)
+        else:
+            assert getattr(config, name) == value
         assert getattr(original, name) == value
 
 
@@ -198,26 +208,28 @@ def test_enable_profiling_override(profiler_module, original, enabled):
     config = profiler_module.npu_profiler(
         make_profiler_config(enable_profiling=original), enable_profiling=enabled
     )
-    assert config.enable_profiling is (original if enabled is None else enabled)
+    assert (config.trace is not None) is (original if enabled is None else enabled)
 
 
 def test_rank_sequences_are_copied_and_defaults_are_independent(profiler_module):
     ranks = [0, 2]
     config = profiler_module.npu_profiler(make_profiler_config(), ranks=ranks)
     ranks.append(3)
-    assert config.ranks == [0, 2]
-    assert profiler_module.npu_profiler(make_profiler_config(), ranks=(1, 2)).ranks == [
+    assert config.trace.ranks == [0, 2]
+    assert profiler_module.npu_profiler(
+        make_profiler_config(), ranks=(1, 2)
+    ).trace.ranks == [
         1,
         2,
     ]
-    first = profiler_module.NPUProfiler.Config()
+    first = profiler_module.NPUTraceProfiler.Config()
     first.ranks.append(1)
-    assert profiler_module.NPUProfiler.Config().ranks == [0]
-    assert profiler_module.npu_profiler(make_profiler_config()).ranks == [0]
+    assert profiler_module.NPUTraceProfiler.Config().ranks == [0]
+    assert profiler_module.npu_profiler(make_profiler_config()).trace.ranks == [0]
 
 
 def test_override_json_and_direct_recipe_entry_points(profiler_module):
-    original = make_profiler_config(profile_freq=20, enable_memory_snapshot=True)
+    original = make_profiler_config(freq=20, enable_memory_snapshot=True)
     root = ProfilerRoot.Config(profiler=original)
     options = dict(enable_profiling=True, ranks=[0, 2], level="level2", with_stack=True)
     imports = parse_cli_imports([TARGET + "=" + json.dumps(options)])
@@ -225,10 +237,11 @@ def test_override_json_and_direct_recipe_entry_points(profiler_module):
     assert len(replacements) == 1
     assert type(root.profiler.build()) is profiler_module.NPUProfiler
     for name, value in options.items():
-        assert getattr(root.profiler, name) == value
-    assert root.profiler.profile_freq == 20
-    assert root.profiler.enable_memory_snapshot
-    assert not original.enable_profiling
+        if name != "enable_profiling":
+            assert getattr(root.profiler.trace, name) == value
+    assert root.profiler.trace.freq == 20
+    assert root.profiler.memory_snapshot is not None
+    assert type(original.trace) is KinetoTraceProfiler.Config
     direct = profiler_module.npu_profiler(original, **options)
     direct_root = ProfilerRoot.Config(profiler=direct)
     assert apply_overrides(OverrideConfig(), direct_root) == []
@@ -269,19 +282,20 @@ def test_invalid_npu_configuration(profiler_module, options, message):
 
 
 def test_periodic_schedule_validation_is_inherited(profiler_module):
-    original = make_profiler_config(profile_freq=3)
-    with pytest.raises(ValueError, match="profile_freq"):
+    original = make_profiler_config()
+    original.trace.freq = 3
+    with pytest.raises(ValueError, match="freq"):
         profiler_module.npu_profiler(original, enable_profiling=True)
-    # An explicit window supplies its own schedule independently of profile_freq.
+    # An explicit window supplies its own schedule independently of freq.
     config = profiler_module.npu_profiler(
         original, enable_profiling=True, start_step=0, end_step=1
     )
-    assert config.profile_freq == 3
+    assert config.trace.freq == 3
 
 
 def test_cuspy_is_rejected(profiler_module):
     with pytest.raises(ValueError, match="cuspy"):
-        profiler_module.npu_profiler(make_profiler_config(cuspy=CuspyProfilerConfig()))
+        profiler_module.npu_profiler(Profiler.Config(trace=CuspyTraceProfiler.Config()))
 
 
 @pytest.mark.parametrize("level", ["level0", "level1", "level2"])
@@ -309,14 +323,14 @@ def test_cpu_allows_shapes_and_stack(profiler_module, level):
         with_stack=True,
         level=level,
     )
-    assert config.record_shapes and config.with_stack
+    assert config.trace.record_shapes and config.trace.with_stack
 
 
 def test_level0_allows_npu_only_shapes(profiler_module):
     config = profiler_module.npu_profiler(
         make_profiler_config(), with_cpu=False, record_shapes=True, level="level0"
     )
-    assert config.record_shapes and not config.with_cpu
+    assert config.trace.record_shapes and not config.trace.with_cpu
 
 
 def test_default_backend_options(runtime):
@@ -378,10 +392,8 @@ def test_disabled_or_unselected_does_not_create_backend(
     owner = profiler_module.npu_profiler(
         make_profiler_config(), enable_profiling=enabled, ranks=ranks
     ).build()
-    assert (
-        owner.build_torch_profiler(global_step=0, base_folder="", leaf_folder="")
-        is None
-    )
+    with owner:
+        assert owner.trace is None or owner.trace.backend is None
     runtime.npu.schedule.assert_not_called()
     runtime.npu.tensorboard_trace_handler.assert_not_called()
     runtime.npu.profile.assert_not_called()
@@ -422,12 +434,12 @@ def test_periodic_schedule_records_every_tenth_training_step(runtime):
 )
 def test_custom_schedule_repeat_and_skip(runtime, skip_wait, expected):
     original = make_profiler_config(
-        profile_freq=5,
-        profiler_warmup=1,
-        profiler_active=2,
-        profiler_repeat=2,
-        profiler_skip_first=2,
-        profiler_skip_first_wait=skip_wait,
+        freq=5,
+        warmup=1,
+        active=2,
+        repeat=2,
+        skip_first=2,
+        skip_first_wait=skip_wait,
     )
     prof = runtime.build(original=original)
     runtime.npu.schedule.assert_called_once_with(
@@ -438,11 +450,11 @@ def test_custom_schedule_repeat_and_skip(runtime, skip_wait, expected):
 
 def test_unlimited_repeat_and_nonzero_skip_first_wait(runtime):
     original = make_profiler_config(
-        profile_freq=5,
-        profiler_warmup=1,
-        profiler_active=2,
-        profiler_repeat=0,
-        profiler_skip_first_wait=2,
+        freq=5,
+        warmup=1,
+        active=2,
+        repeat=0,
+        skip_first_wait=2,
     )
     prof = runtime.build(original=original)
     assert recorded_steps(training_actions(prof, 13)) == [2, 3, 7, 8, 12, 13]
@@ -466,9 +478,7 @@ def test_resume_aligns_initial_action_and_future_cycles(runtime, restored):
 
 
 def test_resume_inside_multistep_recording_window(runtime):
-    original = make_profiler_config(
-        profile_freq=5, profiler_warmup=1, profiler_active=3
-    )
+    original = make_profiler_config(freq=5, warmup=1, active=3)
     prof = runtime.build(original=original, global_step=3)
     assert prof.events[0] == ("enter", 3, ProfilerAction.RECORD)
     assert recorded_steps(training_actions(prof, 7, restored_step=3)) == [
@@ -481,9 +491,7 @@ def test_resume_inside_multistep_recording_window(runtime):
 
 
 def test_resume_after_finite_repeat_does_not_restart(runtime):
-    prof = runtime.build(
-        original=make_profiler_config(profiler_repeat=1), global_step=20
-    )
+    prof = runtime.build(original=make_profiler_config(repeat=1), global_step=20)
     assert prof.current_action is ProfilerAction.NONE
     assert recorded_steps(training_actions(prof, 20, restored_step=20)) == []
 
@@ -491,11 +499,11 @@ def test_resume_after_finite_repeat_does_not_restart(runtime):
 @pytest.mark.parametrize("restored", [0, 8, 9, 10, 1000])
 def test_absolute_single_recording_schedule_across_resume(runtime, restored):
     original = make_profiler_config(
-        profile_freq=1,
-        profiler_warmup=0,
-        profiler_active=1,
-        profiler_repeat=1,
-        profiler_skip_first=8,
+        freq=1,
+        warmup=0,
+        active=1,
+        repeat=1,
+        skip_first=8,
     )
     prof = runtime.build(original=original, global_step=restored)
     assert recorded_steps(training_actions(prof, 12, restored_step=restored)) == (
@@ -507,7 +515,7 @@ def test_absolute_single_recording_schedule_across_resume(runtime, restored):
 @pytest.mark.parametrize("start, end", [(0, 1), (5, 6), (2, 5)])
 def test_relative_window_restarts_from_run_start(runtime, restored, start, end):
     original = make_profiler_config(
-        profiler_repeat=3, profiler_skip_first=20, enable_memory_snapshot=True
+        repeat=3, skip_first=20, enable_memory_snapshot=True
     )
     prof = runtime.build(
         original=original, global_step=restored, start_step=start, end_step=end
@@ -519,9 +527,9 @@ def test_relative_window_restarts_from_run_start(runtime, restored, start, end):
     assert recorded_steps(training_actions(prof, 15, restored_step=restored)) == list(
         range(restored + start + 1, restored + end + 1)
     )
-    assert original.profiler_repeat == 3
-    assert original.profiler_skip_first == 20
-    assert original.enable_memory_snapshot
+    assert original.trace.repeat == 3
+    assert original.trace.skip_first == 20
+    assert original.memory_snapshot is not None
 
 
 @pytest.mark.parametrize("explicit", [None, "relative-traces", "absolute"])
@@ -532,7 +540,7 @@ def test_output_paths_and_explicit_save_dir(runtime, explicit, save_folder):
     if explicit == "absolute":
         explicit = os.path.abspath("npu-traces")
     runtime.build(
-        original=make_profiler_config(save_traces_folder=save_folder),
+        original=make_profiler_config(save_folder=save_folder),
         save_dir=explicit,
         leaf_folder="replica",
     )
@@ -546,33 +554,29 @@ def test_inherited_lifecycle_steps_and_cleans_up_on_error(profiler_module, runti
     memory = Mock()
     owner = profiler_module.npu_profiler(
         make_profiler_config(enable_memory_snapshot=True), enable_profiling=True
-    ).build()
+    ).build(global_step=9, base_folder="run", leaf_folder="replica")
     error = RuntimeError("training failed")
     with patch.object(
-        Profiler, "build_memory_profiler", return_value=memory
+        MemorySnapshotProfiler.Config, "build", return_value=memory
     ) as builder:
-        assert (
-            owner.active(global_step=9, base_folder="run", leaf_folder="replica")
-            is owner
-        )
         with pytest.raises(RuntimeError, match="training failed"):
             with owner as entered:
                 assert entered is owner
-                backend = owner.torch_profiler
+                backend = owner.trace.backend
                 owner.step()
                 raise error
         builder.assert_called_once_with(
-            global_step=9, base_folder="run", leaf_folder="replica"
+            global_step=9, base_folder="run", leaf_folder="replica", rank=0
         )
     assert backend.events[:2] == [
         ("enter", 9, ProfilerAction.RECORD_AND_SAVE),
         ("step", 9, ProfilerAction.RECORD_AND_SAVE),
     ]
-    assert backend.events[-1][:3] == ("exit", RuntimeError, error)
-    assert backend.events[-1][3] is not None
+    assert backend.events[-1] == ("exit", None, None, None)
+    memory.close.assert_called_once_with(error)
     memory.step.assert_called_once_with()
-    assert owner.torch_profiler is None
-    assert owner.memory_profiler is None
+    assert owner.trace is None
+    assert owner.memory_snapshot is None
 
 
 @pytest.mark.parametrize("enabled, ranks", [(False, [0]), (True, [1])])
@@ -584,18 +588,18 @@ def test_memory_builder_is_independent_of_trace_selection(
         enable_profiling=enabled,
         ranks=ranks,
         save_dir="only-traces",
-    ).build()
+    ).build(global_step=9, base_folder="base", leaf_folder="leaf")
     memory = Mock()
     with patch.object(
-        Profiler, "build_memory_profiler", return_value=memory
+        MemorySnapshotProfiler.Config, "build", return_value=memory
     ) as builder:
-        with owner.active(global_step=9, base_folder="base", leaf_folder="leaf"):
-            assert owner.torch_profiler is None
-            assert owner.memory_profiler is memory
+        with owner:
+            assert owner.trace is None or owner.trace.backend is None
+            assert owner.memory_snapshot is memory
             owner.step()
         builder.assert_called_once_with(
-            global_step=9, base_folder="base", leaf_folder="leaf"
+            global_step=9, base_folder="base", leaf_folder="leaf", rank=0
         )
     memory.step.assert_called_once_with()
     runtime.npu.profile.assert_not_called()
-    assert owner.memory_profiler is None
+    assert owner.memory_snapshot is None

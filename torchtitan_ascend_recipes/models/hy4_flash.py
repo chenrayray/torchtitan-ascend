@@ -75,9 +75,8 @@ def _debug_config(*, tp: int = 1, ep: int = 1) -> Trainer.Config:
         ),
         training=TrainingConfig(
             num_tokens_per_microbatch_per_dp_rank=2048,
-            max_context_length=model.max_context_length,
             steps=10,
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         parallelism=parallelism,
         checkpointer=None,

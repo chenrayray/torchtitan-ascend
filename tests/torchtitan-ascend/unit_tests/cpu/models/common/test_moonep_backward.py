@@ -140,7 +140,9 @@ def test_full_backward_matches_reference_with_and_without_remat(recompute_dispat
                     )
                 )
             ids = torch.tensor([[2], [2], [3], [3]])
-            counts = torch.tensor([0, 0, 2, 2, 0, 0])
+            routing_map = torch.nn.functional.one_hot(
+                ids.squeeze(-1), num_classes=6
+            ).bool()
             y = ops.routed_experts(
                 Dispatcher(runtime, recompute_dispatch),
                 activation=activation,
@@ -148,7 +150,7 @@ def test_full_backward_matches_reference_with_and_without_remat(recompute_dispat
                 x_TD=hidden,
                 scores_TK=scores,
                 ids_TK=ids,
-                counts_E=counts,
+                routing_map_TE=routing_map,
                 w13_E2FD=w13,
                 w2_EDF=w2,
                 region="experts",
@@ -292,7 +294,7 @@ def test_active_experts_and_gradient_return(checkpoint, empty):
             x_TD=x.sin(),
             scores_TK=scores[:, None],
             ids_TK=torch.zeros(4, 1),
-            counts_E=torch.zeros(6),
+            routing_map_TE=torch.zeros(4, 6, dtype=torch.bool),
             w13_E2FD=w13,
             w2_EDF=w2,
             region="experts",

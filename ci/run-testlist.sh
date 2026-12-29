@@ -55,13 +55,19 @@ if [[ -n "${ATOMGIT_WORKSPACE:-}" && "$TARGET" == a2* ]]; then
     bash "$source_dir/scripts/build-npu-wheels.sh" --ensure-torch-npu
 fi
 image_repo=/opt/torchtitan-ascend
+# A5 reuses the A2 lists but needs the TorchAO pair from the quant extra.
+deps_target=$TARGET
+if [[ $TARGET == a2* && ${CI_DEVICE:-} == a5 ]]; then
+    deps_target=a5
+fi
 deps_ready() {
     [[ -d "$image_repo" ]] || return 1
     cmp -s "$source_dir/pyproject.toml" "$image_repo/pyproject.toml" || return 1
     cmp -s "$source_dir/constraints.txt" "$image_repo/constraints.txt" || return 1
     cmp -s "$source_dir/overrides.txt" "$image_repo/overrides.txt" || return 1
-    case "$TARGET" in
+    case "$deps_target" in
         cpu) TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import dist_moe, fsdp_turbo, hyper_parallel, torchao, triton' >/dev/null 2>&1 ;;
+        a5) TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import torchao, torchao_ascend' >/dev/null 2>&1 ;;
         a2-2card) TORCH_DEVICE_BACKEND_AUTOLOAD=0 python -c 'import torchao' >/dev/null 2>&1 ;;
         *) return 0 ;;
     esac
@@ -71,8 +77,9 @@ deps_ready() {
 # Refresh the PR's test dependencies when dependency pins change and keep matching image runs offline.
 test_deps=()
 if [[ -n "${ATOMGIT_WORKSPACE:-}" ]] && ! deps_ready; then
-    case "$TARGET" in
+    case "$deps_target" in
         cpu) test_deps=(--group ci-cpu -r pyproject.toml --extra hyper-parallel --extra fsdpturbo --excludes requirements.txt) ;;
+        a5) test_deps=(-r pyproject.toml --extra quant --excludes requirements.txt) ;;
         a2-2card) test_deps=(--group ci) ;;
     esac
 fi

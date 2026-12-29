@@ -5,10 +5,16 @@
 
 """Multimodal Kimi K3 backbones used by the Ascend recipes."""
 
+from functools import partial
+
 from torchtitan.config import derive
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.models.common.moe import RoundRobinTokenChoiceTopKRouter
-from torchtitan.models.kimi_k3.flavors import _kimi_k3_config, _vision_encoder_config
+from torchtitan.models.kimi_k3.flavors import (
+    kimi_k3_config,
+    mla_config,
+    vision_encoder_config,
+)
 from torchtitan.models.kimi_k3.model import KimiK3Model
 from torchtitan.models.kimi_k3.moe import KimiLatentMoE
 
@@ -20,7 +26,7 @@ def _7b_backbone(
     parallelism: ParallelismConfig,
 ) -> KimiK3Model.Config:
     dim = 4608
-    return _kimi_k3_config(
+    return kimi_k3_config(
         max_context_length=seq_len,
         dim=dim,
         vocab_size=2048,
@@ -41,7 +47,7 @@ def _7b_backbone(
         num_experts=32,
         top_k=2,
         num_shared_experts=2,
-        vision_encoder=_vision_encoder_config(
+        vision_encoder=vision_encoder_config(
             text_dim=dim,
             dim=512,
             qkv_dim=768,
@@ -51,7 +57,7 @@ def _7b_backbone(
             init_pos_emb_height=32,
             init_pos_emb_width=32,
         ),
-        attn_backend=attn_backend,
+        full_attention_config_factory=partial(mla_config, attn_backend=attn_backend),
         parallelism=parallelism,
     )
 
@@ -63,7 +69,7 @@ def _93l_28e_backbone(
     parallelism: ParallelismConfig,
 ) -> KimiK3Model.Config:
     dim = 7168
-    model = _kimi_k3_config(
+    model = kimi_k3_config(
         max_context_length=seq_len,
         dim=dim,
         vocab_size=163840,
@@ -84,7 +90,7 @@ def _93l_28e_backbone(
         num_experts=28,
         top_k=16,
         num_shared_experts=2,
-        vision_encoder=_vision_encoder_config(
+        vision_encoder=vision_encoder_config(
             text_dim=dim,
             dim=1024,
             qkv_dim=1536,
@@ -94,7 +100,7 @@ def _93l_28e_backbone(
             init_pos_emb_height=64,
             init_pos_emb_width=64,
         ),
-        attn_backend=attn_backend,
+        full_attention_config_factory=partial(mla_config, attn_backend=attn_backend),
         parallelism=parallelism,
     )
     for layer in model.layers:

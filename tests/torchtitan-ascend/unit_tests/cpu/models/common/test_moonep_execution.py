@@ -12,7 +12,7 @@ from torchtitan_ascend import setup
 
 setup()
 
-from torchtitan_ascend.overrides.moonep import training
+from torchtitan_ascend.overrides.moonep import experts as moonep_experts, training
 from torchtitan_ascend.overrides.moonep.experts import (
     MoonEPRoutedExperts,
     MoonEPTokenDispatcher,
@@ -21,8 +21,8 @@ from torchtitan_ascend.overrides.moonep.experts import (
 
 @pytest.fixture
 def layers(monkeypatch):
-    mesh = Mock()
-    monkeypatch.setattr(MoonEPTokenDispatcher, "ep_mesh", mesh)
+    group = Mock()
+    monkeypatch.setattr(moonep_experts, "spmd_mesh_group", lambda axis: group)
     factory = Mock()
     monkeypatch.setattr(training, "MoonEPRuntime", factory)
     experts = []
@@ -39,7 +39,7 @@ def layers(monkeypatch):
         expert._init_self_buffers()
         experts.append(expert)
     factory.assert_not_called()
-    mesh.get_group.assert_not_called()
+    assert all(expert.token_dispatcher.ep_group is group for expert in experts)
     return experts, factory
 
 

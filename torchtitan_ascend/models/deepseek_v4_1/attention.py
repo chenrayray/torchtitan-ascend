@@ -23,7 +23,7 @@ kernel's LSE through ``SparseIndexerLoss``.
 The two variants differ only in where the top-k selection comes from:
 
 - CSA1 (upstream V4 ``CompressedSparseAttention``) selects in-layer: its own
-  ``Indexer`` projects the queries/keys and ``Indexer.select`` picks the top-k.
+  ``Indexer`` projects the queries/keys and ``InnerIndexer`` picks the top-k.
 - CSA2 (``CompressedSparseAttention2`` below) receives the selection from
   V4.1's cross-layer :class:`HierarchicalIndexer`, which produces one shared
   top-k per compression group instead of one per layer.
@@ -51,7 +51,7 @@ from torchtitan.models.deepseek_v4.attention import (
 from torchtitan.models.deepseek_v4.compressor import compressed_cu_seqlens
 
 from .compressor import Compressor
-from .indexer import HierarchicalIndexer, IndexerFeatures
+from .indexer import _index_metadata, HierarchicalIndexer, IndexerFeatures
 
 
 if TYPE_CHECKING:
@@ -92,13 +92,17 @@ class V41InnerAttention(DSV4InnerAttention):
         indexer_features: IndexerFeatures | None,
     ) -> torch.Tensor:
         del indexer_features
+        if cu_seqlens is None:
+            cu_seqlens = torch.tensor(
+                [0, q_THD.size(0)], dtype=torch.int32, device=q_THD.device
+            )
         return aux_loss(
             q_THD,
             cmp_k_SD,
             cmp_topk_TK,
             topk_scores_TK,
             lse_TH,
-            cu_seqlens,
+            _index_metadata(cu_seqlens, q_THD.size(0), self.compress_ratio),
             carrier=carrier,
             denominator=denominator,
             padding_mask_T=padding_mask_T,
@@ -183,7 +187,6 @@ class CompressedSparseAttention2(V41InnerAttention):
             window_size: int
             compress_ratio: int
             softmax_scale: float
-            index_topk: int
             aux_loss: SparseIndexerLoss.Config | None = None
 
     def forward(

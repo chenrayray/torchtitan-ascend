@@ -211,14 +211,11 @@ done
 ```bash
 python -m pytest tests/torchtitan-ascend/unit_tests/cpu/experiments/sft/qwen4/
 python -m pytest -rs -s tests/torchtitan-ascend/unit_tests/gpu/experiments/sft/qwen4/test_qwen4_mxfp8_npu.py
-python -m torch.distributed.run --nproc_per_node=8 --local-addr=127.0.0.1 \
-  --rdzv_backend=c10d --rdzv_endpoint=127.0.0.1:0 -m pytest -rs -s \
-  tests/torchtitan-ascend/unit_tests/gpu/experiments/sft/qwen4/test_qwen4_mxfp8_fsdp.py
 QWEN4_BF16_WEIGHTS="$qwen4_dir/bf16" QWEN4_REFERENCE_WEIGHTS="$qwen4_dir/reference" \
   python -m pytest -s tests/torchtitan-ascend/integration_tests/test_qwen4_reference.py
 ```
 
-八卡测试在合成专家模块上检查嵌套 FSDP2 下的梯度、首步 loss 和两步 AdamW 更新。最后一条命令对齐固定文本的 logits 和 FP32 loss。`$qwen4_dir/reference/` 存放用同一 FP8 revision 独立反量化的 Transformers checkpoint。真实 NPU 验证记录步数、显存峰值、LoRA 实际更新、冻结权重、重载与续训结果。
+最后一条命令对齐固定文本的 logits 和 FP32 loss。`$qwen4_dir/reference/` 存放用同一 FP8 revision 独立反量化的 Transformers checkpoint。真实 NPU 验证记录步数、显存峰值、LoRA 实际更新、冻结权重、重载与续训结果。
 
 八卡真实权重短程配方使用 128 token 的 microbatch，每卡每步一条，共两步。将至少 16 条由官方聊天编码器生成的短文本保存为 `$qwen4_dir/tokens/probe.jsonl`，可独立于正式训练样本。配方载入完整 BF16 底座，将每个 rank 的峰值活跃和预留显存写入 TensorBoard，并跳过大模型 checkpoint 保存。
 

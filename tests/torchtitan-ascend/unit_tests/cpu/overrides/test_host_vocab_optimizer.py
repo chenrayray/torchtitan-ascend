@@ -79,7 +79,9 @@ def test_optimizer_routing_preserves_dense_and_host_options(
         assert ordinary.param_groups[0][key] == getattr(dense, key)
     assert sparse.param_groups[0].get("weight_decay", 0) == 0
     assert ordinary.param_groups[0]["weight_decay"] == dense.weight_decay
-    scheduler = LRSchedulersContainer(container, lambda _: 1.0)
+    scheduler = LRSchedulersContainer.Config(warmup_steps=0, min_lr_factor=1.0).build(
+        optimizers=container, training_steps=1
+    )
     assert "lr/_HostVocabSparseAdam" in scheduler.get_metrics()
     assert original.optimizers == groups
 
@@ -261,7 +263,7 @@ def test_host_vp_preserves_custom_container_and_dense_optimizer(host_model):
     class SGDConfig(BaseOptimizer.Config):
         __slots__ = ()
 
-        def build(self, *, params):
+        def build(self, *, params, parallelism_context=None):
             return torch.optim.SGD(params, lr=0.25)
 
     model, _, _ = host_model

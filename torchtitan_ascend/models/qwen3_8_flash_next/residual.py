@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 import torch_remat as remat
 
-from torchtitan.config import Function
+from torchtitan.config import CallableFunction, Function
 from torchtitan.distributed.local_compile import local_compile
 from torchtitan.models.base.module import Module
 from torchtitan.models.common import Linear
@@ -36,7 +36,7 @@ class GatedResidual(Module):
         input_mix_weight_up: Linear.Config
         block_inject_weight: Linear.Config | None = None
         residual_update: Function.Config = field(
-            default_factory=lambda: Function.Config(fn=add_residuals)
+            default_factory=lambda: CallableFunction.Config(fn=add_residuals)
         )
 
     def __init__(self, config: Config):

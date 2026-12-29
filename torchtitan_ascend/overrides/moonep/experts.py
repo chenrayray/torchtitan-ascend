@@ -11,7 +11,8 @@ from typing import Any, cast
 import torch
 import torch.nn.functional as functional
 from torchtitan.config import derive, override
-from torchtitan.distributed.spmd_types import maybe_set_sparse_mesh
+from torchtitan.distributed.parallelism_context import MeshAxisName
+from torchtitan.distributed.spmd_types import maybe_set_sparse_mesh, spmd_mesh_group
 from torchtitan.models.common.linear import GroupedLinear
 from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.models.common.moe.token_dispatcher import (
@@ -47,7 +48,6 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
 
     num_experts: int
     top_k: int
-    ep_mesh: Any
 
     @dataclass(kw_only=True, slots=True)
     class Config(BaseEPTokenDispatcher.Config, MoonEPConfig):
@@ -76,15 +76,16 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
         self.runtime: MoonEPRuntime | None = None
 
     def init_buffer(self):
-        """Capture the EP mesh while the model's sparse mesh is active."""
-        self.ep_device_mesh = self.ep_mesh
-        if self.ep_device_mesh is None:
+        """Capture the EP process group while the sparse mesh is active."""
+        with maybe_set_sparse_mesh():
+            self.ep_group = spmd_mesh_group(MeshAxisName.EP)
+        if self.ep_group is None:
             raise ValueError("MoonEP requires expert parallelism")
 
     def runtime_options(self):
         """Describe the shared transport without creating any device resources."""
         return {
-            "ep_group": self.ep_device_mesh.get_group(),
+            "ep_group": self.ep_group,
             "num_max_tokens_per_rank": self.num_max_tokens_per_rank,
             "hidden_dim": self.hidden_dim,
             "top_k": self.top_k,
@@ -93,10 +94,10 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
         }
 
     def _prepare_dispatch(
-        self, x_TD, topk_scores_TK, topk_expert_ids_TK, num_local_tokens_per_expert_E
+        self, x_TD, topk_scores_TK, topk_expert_ids_TK, routing_map_TE
     ):  # noqa: N803
         """Validate and pad every physical route, including zero-weight padding routes."""
-        del num_local_tokens_per_expert_E
+        del routing_map_TE
         num_tokens = x_TD.shape[0]
         if x_TD.dtype != torch.bfloat16:
             raise ValueError("MoonEP expert inputs must be BF16")
@@ -133,7 +134,7 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
             source_input = functional.pad(source_input, padding)
             topk_scores = functional.pad(topk_scores, padding)
             topk_expert_ids = functional.pad(topk_expert_ids, padding)
-        # Router counts omit masked tokens; planning must cover all physical IDs.
+        # Count IDs after padding. Each extra token adds top_k slots to expert 0.
         tokens_per_expert = torch.zeros(
             self.num_experts, dtype=torch.int32, device=topk_expert_ids.device
         )
@@ -145,7 +146,7 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
         return source_input, topk_scores, topk_expert_ids, tokens_per_expert
 
     def dispatch(
-        self, x_TD, topk_scores_TK, topk_expert_ids_TK, num_local_tokens_per_expert_E
+        self, x_TD, topk_scores_TK, topk_expert_ids_TK, routing_map_TE
     ):  # noqa: N803
         num_tokens = x_TD.shape[0]
         (
@@ -154,7 +155,7 @@ class MoonEPTokenDispatcher(BaseEPTokenDispatcher):
             topk_expert_ids,
             tokens_per_expert,
         ) = self._prepare_dispatch(
-            x_TD, topk_scores_TK, topk_expert_ids_TK, num_local_tokens_per_expert_E
+            x_TD, topk_scores_TK, topk_expert_ids_TK, routing_map_TE
         )
         (
             dispatched_input,
@@ -263,7 +264,7 @@ class MoonEPRoutedExperts(RoutedExperts):
         x_TD,  # noqa: N803
         topk_scores_TK,  # noqa: N803
         topk_expert_ids_TK,  # noqa: N803
-        num_local_tokens_per_expert_E,  # noqa: N803
+        routing_map_TE,  # noqa: N803
         *,
         padding_mask_T=None,  # noqa: N803
     ):
@@ -278,7 +279,7 @@ class MoonEPRoutedExperts(RoutedExperts):
                 x_TD=x_TD,
                 scores_TK=topk_scores_TK,
                 ids_TK=topk_expert_ids_TK,
-                counts_E=num_local_tokens_per_expert_E,
+                routing_map_TE=routing_map_TE,
                 w13_E2FD=local_weight(self.w13.weight),
                 w2_EDF=local_weight(self.w2.weight),
                 region=self.remat_region_name("moonep_experts"),

@@ -7,19 +7,19 @@ git clone https://gitcode.com/Ascend/torchtitan-ascend.git
 cd torchtitan-ascend
 ```
 
-本仓使用 CANN 9.3.0-beta.2。[torch_npu 2.15.0.post1 官方发行说明](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0)列出的配套版本为 CANN 9.3.0。[安装脚本](scripts/build-npu-wheels.sh)下载指定的 CPython 3.12、Linux aarch64 官方 WHL 并校验 SHA-256。[constraints.txt](constraints.txt) 锁定版本，让 FLA 等依赖复用已验证的安装。
+在已有环境中安装使用 CANN 9.3.0-beta.2。CI 镜像使用 [12 月 16 日的 CANN 周包](ci/OVERVIEW.zh.md#构建镜像)。[安装脚本](scripts/build-npu-wheels.sh)根据主机架构下载 CPython 3.12 的 torch_npu 官方 WHL（Linux aarch64 或 x86_64），校验 SHA-256 后安装。[constraints.txt](constraints.txt) 锁定配套版本。
 
 ## 构建 Docker 镜像
 
-安装 Docker 和 Buildx 后，按芯片执行其中一条命令，依次指定 Python 和 CANN 版本。
+安装 Docker 和 Buildx 后，按目标执行其中一条命令。第二个参数为 Python 版本，NPU 构建还需指定 CANN 版本。
 
 ```bash
-bash ci/build.sh a2 3.12 9.3.0-beta.2  # Ascend 910B
+bash ci/build.sh cpu 3.12
+bash ci/build.sh a2 3.12 9.3.0-weekly.20261216.01  # Ascend 910B
+bash ci/build.sh a5 3.12 9.3.0-weekly.20261216.01  # Ascend 950
 ```
 
-```bash
-bash ci/build.sh a5 3.12 9.3.0-beta.2  # Ascend 950
-```
+周包构建从 9.3.0-beta.2 镜像开始，在镜像内更新 CANN。第三个参数传 `9.3.0-beta.2` 可保留原版 CANN。
 
 [NPU 镜像](ci/Dockerfile.npu) 基于[官方 CANN 镜像](https://www.hiascend.com/developer/ascendhub/detail/17da20d1c2b6493cb38765adeba85884)，包含本项目、torch_npu 和带补丁的 Triton-Ascend、对应的 FLA 以及 CI 依赖。工作目录为 `/opt/torchtitan-ascend`。构建脚本根据项目版本、芯片以及传入的 Python 和 CANN 版本生成[镜像标签](ci/OVERVIEW.zh.md#镜像信息)。
 
@@ -85,11 +85,11 @@ source .venv/bin/activate
 
 | 依赖 | 版本或 Git 提交 |
 | --- | --- |
-| torchtitan | `0.4.0` |
-| torch | `2.15.0+cpu` |
-| torch_npu | [2.15.0.post1 (v26.3.0-pytorch2.15.0)](https://gitcode.com/Ascend/pytorch/releases/v26.3.0-pytorch2.15.0) |
-| attn-gym | `0.0.17` |
-| FLA NPU | [`26.11.0.dev20261207+db3d36b`](https://github.com/flashserve/flash-linear-attention-npu/commit/db3d36b36560687f1c119fa155fa6694ab9a4df6) |
+| torchtitan | `0.5.0` |
+| torch | `2.16.0+cpu` |
+| torch_npu | [2.16.0rc1](https://gitcode.com/Ascend/pytorch/releases/compatibility_release-pytorch2.16.0) |
+| attn-gym | `0.0.21` |
+| FLA NPU | [`26.12.0.dev20261218+67960a1`](https://github.com/flashserve/flash-linear-attention-npu/tree/67960a167b0640597c8fca98086e9c4bcc2e9c9c) |
 | HyperParallel（可选） | `ec4a291d` |
 | FSDPTurbo（可选） | `f904bd85` |
 

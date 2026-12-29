@@ -12,8 +12,9 @@ from torchtitan.models.deepseek_v4.compressor import SparseIndexerLoss
 from torchtitan.models.kimi_k3.attention import KimiMLAAttention
 from torchtitan.models.kimi_k3.flavors import (
     _kimi_k3,
-    _kimi_k3_config,
-    _vision_encoder_config,
+    kimi_k3_config,
+    mla_config,
+    vision_encoder_config,
 )
 from torchtitan.models.kimi_k3.model import KimiK3Model
 
@@ -22,7 +23,7 @@ from torchtitan_ascend.models.kimi_k3.flavors import (
 )
 
 from .dsa import Indexer, KimiDSAAttention, KimiDSALatentAttention
-from .model import KimiK31Model, KimiK31TransformerBlock
+from .model import KimiK31Model, KimiK31TextModel, KimiK31TransformerBlock
 
 _INDEXER_LINEAR_INIT = {"weight": partial(nn.init.trunc_normal_, std=0.02)}
 _INDEXER_NORM_INIT = {"weight": nn.init.ones_, "bias": nn.init.zeros_}
@@ -93,7 +94,7 @@ def _debug_backbone(
     dim = 7168
     vision_encoder = None
     if multimodal:
-        vision_encoder = _vision_encoder_config(
+        vision_encoder = vision_encoder_config(
             text_dim=dim,
             dim=256,
             qkv_dim=512,
@@ -103,7 +104,7 @@ def _debug_backbone(
             init_pos_emb_height=32,
             init_pos_emb_width=32,
         )
-    return _kimi_k3_config(
+    return kimi_k3_config(
         max_context_length=seq_len,
         dim=dim,
         vocab_size=2048,
@@ -125,7 +126,7 @@ def _debug_backbone(
         top_k=16,
         num_shared_experts=2,
         vision_encoder=vision_encoder,
-        attn_backend=attn_backend,
+        full_attention_config_factory=partial(mla_config, attn_backend=attn_backend),
         parallelism=parallelism,
     )
 
@@ -137,7 +138,7 @@ def _23b_backbone(
     parallelism: ParallelismConfig,
 ) -> KimiK3Model.Config:
     dim = 7168
-    return _kimi_k3_config(
+    return kimi_k3_config(
         max_context_length=seq_len,
         dim=dim,
         vocab_size=163840,
@@ -158,7 +159,7 @@ def _23b_backbone(
         num_experts=64,
         top_k=16,
         num_shared_experts=2,
-        vision_encoder=_vision_encoder_config(
+        vision_encoder=vision_encoder_config(
             text_dim=dim,
             dim=1024,
             qkv_dim=1536,
@@ -168,7 +169,7 @@ def _23b_backbone(
             init_pos_emb_height=64,
             init_pos_emb_width=64,
         ),
-        attn_backend=attn_backend,
+        full_attention_config_factory=partial(mla_config, attn_backend=attn_backend),
         parallelism=parallelism,
     )
 
@@ -183,7 +184,7 @@ def build_model_config(
     index_head_dim: int = 128,
     index_topk: int = 2048,
     multimodal: bool = False,
-) -> KimiK31Model.Config:
+) -> KimiK31TextModel.Config:
     if seq_len <= 0:
         raise ValueError("seq_len must be positive.")
     if flavor == "debugmodel":
@@ -213,7 +214,7 @@ def build_model_config(
             base = _kimi_k3(attn_backend, seq_len=seq_len, parallelism=parallelism)
     else:
         raise ValueError(f"Unknown Kimi K3.1 flavor: {flavor}")
-    vision = base.vision_encoder
+    vision = base.vision_encoder if multimodal else None
     if vision is not None:
         # Match the vLLM vision RMSNorm default for BF16.
         for norm in (vision.block.norm1, vision.block.norm2, vision.final_norm):
@@ -230,4 +231,5 @@ def build_model_config(
             layers[index] = derive(
                 layer, KimiK31TransformerBlock.Config, attention=attention
             )
-    return derive(base, KimiK31Model.Config, layers=layers)
+    model_cls = KimiK31Model if multimodal else KimiK31TextModel
+    return derive(base, model_cls.Config, layers=layers)

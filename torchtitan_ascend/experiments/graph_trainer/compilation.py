@@ -137,7 +137,7 @@ def ascend_pass_pipeline(traced, config, *, parallelism_context=None):
 
     terminal_passes = final_inductor_compile_passes(
         config.compile,
-        use_cuda_graph=not config.training.disable_cuda_graphs,
+        use_cuda_graph=not config.training.disable_accelerator_graphs,
     )
     return passes + extend_final_inductor_compile_passes(
         config.compile, terminal_passes

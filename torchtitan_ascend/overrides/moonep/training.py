@@ -119,9 +119,9 @@ class MoonEPTrainer(Trainer):
             ):
                 raise ValueError("MoonEP TP with DistMuon requires TP=1")
             if (
-                training.dtype != "bfloat16"
-                or not training.disable_cuda_graphs
-                or training.enable_cpu_offload
+                config.precision.dtype != "bfloat16"
+                or not training.disable_accelerator_graphs
+                or parallelism.fsdp_enable_cpu_offloading
             ):
                 raise ValueError(
                     "Ascend MoonEP requires BF16, disabled CUDA graphs and no CPU offload"

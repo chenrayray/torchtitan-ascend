@@ -425,9 +425,8 @@ def _deepseek_v4_1_debugmodel_npu(
         ),
         training=TrainingConfig(
             num_tokens_per_microbatch_per_dp_rank=128,
-            max_context_length=model.max_context_length,
             steps=10,
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         parallelism=parallelism,
         checkpointer=None,
@@ -737,17 +736,12 @@ def apply_cp_transform(
     tokens = int(
         getattr(config.training, "num_tokens_per_microbatch_per_dp_rank", 0) or 0
     )
-    model_max_context = int(getattr(config.model, "max_context_length", 0) or 0)
-    training_max_context = int(getattr(config.training, "max_context_length", 0) or 0)
-    for name, value in (
-        ("model.max_context_length", model_max_context),
-        ("training.max_context_length", training_max_context),
-    ):
-        if value <= 0 or value % alignment:
-            raise ValueError(
-                f"Cross-document CP requires {name} ({value}) to be a positive "
-                f"multiple of the compression LCM ({alignment})."
-            )
+    max_context = config.model.max_context_length
+    if max_context <= 0 or max_context % alignment:
+        raise ValueError(
+            f"Cross-document CP requires model.max_context_length ({max_context}) "
+            f"to be a positive multiple of the compression LCM ({alignment})."
+        )
     loss = getattr(config, "loss", None)
     chunks = (
         int(loss.num_chunks)

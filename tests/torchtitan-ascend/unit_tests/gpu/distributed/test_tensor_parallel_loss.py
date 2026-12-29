@@ -17,7 +17,7 @@ import torch.nn.functional as functional
 from torch._inductor import config as inductor_config
 from torch.distributed.device_mesh import DeviceMesh
 from torchtitan.components.loss import cross_entropy_loss
-from torchtitan.distributed.local_compile import apply_local_compile
+from torchtitan.distributed.local_compile import LocalCompileConfig
 from torchtitan.distributed.spmd_types import set_current_spmd_mesh
 
 pytestmark = [pytest.mark.npu, pytest.mark.multi_gpu]
@@ -58,7 +58,7 @@ def tp_runtime():
         assert _buffer_reuse_enabled(), "regression requires default buffer reuse"
         yield rank, world_size, torch.device("npu", local_rank), mesh
     finally:
-        apply_local_compile([])
+        LocalCompileConfig().apply()
         if group is not None:
             dist.destroy_process_group(group)
         if created_default_group:
@@ -140,7 +140,7 @@ def test_tensor_parallel_cross_entropy(
     results = []
     try:
         for compiled in (False, True):
-            apply_local_compile(["loss"] if compiled else [])
+            LocalCompileConfig(regions=["loss"] if compiled else []).apply()
             local = logits[:, start:end].contiguous().to(device).requires_grad_(True)
             assert _buffer_reuse_enabled()
             with set_current_spmd_mesh(mesh):
@@ -202,4 +202,4 @@ def test_tensor_parallel_cross_entropy(
                         gradient, labels, vocab_size, start, end
                     )
     finally:
-        apply_local_compile([])
+        LocalCompileConfig().apply()

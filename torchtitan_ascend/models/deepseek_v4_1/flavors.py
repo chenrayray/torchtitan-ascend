@@ -34,13 +34,14 @@ import torch.nn as nn
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.models.common import (
     ComplexRoPE,
-    Embedding,
     Linear,
     RMSNorm,
     RowParallelLinear,
+    VocabParallelEmbedding,
 )
+from torchtitan.models.common.rope import YaRNScalingConfig
 from torchtitan.models.deepseek_v4.attention import SlidingWindowAttention
-from torchtitan.models.deepseek_v4.compressor import SparseIndexerLoss
+from torchtitan.models.deepseek_v4.compressor import InnerIndexer, SparseIndexerLoss
 from torchtitan.models.deepseek_v4.flavors import (
     _make_v4_moe_config,
     _output_linear_init,
@@ -146,6 +147,9 @@ def _make_indexer_config(
     pool_block_size = CANDIDATE_BLOCK_SIZE if wants_pool else -1
     return HierarchicalIndexer.Config(
         mode=mode,
+        inner_indexer=InnerIndexer.Config(
+            ratio=policy.compress_ratio, topk=spec.index_topk
+        ),
         selector=Selector.Config(
             mode=mode,
             compress_ratio=policy.compress_ratio,
@@ -238,7 +242,6 @@ def _make_attention_config(
             window_size=spec.window_size,
             softmax_scale=softmax_scale,
             compress_ratio=policy.compress_ratio,
-            index_topk=spec.index_topk,
             aux_loss=(
                 SparseIndexerLoss.Config(
                     coeff=_INDEXER_LOSS_COEFF,
@@ -256,7 +259,6 @@ def _make_attention_config(
             window_size=spec.window_size,
             softmax_scale=softmax_scale,
             compress_ratio=policy.compress_ratio,
-            index_topk=spec.index_topk,
             aux_loss=None,
         )
     return Attention.Config(
@@ -341,6 +343,7 @@ def _make_moe_config(spec: V41Spec, layer_id: int, parallelism: ParallelismConfi
         n_hash_layers=0,
         route_norm=spec.route_norm,
         route_scale=spec.route_scale,
+        swiglu_limit=None,
         load_balance_coeff=spec.load_balance_coeff,
         enable_sp=parallelism.enable_sequence_parallel,
         enable_ep=parallelism.expert_parallel_degree > 1,
@@ -367,17 +370,15 @@ def _make_v41_config(
         dim=spec.rope_head_dim,
         max_context_length=spec.max_context_length,
         theta=spec.rope_theta,
-        scaling="none",
     )
     rope_compress = ComplexRoPE.Config(
         dim=spec.rope_head_dim,
         max_context_length=spec.max_context_length,
         theta=spec.compress_rope_theta,
-        scaling="yarn",
-        rope_factor=spec.rope_factor,
-        beta_fast=32.0,
-        beta_slow=1.0,
-        original_seq_len=spec.original_seq_len,
+        scaling=YaRNScalingConfig(
+            factor=spec.rope_factor,
+            original_seq_len=spec.original_seq_len,
+        ),
     )
 
     layers = []
@@ -465,7 +466,7 @@ def _make_v41_config(
         vocab_size=spec.vocab_size,
         norm_eps=spec.norm_eps,
         max_context_length=spec.max_context_length,
-        tok_embeddings=Embedding.Config(
+        tok_embeddings=VocabParallelEmbedding.Config(
             num_embeddings=spec.vocab_size,
             embedding_dim=spec.dim,
             param_init=_EMBEDDING_INIT,

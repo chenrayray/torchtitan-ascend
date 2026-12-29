@@ -6,9 +6,9 @@
 
 | Target | Image Name | Base Image |
 | ------ | ------ | ------ |
-| CPU | `torchtitan-ascend:0.4.0-cpu-bookworm-py3.12` | `python:3.12-slim-bookworm` |
-| Ascend 910B (`a2`) | `torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-910b-ubuntu22.04-py3.12` |
-| Ascend 950 (`a5`) | `torchtitan-ascend:0.4.0-cann9.3.0-beta.2-950-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-950-ubuntu22.04-py3.12` |
+| CPU | `torchtitan-ascend:0.5.0-cpu-bookworm-py3.12` | `python:3.12-slim-bookworm` |
+| Ascend 910B (`a2`) | `torchtitan-ascend:0.5.0-cann9.3.0-weekly.20261216.01-910b-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-910b-ubuntu22.04-py3.12` |
+| Ascend 950 (`a5`) | `torchtitan-ascend:0.5.0-cann9.3.0-weekly.20261216.01-950-ubuntu22.04-py3.12` | `ascendai/cann:9.3.0-beta.2-950-ubuntu22.04-py3.12` |
 
 The [CPU](Dockerfile.cpu) and [NPU](Dockerfile.npu) builds share the [base dependency installation](install-common.sh). A2 and A5 use different CANN base images and FLA packages. Docker reuses cached dependencies and compiled backends across source edits.
 
@@ -18,11 +18,11 @@ The image working directory is `/opt/torchtitan-ascend`. CI runs upstream tests 
 
 ## Build Images
 
-Run from the repository root on an aarch64 build machine with Docker installed and access to dependency download sources.
+Run Docker Buildx with BuildKit from the repository root, using the entire repository as the build context. The CPU example targets x86_64 CI. Build A2 and A5 on aarch64 hosts. No NPU or preinstalled CANN is needed to build the images.
 
 | Build Variable | Purpose | Default |
 | ------ | ------ | ------ |
-| `PLATFORM` | Target container platform (NPU targets require `linux/arm64`) | `linux/arm64` |
+| `PLATFORM` | Target platform | Docker default for CPU, `linux/arm64` for NPU |
 | `MAX_JOBS` | Source compilation parallelism; adjust to available memory | `32` |
 | `CORPORATE_CA_FILE` | Path to a PEM CA certificate for the corporate HTTPS gateway | Auto-detect a host certificate |
 
@@ -31,13 +31,17 @@ Run from the repository root on an aarch64 build machine with Docker installed a
 bash ci/build.sh cpu 3.12
 
 # Ascend 910B
-bash ci/build.sh a2 3.12 9.3.0-beta.2
+bash ci/build.sh a2 3.12 9.3.0-weekly.20261216.01
 
 # Ascend 950
-bash ci/build.sh a5 3.12 9.3.0-beta.2
+bash ci/build.sh a5 3.12 9.3.0-weekly.20261216.01
 ```
 
-Pass the target, Python version, and CANN version in that order. Omit the CANN version for CPU builds. The script selects the base image from these arguments and combines them with the [project version](../assets/version.txt) to generate the tags shown above.
+The [build script](build.sh) selects the Dockerfile. Omit the CANN version for CPU builds. For weekly NPU builds, the [installer](install-cann-weekly.sh) removes the beta.2 packages inside the image, downloads and verifies Toolkit, the chip-specific Ops package and NNAL, then checks the HCOMM build timestamp. The download filenames retain `~` and the output image tags use `-`. Pass `9.3.0-beta.2` as the third argument to keep the original CANN packages.
+
+For direct Docker builds, use `-f ci/Dockerfile.cpu` for CPU and `-f ci/Dockerfile.npu --build-arg DEVICE=a2 --build-arg CANN_CHANNEL=weekly` for NPU. Use `DEVICE=a5` for A5. Leave `CANN_VERSION` at `9.3.0-beta.2` to select the base image. NPU CI images set `TORCHINDUCTOR_NPU_BACKEND=triton_experimental` and apply the [MLA build fix](../fixes/README.md). A5 images also [build SFAG and LIG](install-kimi-dsa.sh) for the 96-head gradient tests using the [Kimi K3.1 instructions](../docs/models/kimi_k3_1.md#安装-dsa-训练算子).
+
+Use `--build-arg CPU_BASE_IMAGE=...`, `--build-arg A2_BASE_IMAGE=...` or `--build-arg A5_BASE_IMAGE=...` to select a mirror with the same version and architecture. CPU builds accept `--build-arg DEBIAN_MIRROR=https://mirrors.huaweicloud.com`. NPU builds accept the `PIP_INDEX_URL` and `UV_INDEX_URL` build arguments for public PyPI mirrors. The upstream test checkout must match the revision in `ci/install-common.sh`.
 
 Rebuild the image when dependencies or compilation tools change. Append `--no-cache` for a complete rebuild.
 
@@ -72,7 +76,7 @@ GitCode A2 jobs run [the installer](../scripts/build-npu-wheels.sh) with `--ensu
 
 ### Test-Specific Dependencies
 
-CPU and NPU images both install TorchAO from the `ci` dependency group. CPU images also install Triton and Dist-MoE from `ci-cpu` and both HyperParallel and FSDPTurbo from the project extras. The pins are in [pyproject.toml](../pyproject.toml). CI installs these packages with `--no-deps` to avoid pulling in accelerator runtimes.
+CPU and A2 images install TorchAO from the `ci` dependency group. A5 images install the TorchAO and TorchAO-Ascend pair from the `quant` extra for MXFP8, HIF8 and W4A8 tests. CPU images also install Triton and Dist-MoE from `ci-cpu` and both HyperParallel and FSDPTurbo from the project extras. The pins are in [pyproject.toml](../pyproject.toml). CI installs these packages with `--no-deps` to avoid pulling in accelerator runtimes.
 
 In GitCode's CPU and two-card A2 jobs, [`ci/run-testlist.sh`](run-testlist.sh) refreshes the test dependencies declared in the PR when dependency pins change or packages are missing, and reuses the preinstalled image packages otherwise. Local runs use the packages in the image.
 
@@ -81,7 +85,7 @@ In GitCode's CPU and two-card A2 jobs, [`ci/run-testlist.sh`](run-testlist.sh) r
 Run on the host, using the image's source at `/opt/torchtitan-ascend`:
 
 ```bash
-docker run --rm torchtitan-ascend:0.4.0-cpu-bookworm-py3.12 \
+docker run --rm torchtitan-ascend:0.5.0-cpu-bookworm-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh cpu
 ```
 
@@ -95,7 +99,7 @@ docker run --rm --network host --ipc host \
     --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
-    torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12 \
+    torchtitan-ascend:0.5.0-cann9.3.0-weekly.20261216.01-910b-ubuntu22.04-py3.12 \
     bash /opt/torchtitan-ascend/ci/run-testlist.sh a2-8card
 ```
 
@@ -164,7 +168,7 @@ Run on the host from the repository root, mounting the local checkout at `/works
 
 ```bash
 # CPU
-docker run --rm -it -v "$PWD":/workspace/torchtitan-ascend torchtitan-ascend:0.4.0-cpu-bookworm-py3.12 bash
+docker run --rm -it -v "$PWD":/workspace/torchtitan-ascend torchtitan-ascend:0.5.0-cpu-bookworm-py3.12 bash
 ```
 
 ```bash
@@ -175,7 +179,7 @@ docker run --rm -it --network host --ipc host \
     -v /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro \
     -v /usr/local/Ascend/firmware:/usr/local/Ascend/firmware:ro \
     -v "$PWD":/workspace/torchtitan-ascend \
-    torchtitan-ascend:0.4.0-cann9.3.0-beta.2-910b-ubuntu22.04-py3.12 bash
+    torchtitan-ascend:0.5.0-cann9.3.0-weekly.20261216.01-910b-ubuntu22.04-py3.12 bash
 ```
 
 ### 4. Collect and Check New Tests

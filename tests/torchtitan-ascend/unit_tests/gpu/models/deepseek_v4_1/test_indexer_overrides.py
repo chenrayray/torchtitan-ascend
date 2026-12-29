@@ -16,6 +16,7 @@ from torchtitan.models.deepseek_v4.compressor import (
 )
 
 from torchtitan_ascend.models.deepseek_v4_1.indexer import (
+    _index_metadata,
     _selection_mask,
     _student_logits,
     FULL,
@@ -99,7 +100,7 @@ def test_slig_matches_reference_feature_gradients_and_metric(ratio):
                 indices_npu,
                 scores,
                 lse,
-                cu,
+                _index_metadata(cu, max(lengths), ratio) if module_index == 0 else cu,
                 carrier=carrier,
                 denominator=denominator,
                 padding_mask_T=padding,
@@ -146,6 +147,7 @@ def test_quant_selector_matches_reference_selection_and_pool_round_trip():
 
     if not get_device_name().startswith("Ascend950"):
         pytest.skip("requires the Ascend950 DynamicMxQuant operator")
+    pytest.importorskip("ops", reason="requires cannbot-dsl-ops 0.3.0 for QLI/QSLI")
     from torchtitan.models.common.attention import VarlenAttentionMetadata
 
     torch.manual_seed(7)
@@ -157,7 +159,9 @@ def test_quant_selector_matches_reference_selection_and_pool_round_trip():
     for length in lengths:
         boundaries.append(boundaries[-1] + length)
     cu = torch.tensor(boundaries, dtype=torch.int32).npu()
-    metadata = VarlenAttentionMetadata(cu, cu, max(lengths), max(lengths))
+    metadata = VarlenAttentionMetadata(
+        cu_seq_q=cu, cu_seq_k=cu, max_q=max(lengths), max_k=max(lengths)
+    )
     idx_q = torch.randn(tokens, 32, 128).bfloat16().npu()
     idx_k = torch.randn(compressed, 128).bfloat16().npu()
     weights = torch.randn(tokens, 32).float().npu()
@@ -213,6 +217,7 @@ def test_quant_selector_keeps_causal_visibility_when_topk_binds():
 
     if not get_device_name().startswith("Ascend950"):
         pytest.skip("requires the Ascend950 DynamicMxQuant operator")
+    pytest.importorskip("ops", reason="requires cannbot-dsl-ops 0.3.0 for QLI/QSLI")
     from torchtitan.models.common.attention import VarlenAttentionMetadata
 
     torch.manual_seed(19)
@@ -225,7 +230,9 @@ def test_quant_selector_keeps_causal_visibility_when_topk_binds():
     for length in lengths:
         boundaries.append(boundaries[-1] + length)
     cu = torch.tensor(boundaries, dtype=torch.int32).npu()
-    metadata = VarlenAttentionMetadata(cu, cu, max(lengths), max(lengths))
+    metadata = VarlenAttentionMetadata(
+        cu_seq_q=cu, cu_seq_k=cu, max_q=max(lengths), max_k=max(lengths)
+    )
     idx_q = torch.randn(tokens, 32, 128).bfloat16().npu()
     idx_k = torch.randn(compressed, 128).bfloat16().npu()
     weights = torch.randn(tokens, 32).float().npu()

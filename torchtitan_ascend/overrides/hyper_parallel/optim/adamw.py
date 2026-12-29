@@ -10,6 +10,7 @@ import torch
 from hyper_parallel.core.optimizer.adamw import AdamW as _HyperParallelAdamW
 from hyper_parallel.core.optimizer.dtensor_compat import detect_dtensor_backend
 from torchtitan.components.optim import BaseOptimizer
+from torchtitan.distributed import ParallelismContext
 
 from ._utils import initialize_group_steps, materialize_param_groups
 from .swap_optimizer import (
@@ -41,6 +42,7 @@ class HyperParallelAdamW(_HyperParallelAdamW, BaseOptimizer):
             self,
             *,
             params: Iterable[dict[str, Any]] | Iterable[torch.Tensor],
+            parallelism_context: ParallelismContext | None = None,
         ) -> torch.optim.Optimizer:
             """Build AdamW and optionally wrap it with optimizer-state swap."""
             config = replace(self)

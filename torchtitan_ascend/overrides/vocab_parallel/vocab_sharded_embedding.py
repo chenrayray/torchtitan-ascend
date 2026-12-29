@@ -16,7 +16,7 @@ from torch.distributed.fsdp import FSDPModule, fully_shard, MixedPrecisionPolicy
 from torch.distributed.tensor import DTensor
 from torchtitan.config import derive, override
 from torchtitan.models.base.module import Module
-from torchtitan.models.common import Embedding
+from torchtitan.models.common import VocabParallelEmbedding
 
 from .plan import plan_kwargs, validate_vp_options, VocabParallelTarget
 
@@ -84,7 +84,7 @@ class _VocabGroup:
         return index
 
 
-class AscendVocabParallelEmbedding(Embedding):
+class AscendVocabParallelEmbedding(VocabParallelEmbedding):
     """Use Turbo for weight distribution and Titan for activation layouts."""
 
     weight: torch.nn.Parameter
@@ -94,7 +94,7 @@ class AscendVocabParallelEmbedding(Embedding):
     _table_index: int | None
 
     @dataclass(kw_only=True, slots=True)
-    class Config(Embedding.Config):
+    class Config(VocabParallelEmbedding.Config):
         is_vocab_parallel_embedding: ClassVar[bool] = True
         vocab_parallel_size: int
         vp_plan: dict[str, Any]
@@ -140,7 +140,7 @@ class AscendVocabParallelEmbedding(Embedding):
             vp_plan,
             fsdp_plan,
         )
-        # Keep Embedding's keyword contract for Titan's activation wrapper.
+        # Keep VocabParallelEmbedding's keyword contract for Titan's activation wrapper.
         self._turbo_vocab_lookup = self.forward
         self.forward = self._forward_vocab_lookup
 
@@ -218,13 +218,13 @@ class AscendVocabParallelEmbedding(Embedding):
 
 
 @override(
-    target=Embedding.Config,
+    target=VocabParallelEmbedding.Config,
     exact=True,
     fqns=["*.layers.*"],
     description="Ascend FSDPTurbo vocabulary-parallel internal embedding",
 )
 def npu_vocab_parallel_embedding(
-    config: Embedding.Config,
+    config: VocabParallelEmbedding.Config,
     *,
     vocab_parallel_size: int,
     vp_plan: VPPlanConfig | Mapping[str, Any] | None = None,

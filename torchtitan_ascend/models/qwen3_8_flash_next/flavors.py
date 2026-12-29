@@ -16,10 +16,7 @@ import spmd_types as spmd
 import torch.nn as nn
 
 from torchtitan.config.parallelism import ParallelismConfig
-from torchtitan.config.transform import (
-    ModelConfigConverter,
-    validate_converter_compatibility,
-)
+from torchtitan.config.transform import ModelConfigTransform, transform_model_config_
 from torchtitan.models.base.sharding import ShardingConfig
 from torchtitan.models.common import (
     Conv1d,
@@ -47,7 +44,7 @@ from torchtitan.models.common.decoder_sharding import (
     rowwise_sharding_config,
     token_embedding_sharding_config,
 )
-from torchtitan.models.common.embedding import Embedding
+from torchtitan.models.common.embedding import VocabParallelEmbedding
 from torchtitan.models.common.moe.sharding import (
     router_gate_sharding_config,
     router_sharding_config,
@@ -55,8 +52,8 @@ from torchtitan.models.common.moe.sharding import (
 )
 from torchtitan.models.common.param_init import depth_scaled_std
 from torchtitan.models.qwen3_5.flavors import (
-    _qwen35_deltanet_config,
-    _qwen35_vision_encoder_config,
+    make_qwen35_deltanet_config,
+    make_qwen35_vision_encoder_config,
     QWEN3_5_SPECIAL_TOKENS,
 )
 from torchtitan.models.qwen3_5.model import OffsetRMSNorm
@@ -472,7 +469,7 @@ def _config(
                 indexer_loss=indexer_loss,
             )
         else:
-            attention = _qwen35_deltanet_config(
+            attention = make_qwen35_deltanet_config(
                 dim=dim,
                 n_key_heads=n_key_heads,
                 n_value_heads=n_value_heads,
@@ -481,9 +478,6 @@ def _config(
                 layer_id=layer_id,
                 enable_sp=enable_sp,
             )
-            # TorchTitan 0.4.0 keeps separate q/k/v/z/a/b GDN projections;
-            # the Flash-Next grouped input projection is numerically equivalent
-            # for the debug model and avoids a v0.4.0-incompatible fused module.
             attention.norm = InputDtypeGatedRMSNorm.Config(
                 dim=128,  # pyrefly: ignore[unexpected-keyword]
                 eps=1e-6,  # pyrefly: ignore[unexpected-keyword]
@@ -540,7 +534,7 @@ def _config(
         ),
         # The final gated mixer owns the RMSNorm.
         norm=Identity.Config(),
-        tok_embeddings=Embedding.Config(
+        tok_embeddings=VocabParallelEmbedding.Config(
             num_embeddings=vocab_size,
             embedding_dim=dim,
             param_init=_EMBEDDING_INIT,
@@ -562,7 +556,7 @@ def _config(
     )
     if not multimodal:
         return Qwen38FlashNextModel.Config(**decoder_fields)
-    vision_encoder = _qwen35_vision_encoder_config(
+    vision_encoder = make_qwen35_vision_encoder_config(
         dim=vision_dim,
         ffn_dim=vision_ffn_dim,
         num_layers=vision_layers,
@@ -661,7 +655,7 @@ def build_model_config(
     parallelism: ParallelismConfig,
     seq_len: int | None = None,
     indexer_loss: QSAIndexerLoss.Config | None = None,
-    converters: list[ModelConfigConverter.Config] | None = None,
+    transforms: list[ModelConfigTransform] | None = None,
 ) -> Qwen38FlashNextModel.Config:
     """Build Flash-Next; choose an optional indexer-training loss explicitly.
 
@@ -707,8 +701,6 @@ def build_model_config(
                 raise ValueError(
                     "Flash-Next tensor parallel degree must divide QSA KV heads"
                 )
-    if converters is not None:
-        validate_converter_compatibility(converters)
-        for converter in converters:
-            config = converter.build().convert(config)
+    if transforms:
+        config = transform_model_config_(config, transforms)
     return config

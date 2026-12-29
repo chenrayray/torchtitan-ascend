@@ -143,8 +143,6 @@ LEGACY_IMPORTS = {
     "torchtitan_ascend.models.kimi_k3_1.hp_fsdp -> torchtitan_ascend.extensions.hyper_parallel.fsdp.prefetch",
     "torchtitan_ascend.models.kimi_k3_1.hp_fsdp -> torchtitan_ascend.extensions.hyper_parallel.fsdp.wrap",
     "torchtitan_ascend.patches.distributed._hyper_parallel_fsdp -> torchtitan_ascend.extensions.hyper_parallel.fsdp.param",
-    "torchtitan_ascend.patches.distributed.dist_muon_scratch -> torchtitan_ascend.overrides.dist_muon",
-    "torchtitan_ascend.patches.observability.batch_flops -> torchtitan_ascend.overrides.common.metrics",
     "torchtitan_ascend.patches.observability.metrics -> torchtitan_ascend.overrides.quantization",
     "torchtitan_ascend.patches.observability.metrics -> torchtitan_ascend.overrides.quantization.hif8",
     "torchtitan_ascend.patches.observability.metrics -> torchtitan_ascend.overrides.quantization.mxfp8.grouped",

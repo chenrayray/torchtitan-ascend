@@ -83,7 +83,7 @@ def qwen4_35b_a3b(
         parallelism=parallelism,
         indexer_loss=cast(Any, QSAIndexerLoss.Config)(coeff=1.0, reduce_mesh="loss"),
     )
-    model.local_compile_regions = []
+    model.local_compile.regions = []
     enable_qsa_fusion(model)
     optimizer = npu_host_ple_optimizer(
         make_dist_muon_optimizer(model, parallelism=parallelism, lr=lr)
@@ -110,13 +110,9 @@ def qwen4_35b_a3b(
             ),
         ),
         training=TrainingConfig(
-            dtype="float32",
-            mixed_precision_param="bfloat16",
-            mixed_precision_reduce="float32",
             num_tokens_per_microbatch_per_dp_rank=tokens_per_microbatch,
-            max_context_length=model.max_context_length,
             steps=steps,
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         checkpointer=None,
         activation_remat=FullActivationRematConfig(),

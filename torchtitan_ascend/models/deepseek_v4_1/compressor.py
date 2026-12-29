@@ -54,6 +54,7 @@ class Compressor(Compressor):
     class Config(Compressor.Config):
         # Redeclared so Configurable wires build() to this subclass. Source
         # layers own the projections; reuse layers hold no weights.
+        preserve_dtype_params: tuple[str, ...] = ()
         is_source: bool = True
         rope: RoPE.Config | None = None
         wkv: Linear.Config | None = None

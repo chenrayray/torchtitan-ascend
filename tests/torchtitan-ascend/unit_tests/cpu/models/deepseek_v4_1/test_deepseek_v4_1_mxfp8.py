@@ -141,7 +141,7 @@ def test_stripped_context_length(monkeypatch, precision):
     monkeypatch.setattr(recipes, "npu_changes", lambda config: None)
     factory = getattr(recipes, f"deepseek_v4_1_stripped_npu_{precision}")
     config = factory(seq_len=512)
-    assert config.model.max_context_length == config.training.max_context_length == 512
+    assert config.model.max_context_length == 512
     with pytest.raises(ValueError, match="exceeds max context length"):
         factory(seq_len=8192)
 

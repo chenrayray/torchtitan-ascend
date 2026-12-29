@@ -64,7 +64,7 @@ def test_recipe_scope_without_plugin(factory, dense, grouped, monkeypatch):
     config = factory()
     baseline = kimi_k3_1_23B_npu(seq_len=2304, parallelism=parallelism)
     assert config.parallelism == parallelism
-    assert config.training.dtype == baseline.training.dtype == "bfloat16"
+    assert config.precision.dtype == baseline.precision.dtype == "bfloat16"
     assert config.training.num_tokens_per_microbatch_per_dp_rank == 2304
     assert type(config.activation_remat) is type(baseline.activation_remat)
     assert {
@@ -100,7 +100,7 @@ def test_apply_mxfp8_uses_the_full_pro_decoder():
     baseline = kimi_k3_1_pro_npu(seq_len=4096)
     config = apply_mxfp8(baseline, dense=True, moe=True)
     assert config.parallelism == baseline.parallelism
-    assert config.training.max_context_length == 4096
+    assert config.model.max_context_length == 4096
     dense = {name for name, *_ in config.model.traverse(AscendMXFP8Linear.Config)}
     grouped = {
         name for name, *_ in config.model.traverse(AscendMXFP8GroupedLinear.Config)
@@ -136,7 +136,7 @@ def test_recipe_quantization_omits_numeric_mfu(factory, quantized, monkeypatch):
         num_tokens=32,
         elapsed_time=1.0,
         non_data_parallel_size=2,
-        num_flops_per_token=10**12,
+        num_flops=32 * 10**12,
         gpu_peak_flops=486e12,
         has_quantization=has_quantization,
     )

@@ -14,17 +14,13 @@ import torch.nn as nn
 
 from torchtitan.config import derive
 from torchtitan.config.parallelism import ParallelismConfig
-from torchtitan.config.transform import (
-    ModelConfigConverter,
-    validate_converter_compatibility,
-)
 from torchtitan.models.common import (
     ComplexRoPE,
-    Embedding,
     Identity,
     Linear,
     RMSNorm,
     Sigmoid,
+    VocabParallelEmbedding,
 )
 from torchtitan.models.common.attention import MLAAttention
 from torchtitan.models.common.config_utils import (
@@ -39,6 +35,7 @@ from .attention import Hy4Attention, Hy4CompressedIndexer, Hy4EagerInnerAttentio
 from .engram import Hy4EngramBranchScales, Hy4EngramEmbedding, Hy4EngramLayer
 from .ihc import Hy4HyperConnection, Hy4HyperHead
 from .model import Hy4Model, Hy4TransformerBlock
+
 from .moe import Hy4ClampedSwiGLU, Hy4LatentMoE
 from .sharding import set_hy4_sharding_config
 from .spec import engram_moduli, Hy4LayerPolicy, Hy4Spec, layer_policies
@@ -204,8 +201,8 @@ def _make_moe_config(spec: Hy4Spec, *, enable_ep: bool) -> Hy4LatentMoE.Config:
         activation_fn=derive(
             routed.activation_fn,
             Hy4ClampedSwiGLU.Config,
-            swiglu_alpha=1.0,
-            swiglu_limit=spec.swiglu_limit,
+            alpha=1.0,
+            limit=spec.swiglu_limit,
         ),
     )
     return Hy4LatentMoE.Config(
@@ -256,7 +253,7 @@ def _make_engram_config(spec: Hy4Spec, layer_id: int) -> Hy4EngramLayer.Config:
         multi_head_embedding=Hy4EngramEmbedding.Config(
             head_vocab_sizes=flat_vocab_sizes,
             embedding_dim=head_dim,
-            embedding=Embedding.Config(
+            embedding=VocabParallelEmbedding.Config(
                 num_embeddings=sum(flat_vocab_sizes),
                 embedding_dim=head_dim,
                 param_init=_linear_init(spec),
@@ -355,7 +352,6 @@ def build_model_config(
     *,
     parallelism: ParallelismConfig,
     seq_len: int | None = None,
-    converters: list[ModelConfigConverter.Config] | None = None,
 ) -> Hy4Model.Config:
     if flavor not in MODEL_FLAVORS:
         raise ValueError(
@@ -433,7 +429,7 @@ def build_model_config(
         dim=spec.dim,
         vocab_size=spec.vocab_size,
         lm_head=_linear_config(spec, spec.dim, spec.vocab_size),
-        tok_embeddings=Embedding.Config(
+        tok_embeddings=VocabParallelEmbedding.Config(
             num_embeddings=spec.vocab_size,
             embedding_dim=spec.dim,
             padding_idx=spec.engram_pad_id,
@@ -456,10 +452,6 @@ def build_model_config(
         engram_pad_id=spec.engram_pad_id,
     )
     set_hy4_sharding_config(config, enable_sp=False, enable_ep=enable_ep)
-    if converters is not None:
-        validate_converter_compatibility(converters)
-        for converter_cfg in converters:
-            config = converter_cfg.build().convert(config)
     return config
 
 

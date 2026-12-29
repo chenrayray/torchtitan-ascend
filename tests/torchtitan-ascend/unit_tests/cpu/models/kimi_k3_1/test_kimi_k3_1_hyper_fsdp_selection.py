@@ -50,31 +50,35 @@ class TestK31BackendSelection(unittest.TestCase):
 
     def test_native_dispatch_uses_upstream(self):
         model = object.__new__(KimiK31Model)
-        context, training = mock.Mock(), mock.Mock()
+        context, precision = mock.Mock(), mock.Mock()
         parallelism = ParallelismConfig()
         with mock.patch.object(UpstreamKimiK3Model, "_apply_fsdp") as apply:
             model._apply_fsdp(
-                parallelism_context=context, training=training, parallelism=parallelism
+                parallelism_context=context,
+                precision=precision,
+                parallelism=parallelism,
             )
         apply.assert_called_once_with(
-            parallelism_context=context, training=training, parallelism=parallelism
+            parallelism_context=context, precision=precision, parallelism=parallelism
         )
 
     def test_hyper_dispatch_uses_k31_model(self):
         model = object.__new__(KimiK31Model)
-        context, training = mock.Mock(), mock.Mock()
+        context, precision = mock.Mock(), mock.Mock()
         parallelism = HyperParallelismConfig()
         hp_module = types.ModuleType("torchtitan_ascend.models.kimi_k3_1.hp_fsdp")
         apply = mock.Mock()
         hp_module.__dict__["apply_hyper_parallel_fsdp"] = apply
         with mock.patch.dict(sys.modules, {hp_module.__name__: hp_module}):
             model._apply_fsdp(
-                parallelism_context=context, training=training, parallelism=parallelism
+                parallelism_context=context,
+                precision=precision,
+                parallelism=parallelism,
             )
         apply.assert_called_once_with(
             model,
             parallelism_context=context,
-            training=training,
+            precision=precision,
             parallelism=parallelism,
         )
 
@@ -83,7 +87,7 @@ class TestK31BackendSelection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsupported FSDP backend"):
             model._apply_fsdp(
                 parallelism_context=mock.Mock(),
-                training=mock.Mock(),
+                precision=mock.Mock(),
                 parallelism=_UnknownBackendConfig(),
             )
 
@@ -102,11 +106,11 @@ class TestK31BackendSelection(unittest.TestCase):
     def test_one_node_recipe_matches_benchmark_parameter_shapes(self):
         recipe = kimi_k3_1_pro_1node_hyper_npu()
         self.assertEqual(recipe.parallelism.data_parallel_shard_degree, -1)
-        self.assertEqual(recipe.training.max_context_length, 4096)
+        self.assertEqual(recipe.model.max_context_length, 4096)
         self.assertEqual(recipe.training.num_tokens_per_microbatch_per_dp_rank, 4096)
-        self.assertEqual(recipe.training.dtype, "float32")
-        self.assertEqual(recipe.training.mixed_precision_param, "bfloat16")
-        self.assertEqual(recipe.training.mixed_precision_reduce, "float32")
+        self.assertEqual(recipe.precision.dtype, "float32")
+        self.assertEqual(recipe.precision.param_dtype, "bfloat16")
+        self.assertEqual(recipe.precision.reduce_dtype, "float32")
         self.assertEqual(len(recipe.model.layers), 20)
         self.assertEqual(recipe.model.dim, 7168)
         self.assertEqual(
@@ -142,13 +146,15 @@ class TestK31BackendSelection(unittest.TestCase):
         )
         self.assertIs(config._owner, KimiK31Model)
         model = object.__new__(KimiK31Model)
-        context, training = mock.Mock(), mock.Mock()
+        context, precision = mock.Mock(), mock.Mock()
         with mock.patch.object(UpstreamKimiK3Model, "_apply_fsdp") as apply:
             model._apply_fsdp(
-                parallelism_context=context, training=training, parallelism=parallelism
+                parallelism_context=context,
+                precision=precision,
+                parallelism=parallelism,
             )
         apply.assert_called_once_with(
-            parallelism_context=context, training=training, parallelism=parallelism
+            parallelism_context=context, precision=precision, parallelism=parallelism
         )
 
     def test_cp_storage_mesh_matches_torch_fsdp(self):
@@ -241,7 +247,7 @@ class TestK31BackendSelection(unittest.TestCase):
             hp_fsdp.apply_hyper_parallel_fsdp(
                 model,
                 parallelism_context=context,
-                training=recipe.training,
+                precision=recipe.precision,
                 parallelism=recipe.parallelism,
             )
 

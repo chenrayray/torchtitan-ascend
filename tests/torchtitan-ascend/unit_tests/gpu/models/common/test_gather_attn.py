@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""The NPU fast path of the patched ``_packed_gather_attn`` matches upstream.
+"""The NPU fast path of the patched ``gather_attn`` matches upstream.
 
 The wrap routes non-NPU tensors to the original implementation, so feeding
 the same inputs through CPU (original) and NPU (patched) must agree in
 outputs, LSE, and gradients of the query and both KV pools.
 """
 
-import importlib
-
 import pytest
 import torch
 
-# Not `import ... as`: the `gather_attn` attribute of `attn_gym.sparse` is
-# shadowed by its identically named re-exported function.
-reference_impl = importlib.import_module("attn_gym.sparse.gather_attn.impl.reference")
+from attn_gym.sparse.gather_attn import AuxRequest, gather_attn
 
 B, HQ, T, D, POOL, TOPK, WINDOW = 1, 4, 24, 8, 10, 6, 5
 
@@ -21,7 +17,9 @@ B, HQ, T, D, POOL, TOPK, WINDOW = 1, 4, 24, 8, 10, 6, 5
 def _base_inputs():
     torch.manual_seed(11)
     kv_indices = torch.randint(0, 4, (B, T, TOPK))
-    kv_indices[0, 3, 0] = -1  # invalid slots read row 0 and are masked downstream
+    kv_indices[
+        0, 3, 0
+    ] = -1  # invalid slots read the sentinel and are masked downstream
     kv_indices[0, 20, 2] = -1
     kv_indices[0, 20, 4] = 40  # out-of-pool sentinel, also masked downstream
     return (
@@ -49,7 +47,6 @@ def test_packed_gather_attn_matches_upstream(dtype, tol):
     if not hasattr(torch, "npu") or not torch.npu.is_available():
         pytest.skip("requires one visible Ascend NPU")
 
-    packed = reference_impl._packed_gather_attn  # patched by conftest setup()
     base = _base_inputs()
     outputs, grads = {}, {}
     for device in ("cpu", "npu"):
@@ -65,7 +62,16 @@ def test_packed_gather_attn_matches_upstream(dtype, tol):
             base[5].to(device),
             base[6].to(device),
         ]
-        out, lse = packed(*args, WINDOW, scale=D**-0.5)
+        out, aux = gather_attn(
+            *args[:5],
+            cu_seqlens=args[5],
+            cu_seqlens_k=args[6],
+            sliding_window_size=WINDOW,
+            scale=D**-0.5,
+            impl="reference",
+            return_aux=AuxRequest(lse=True),
+        )
+        lse = aux.lse
         loss = out.sum() + torch.nan_to_num(lse, neginf=0.0).sum()
         grads[device] = torch.autograd.grad(loss, args[:3])
         outputs[device] = (out.cpu(), lse.cpu())

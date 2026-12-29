@@ -10,8 +10,7 @@ from spmd_types.checker import typecheck
 from torch import nn
 from torch.testing import assert_close
 from torchtitan.config import apply_overrides
-from torchtitan.models.common import GatedRMSNorm, RMSNorm
-from torchtitan.models.kimi_k2_7 import vision_encoder
+from torchtitan.models.common import GatedRMSNorm, RMSNorm, rope
 from torchtitan.models.kimi_k2_7.vision_encoder import _tpool_patch_merger
 
 from torchtitan_ascend.overrides import rotary_mul
@@ -49,7 +48,7 @@ def test_fusion_recipe_selects_norms_and_vision_rope(recipe, apply_fusion, norm)
     assert isinstance(attention, packed.AscendPackedVisionAttention.Config)
     assert encoder.use_ascend_rotary
     assert encoder.fused_rope_apply is TileVisionRoPE.apply_rotary_emb
-    assert vision_encoder.ComplexRoPE is packed.ComplexRoPE
+    assert rope.ComplexRoPE is packed.ComplexRoPE
     assert original_encoder.block.attn.inner_attention is original_attention
 
 

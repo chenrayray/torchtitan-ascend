@@ -6,22 +6,16 @@
 """Hy4 Flash text decoder with independent hyper-connection streams."""
 
 from dataclasses import dataclass
-from typing import cast
 
 import spmd_types as spmd
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 import torch_remat as remat
 
 from torchtitan.models.base.module import Module, ModuleDict
-from torchtitan.models.common import Embedding, Linear, RMSNorm
+from torchtitan.models.common import Linear, RMSNorm, VocabParallelEmbedding
 from torchtitan.models.common.attention import AttentionMetadataMap
 from torchtitan.models.common.decoder import Decoder, TransformerBlock
-from torchtitan.models.common.flops import (
-    get_nparams_and_active_nparams,
-    quadratic_attention_flops_per_token,
-)
 from torchtitan.models.common.moe import MoE
 
 from .attention import Hy4Attention, Hy4BaseMaskCache, Hy4EagerInnerAttention
@@ -130,7 +124,7 @@ class Hy4TransformerBlock(TransformerBlock):
 class Hy4Model(Decoder):
     """Text-only Hy4 Flash model using packed ``[tokens, features]`` activations."""
 
-    tok_embeddings: Embedding
+    tok_embeddings: VocabParallelEmbedding
     layers: ModuleDict[Hy4TransformerBlock]
     norm: RMSNorm | None
     lm_head: Linear | None
@@ -155,26 +149,6 @@ class Hy4Model(Decoder):
         hc_head: Hy4HyperHead.Config
         engram_max_ngram_size: int
         engram_pad_id: int
-
-        def get_nparams_and_flops(
-            self, model: nn.Module, seq_len: int
-        ) -> tuple[int, int]:
-            hy4_model = cast(Hy4Model, model)
-            nparams, active_nparams = get_nparams_and_active_nparams(hy4_model)
-            attention_flops = 0
-            for layer in self.layers:
-                attention = layer.attention
-                inner = attention.inner_attention.inner_attention
-                attention_flops += quadratic_attention_flops_per_token(
-                    num_heads=attention.n_heads,
-                    qk_head_dim=(
-                        attention.qk_nope_head_dim + attention.qk_rope_head_dim
-                    ),
-                    v_head_dim=attention.v_head_dim,
-                    seq_len=seq_len,
-                    sliding_window_size=inner.sliding_window,
-                )
-            return nparams, 6 * active_nparams + attention_flops
 
     @classmethod
     def _register_optimizer_hooks(

@@ -24,7 +24,7 @@ from torchtitan.components.optim import (
     Optim,
     OptimizersContainer,
 )
-from torchtitan.config import OverrideConfig, TrainingConfig
+from torchtitan.config import OverrideConfig, PrecisionConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
@@ -53,7 +53,7 @@ def build_qwen4_sft_config(
     return Trainer.Config(
         model=Qwen4TextModel.Config(
             weights_path=str(weights),
-            context_length=context,
+            max_context_length=context,
             rank=8,
             alpha=16.0,
             debug_fixture=debug_fixture,
@@ -93,15 +93,12 @@ def build_qwen4_sft_config(
                 warmup_steps=0, decay_ratio=0.0, min_lr_factor=1.0
             ),
         ),
+        precision=PrecisionConfig(dtype="bfloat16"),
         training=TrainingConfig(
-            dtype="bfloat16",
-            mixed_precision_param="bfloat16",
-            mixed_precision_reduce="float32",
             num_tokens_per_microbatch_per_dp_rank=context,
             num_tokens_per_train_step=context * sequences_per_step,
-            max_context_length=context,
             steps=2 if debug_fixture else 250,
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         parallelism=ParallelismConfig(data_parallel_shard_degree=-1),
         activation_remat=None,

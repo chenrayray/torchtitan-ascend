@@ -186,7 +186,7 @@ def _qwen4_dapo_math_config(
                 dtype="float32",
                 mixed_precision_param="bfloat16",
                 mixed_precision_reduce="float32",
-                disable_cuda_graphs=True,
+                disable_accelerator_graphs=True,
                 enable_cpu_offload=True,
             ),
             optim=_policy_optim(),

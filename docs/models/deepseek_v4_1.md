@@ -138,7 +138,7 @@ def my_deepseek_v4_1_cp():
 | 项目 | 要求 |
 | --- | --- |
 | 文档长度 | 每篇文档长度为 `A` 的倍数。标准 `TextProcessor.Config` 自动补齐，自定义处理器需自行对齐。已有 `_AlignedTextProcessor.Config` 的 alignment 必须是 `A` 的倍数 |
-| 上下文长度 | `training.max_context_length` 和 `model.max_context_length` 均为 `A` 的正整数倍 |
+| 上下文长度 | `model.max_context_length` 为 `A` 的正整数倍 |
 | 仅 CP（tp=1） | `T` 为 `lcm(cp, G)` 的倍数且 `T >= cp * G`。允许不等长切分，例如 cp=2、G=8、T=136 时切为 64 和 72 |
 | TP+CP（tp>1） | 等长切分，`T` 必须是 `cp * lcm(tp, G)` 的正整数倍 |
 

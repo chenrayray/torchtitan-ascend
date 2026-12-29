@@ -10,6 +10,10 @@ import torch
 
 from cann_ops_transformer import ops as cann_ops
 
+# The Python wrapper hides the saved tensors needed by the SPMD bridge.
+# Importing cann_ops registers the training schemas with the dispatcher.
+_mhc = torch.ops.cann_ops_transformer
+
 
 class _MhcPreSinkhorn(torch.autograd.Function):
     """Autograd bridge for the fused NPU mHC pre mixing operator."""
@@ -40,7 +44,7 @@ class _MhcPreSinkhorn(torch.autograd.Function):
             inv_rms,
             sum_out,
             norm_out,
-        ) = cann_ops.mhc_pre_sinkhorn(
+        ) = _mhc.mhc_pre_sinkhorn(
             x,
             phi,
             alpha,
@@ -65,6 +69,7 @@ class _MhcPreSinkhorn(torch.autograd.Function):
             norm_out,
         )
         ctx.hc_eps = hc_eps
+        ctx.enable_hf32 = torch.npu.aclnn.allow_hf32
         ctx.set_materialize_grads(False)
         return h_in, h_post, h_res, h_pre
 
@@ -111,7 +116,7 @@ class _MhcPreSinkhorn(torch.autograd.Function):
             grad_alpha,
             grad_bias,
             grad_premix,
-        ) = cann_ops.mhc_pre_sinkhorn_backward_v2(
+        ) = _mhc.mhc_pre_sinkhorn_backward_v2(
             grad_h_in.contiguous(),
             grad_h_post.contiguous(),
             grad_h_res.unflatten(-1, (hc, hc)).contiguous(),
@@ -127,6 +132,7 @@ class _MhcPreSinkhorn(torch.autograd.Function):
             pre_mix=premix,
             grad_pre=grad_h_pre.contiguous(),
             hc_eps=ctx.hc_eps,
+            enable_hf32=ctx.enable_hf32,
         )
         return (
             grad_x,

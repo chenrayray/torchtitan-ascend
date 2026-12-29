@@ -1,12 +1,17 @@
-# syntax=docker/dockerfile:1
 # SPDX-License-Identifier: BSD-3-Clause
 ARG PYTHON_VERSION=3.12
-FROM python:${PYTHON_VERSION}-slim-bookworm
+ARG CPU_BASE_IMAGE=python:${PYTHON_VERSION}-slim-bookworm
+FROM ${CPU_BASE_IMAGE}
 
 ARG CORPORATE_CA=
-ENV CI_DEVICE=cpu VIRTUAL_ENV=/opt/venv UV_SYSTEM_CERTS=1
+ENV CI_DEVICE=cpu VIRTUAL_ENV=/opt/venv UV_SYSTEM_CERTS=1 UV_HTTP_TIMEOUT=120 PIP_DEFAULT_TIMEOUT=120
 ENV PATH=/opt/venv/bin:${PATH}
 WORKDIR /opt/torchtitan-ascend
+# Keep Debian suite names and signature checks when a CI mirror is supplied.
+ARG DEBIAN_MIRROR
+RUN if [ -n "$DEBIAN_MIRROR" ]; then \
+        sed -i "s|http://deb.debian.org/|${DEBIAN_MIRROR%/}/|g" /etc/apt/sources.list.d/debian.sources; \
+    fi
 COPY requirements*.txt constraints.txt overrides.txt ./
 COPY ci/install-common.sh ci/
 RUN --mount=type=cache,target=/root/.cache bash ci/install-common.sh clang-15 libomp-15-dev

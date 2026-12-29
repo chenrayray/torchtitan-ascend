@@ -287,8 +287,8 @@ def test_cp_transform_alignment_and_compressor_constraints(cp_recipe):
         recipe.apply_cp_transform(make_config(tokens=1002, tp=2, ep=2))
 
     bad_context = make_config()
-    bad_context.training.max_context_length = 4095
-    with pytest.raises(ValueError, match="training.max_context_length"):
+    bad_context.model.max_context_length = 4095
+    with pytest.raises(ValueError, match="model.max_context_length"):
         recipe.apply_cp_transform(bad_context)
 
     head512 = cp_recipe("head512")
@@ -594,7 +594,9 @@ class TestCPMetadataSplit(DTensorTestBase):
         )
         with set_current_spmd_mesh(mesh):
             offsets = torch.tensor([0, 3, 8], dtype=torch.int32)
-            metadata = VarlenAttentionMetadata(offsets, offsets, 5, 5)
+            metadata = VarlenAttentionMetadata(
+                cu_seq_q=offsets, cu_seq_k=offsets, max_q=5, max_k=5
+            )
             meta = prepare_cp_metadata(metadata, permutation=None)
             expected = {
                 0: (DocumentSegment(0, 0, 3), DocumentSegment(1, 0, 1)),
@@ -604,7 +606,9 @@ class TestCPMetadataSplit(DTensorTestBase):
             assert meta.query_length == 4
 
             offsets = torch.tensor([0, 3, 7], dtype=torch.int32)
-            metadata = VarlenAttentionMetadata(offsets, offsets, 4, 4)
+            metadata = VarlenAttentionMetadata(
+                cu_seq_q=offsets, cu_seq_k=offsets, max_q=4, max_k=4
+            )
             with pytest.raises(ValueError, match="compression LCM"):
                 prepare_cp_metadata(metadata, permutation=None, lcm=2)
 
@@ -622,7 +626,9 @@ class TestCPMetadataSplit(DTensorTestBase):
             model.cp_cut_granularity = 8
 
             def shard(offsets):
-                metadata = VarlenAttentionMetadata(offsets, offsets, 68, 68)
+                metadata = VarlenAttentionMetadata(
+                    cu_seq_q=offsets, cu_seq_k=offsets, max_q=68, max_k=68
+                )
                 return DeepSeekV41Model._cp_shard(
                     model,
                     {
@@ -666,8 +672,9 @@ class TestCPMetadataSplit(DTensorTestBase):
         def shard_and_hash(state, tokens, positions, padding, cu):
             model.engram_hash = state
             full, full_mask = model._engram_hashes(tokens, positions, padding)
+            max_len = int(cu.diff().max())
             metadata = VarlenAttentionMetadata(
-                cu, cu, int(cu.diff().max()), int(cu.diff().max())
+                cu_seq_q=cu, cu_seq_k=cu, max_q=max_len, max_k=max_len
             )
             input_dict = {
                 "input": tokens.clone(),

@@ -231,7 +231,7 @@ def qwen38_flash_next_debugmodel_npu() -> Trainer.Config:
         parallelism=parallelism,
         indexer_loss=cast(Any, QSAIndexerLoss.Config)(coeff=1.0, reduce_mesh="loss"),
     )
-    model.local_compile_regions = []
+    model.local_compile.regions = []
     optimizer = make_dist_muon_optimizer(model, parallelism=parallelism, lr=8e-4)
     return Trainer.Config(
         model=model,
@@ -259,9 +259,8 @@ def qwen38_flash_next_debugmodel_npu() -> Trainer.Config:
         ),
         training=TrainingConfig(
             num_tokens_per_microbatch_per_dp_rank=128,
-            max_context_length=model.max_context_length,
             steps=10,
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         checkpointer=None,
         activation_remat=None,
@@ -310,7 +309,7 @@ def qwen38_flash_next_debugmodel_mm_npu() -> Trainer.Config:
             num_tokens_per_microbatch_per_dp_rank=1024,
             max_context_length=model.max_context_length,
             steps=10,
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         checkpointer=None,
         activation_remat=None,

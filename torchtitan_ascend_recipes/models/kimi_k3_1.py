@@ -20,7 +20,12 @@ from torchtitan.components.optim import (
     OptimizersContainer,
 )
 from torchtitan.components.tokenizer import MultiModalTokenizer
-from torchtitan.config import apply_overrides, OverrideConfig, TrainingConfig
+from torchtitan.config import (
+    apply_overrides,
+    OverrideConfig,
+    PrecisionConfig,
+    TrainingConfig,
+)
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.config.transform import apply_transforms
 from torchtitan.distributed.activation_remat import (
@@ -34,8 +39,8 @@ from torchtitan.models.common.moe import RoutedExperts
 from torchtitan.models.kimi_k3 import KIMI_K3_SPECIAL_TOKENS
 from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
+from torchtitan_recipes.models.kimi_k3 import dist_muon_optimizer
 from torchtitan_recipes.tests.models.kimi_k3 import (
-    _dist_muon_optimizer,
     _kimi_k3_multimodal_dataloader,
     _KimiK3TrainerConfig,
 )
@@ -241,11 +246,10 @@ def kimi_k3_1_pro_npu(
                 optimizers=[AdamW.Config(pattern=r".*", lr=1e-5)],
             ),
         ),
+        precision=PrecisionConfig(dtype="bfloat16"),
         training=TrainingConfig(
-            max_context_length=seq_len,
             num_tokens_per_microbatch_per_dp_rank=seq_len,
-            dtype="bfloat16",
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         parallelism=parallelism,
         activation_remat=None,
@@ -282,9 +286,7 @@ def kimi_k3_1_pro_1node_hyper_npu(
         moe.routed_experts.w13.group_size = num_experts
         moe.routed_experts.w2.group_size = num_experts
         moe.routed_experts.token_dispatcher.num_experts = num_experts
-    config.training.dtype = "float32"
-    config.training.mixed_precision_param = "bfloat16"
-    config.training.mixed_precision_reduce = "float32"
+    config.precision = PrecisionConfig()
     config.activation_remat = FullActivationRematConfig()
     return config
 
@@ -322,7 +324,7 @@ def kimi_k3_1_23B_npu(  # noqa: N802
         tokenizer=MultiModalTokenizer.Config(**KIMI_K3_SPECIAL_TOKENS),
         dataloader=dataloader,
         optim=Optim.Config(
-            optimizer=_dist_muon_optimizer(
+            optimizer=dist_muon_optimizer(
                 model,
                 muon_lr=1e-5,
                 adamw_lr=1e-5,
@@ -335,12 +337,11 @@ def kimi_k3_1_23B_npu(  # noqa: N802
                 min_lr_factor=0.0,
             ),
         ),
+        precision=PrecisionConfig(dtype="bfloat16"),
         training=TrainingConfig(
             num_tokens_per_microbatch_per_dp_rank=seq_len,
-            max_context_length=model.max_context_length,
             steps=10,
-            dtype="bfloat16",
-            disable_cuda_graphs=True,
+            disable_accelerator_graphs=True,
         ),
         parallelism=parallelism,
         checkpointer=None,
