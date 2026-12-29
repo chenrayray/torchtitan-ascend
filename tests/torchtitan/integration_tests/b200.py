@@ -16,7 +16,10 @@ from torchtitan_ascend import setup
 # Install runtime patches before importing TorchTitan and its optional backends.
 setup()
 
+from dataclasses import replace
+
 import torch
+from torchtitan.components.checkpointer import CheckpointManager
 from torchtitan.components.optim import AdamW, OptimizersContainer
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.trainer import Trainer
@@ -33,9 +36,8 @@ from tests.integration_tests import IntegrationTestDefinition
 
 
 # FlexAttention is not supported on Ascend 910B (A2); Ascend 950 (A5) supports it.
-_FLEX_DISABLED = not (
-    torch.get_device_module().get_device_name(0).startswith("Ascend950")
-)
+_ASCEND_950 = torch.get_device_module().get_device_name(0).startswith("Ascend950")
+_FLEX_DISABLED = not _ASCEND_950
 
 
 def npu_changes(config: Trainer.Config) -> None:
@@ -43,9 +45,9 @@ def npu_changes(config: Trainer.Config) -> None:
     from torchtitan_ascend.overrides.common.attention.kda import npu_kda
 
     config.override.imports = [*config.override.imports, override_target(npu_kda)]
-    config.model.local_compile_regions = [
+    config.model.local_compile.regions = [
         region
-        for region in config.model.local_compile_regions
+        for region in config.model.local_compile.regions
         if region != "gated_rmsnorm"
     ]
     config.comm.train_timeout_seconds = max(config.comm.train_timeout_seconds, 600)
@@ -162,6 +164,34 @@ def deepseek_v3_debugmodel_dist_moe_mxfp8_fsdp2_ep2_vmm() -> Trainer.Config:
     return config
 
 
+def qwen38_flash_next_debugmodel_mm_checkpoint_save() -> Trainer.Config:
+    from torchtitan_ascend_recipes.models.qwen3_8_flash_next import (
+        qwen38_flash_next_debugmodel_mm_npu,
+    )
+
+    config = qwen38_flash_next_debugmodel_mm_npu()
+    return replace(
+        config,
+        training=replace(config.training, steps=5),
+        optim=replace(
+            config.optim,
+            # Keep the ten-step LR schedule across the save/load split.
+            lr_scheduler=replace(config.optim.lr_scheduler, total_steps=10),
+        ),
+        checkpointer=CheckpointManager.Config(interval=5, last_save_model_only=False),
+    )
+
+
+def qwen38_flash_next_debugmodel_mm_checkpoint_load() -> Trainer.Config:
+    config = qwen38_flash_next_debugmodel_mm_checkpoint_save()
+    assert config.checkpointer is not None
+    return replace(
+        config,
+        training=replace(config.training, steps=10),
+        checkpointer=replace(config.checkpointer, load_step=5),
+    )
+
+
 def build_b200_tests_list() -> list[IntegrationTestDefinition]:
     """Build integration tests that require B200-class hardware."""
     return [
@@ -220,6 +250,21 @@ def build_b200_tests_list() -> list[IntegrationTestDefinition]:
             test_name="dist_moe_eager_fsdp_ep_pp_cudagraph",
             disabled=True,  # NPU: dist_moe requires an SM100+ CUDA device
             ngpu=4,
+            use_real_pg=True,
+        ),
+        IntegrationTestDefinition(
+            configs=[
+                qwen38_flash_next_debugmodel_mm_checkpoint_save,
+                qwen38_flash_next_debugmodel_mm_checkpoint_load,
+            ],
+            test_descr=(
+                "Qwen3.8-Flash-Next FSDP, EP, image fusion, PLE, sparse attention "
+                "and checkpoint resume"
+            ),
+            test_name="qwen3_8_flash_next_fsdp",
+            entrypoints=["torchtitan_ascend.train"] * 2,
+            disabled=not _ASCEND_950,  # FLA GDN requires Ascend 950.
+            ngpu=2,
             use_real_pg=True,
         ),
     ]

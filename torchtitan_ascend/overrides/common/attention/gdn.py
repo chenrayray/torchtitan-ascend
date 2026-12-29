@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from importlib import import_module
 
 import torch
+import spmd_types as spmd  # usort: skip  # must import after torch on NPU
 import torch.nn.functional as F
 import torch_remat as remat
 from torchtitan.config import derive, override
@@ -88,6 +89,9 @@ class _ChunkGDN(torch.autograd.Function):
             **ctx.options,
         )
         return dq, dk, dv, dg, dbeta, None, None
+
+
+spmd.register_local_autograd_function(_ChunkGDN)
 
 
 class AscendGDNKernel(GDNKernel):

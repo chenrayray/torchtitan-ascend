@@ -3,39 +3,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Adapted from TorchTitan training recipes. See LICENSE.
 
-"""Qwen3.8-Flash-Next NPU debug recipes (text and multimodal).
-
-The optimizer follows the Qwen3.8-Flash-Next technical report section 3.1:
-DistMuon for matrix projections, AdamW for embeddings/norms/gates/etc., and
-Adam without weight decay for the PLE lookup table. TorchTitan 0.4.0 keeps the
-GDN projections separate (``in_proj_q/k/v/z/a/b``), so the DistMuon grouping is
-adapted from the upstream Flash-Next PR.
-"""
+"""TorchTitan Flash-Next debug recipes with the Ascend GDN kernel."""
 
 from dataclasses import replace
-from typing import Any, cast
 
 import torch
 from torch.distributed.tensor import Shard
 
-from torchtitan.components.data import ConcatThenSplitPackingConfig, GrainDataLoader
-from torchtitan.components.data.collators import TextCollator
-from torchtitan.components.data.multimodal.mm_collator import MultiModalCollator
-from torchtitan.components.data.multimodal.mm_datasets import (
-    MM_DATASETS,
-    VisionProcessor,
-)
-from torchtitan.components.data.text_datasets import DATASETS
-from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
-from torchtitan.components.optim import (
-    Adam,
-    AdamW,
-    LRSchedulersContainer,
-    Optim,
-    OptimizersContainer,
-)
-from torchtitan.components.tokenizer import MultiModalTokenizer
-from torchtitan.config import DebugConfig, OverrideConfig, TrainingConfig
+from torchtitan.components.optim import Adam, AdamW, OptimizersContainer
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.distributed.flex_shard import (
     BlockShard,
@@ -45,19 +20,17 @@ from torchtitan.distributed.flex_shard import (
 )
 from torchtitan.distributed.parallelism_context import MeshAxisName
 from torchtitan.models.common.attention.gdn import GDN
-from torchtitan.models.common.config_utils import decoder_vocab_size
-from torchtitan.models.qwen3_8 import QWEN3_8_SPECIAL_TOKENS
-from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
-
-from torchtitan_ascend.config import override_target
-from torchtitan_ascend.models.qwen3_8_flash_next import build_model_config
-from torchtitan_ascend.models.qwen3_8_flash_next.attention import (
-    QSAAttention,
-    QSAIndexerLoss,
+from torchtitan_recipes.tests.models.qwen3_8_flash_next import (
+    qwen38_flash_next_debugmodel,
+    qwen38_flash_next_debugmodel_mm,
 )
+
+from torchtitan_ascend.config.override_utils import add_override
+from torchtitan_ascend.models.qwen3_8_flash_next.attention import QSAAttention
 from torchtitan_ascend.overrides.common.attention.gdn import npu_gated_delta_net
 from torchtitan_ascend.overrides.dist_muon import AscendDistMuon
+
 
 _POLAR_EXPRESS_COEFFICIENTS = (
     (8.2051, -22.9019, 16.4607),
@@ -95,7 +68,10 @@ def make_dist_muon_optimizer(
     parallelism: ParallelismConfig,
     lr: float,
 ) -> OptimizersContainer.Config:
-    """Build the report's optimizer assignment with a v0.4.0 GDN layout."""
+    """Build optimizer groups for Qwen4's local QSA and v0.4.0 GDN layout.
+
+    Flash-Next debug recipes use the upstream factory for split GDN projections.
+    """
     if parallelism.tensor_parallel_degree > 1:
         raise ValueError(
             "Flash-Next DistMuon does not support TP layouts yet; use AdamW"
@@ -211,108 +187,23 @@ def make_dist_muon_optimizer(
     )
 
 
-def _multimodal_collator_config(dataset_config) -> MultiModalCollator.Config:
-    processor_config = dataset_config.processor
-    assert isinstance(processor_config, VisionProcessor.Config)
-    return replace(
-        MultiModalCollator.Config(build_mrope_positions=True),
-        patch_size=processor_config.patch_size,
-        temporal_patch_size=processor_config.temporal_patch_size,
-        spatial_merge_size=processor_config.spatial_merge_size,
-    )
+def apply_npu_adapter(config: Trainer.Config) -> None:
+    """Use the Ascend recurrent kernel and keep the short runs self-contained."""
+    config.override = replace(config.override, imports=list(config.override.imports))
+    add_override(config, npu_gated_delta_net)
+    config.checkpointer = None
+    config.metrics = replace(config.metrics, loggers=[])
 
 
 def qwen38_flash_next_debugmodel_npu() -> Trainer.Config:
-    """Ten-step text-only Flash-Next debug training on one NPU."""
-    parallelism = ParallelismConfig()
-    model = build_model_config(
-        "debugmodel",
-        seq_len=64,
-        parallelism=parallelism,
-        indexer_loss=cast(Any, QSAIndexerLoss.Config)(coeff=1.0, reduce_mesh="loss"),
-    )
-    model.local_compile.regions = []
-    optimizer = make_dist_muon_optimizer(model, parallelism=parallelism, lr=8e-4)
-    return Trainer.Config(
-        model=model,
-        parallelism=parallelism,
-        override=OverrideConfig(imports=[override_target(npu_gated_delta_net)]),
-        hf_assets_path="./tests/assets/tokenizer",
-        loss=ChunkedLossWrapper.Config(
-            loss_fn=CrossEntropyLoss.Config(
-                global_vocab_size=decoder_vocab_size(model)
-            ),
-        ),
-        dataloader=GrainDataLoader.Config(
-            dataset=ConcatThenSplitPackingConfig(dataset=DATASETS["c4_test"]),
-            collator=TextCollator.Config(),
-            shuffle=False,
-        ),
-        optim=Optim.Config(
-            optimizer=optimizer,
-            lr_scheduler=LRSchedulersContainer.Config(
-                warmup_steps=2,
-                decay_ratio=0.8,
-                decay_type="linear",
-                min_lr_factor=0.0,
-            ),
-        ),
-        training=TrainingConfig(
-            num_tokens_per_microbatch_per_dp_rank=128,
-            steps=10,
-            disable_accelerator_graphs=True,
-        ),
-        checkpointer=None,
-        activation_remat=None,
-        metrics=MetricsProcessor.Config(log_freq=1),
-        debug=DebugConfig(seed=42, deterministic=True),
-    )
+    """Ten-step text-only training on one NPU."""
+    config = qwen38_flash_next_debugmodel()
+    apply_npu_adapter(config)
+    return config
 
 
 def qwen38_flash_next_debugmodel_mm_npu() -> Trainer.Config:
-    """Ten-step multimodal Flash-Next debug training on two NPUs (EP2)."""
-    parallelism = ParallelismConfig(expert_parallel_degree=2)
-    model = build_model_config(
-        "debugmodel_mm",
-        seq_len=1024,
-        parallelism=parallelism,
-        indexer_loss=cast(Any, QSAIndexerLoss.Config)(coeff=1.0, reduce_mesh="loss"),
-    )
-    model.local_compile_regions = []
-    dataset = MM_DATASETS["cc12m-test"]
-    return Trainer.Config(
-        model=model,
-        parallelism=parallelism,
-        override=OverrideConfig(imports=[override_target(npu_gated_delta_net)]),
-        hf_assets_path="./tests/assets/tokenizer",
-        tokenizer=MultiModalTokenizer.Config(**QWEN3_8_SPECIAL_TOKENS),
-        loss=ChunkedLossWrapper.Config(
-            loss_fn=CrossEntropyLoss.Config(
-                global_vocab_size=decoder_vocab_size(model)
-            ),
-        ),
-        dataloader=GrainDataLoader.Config(
-            dataset=dataset,
-            collator=_multimodal_collator_config(dataset),
-            streaming_shuffle_buffer_size=128,
-        ),
-        optim=Optim.Config(
-            optimizer=make_dist_muon_optimizer(model, parallelism=parallelism, lr=5e-3),
-            lr_scheduler=LRSchedulersContainer.Config(
-                warmup_steps=2,
-                decay_ratio=0.8,
-                decay_type="linear",
-                min_lr_factor=0.0,
-            ),
-        ),
-        training=TrainingConfig(
-            num_tokens_per_microbatch_per_dp_rank=1024,
-            max_context_length=model.max_context_length,
-            steps=10,
-            disable_accelerator_graphs=True,
-        ),
-        checkpointer=None,
-        activation_remat=None,
-        metrics=MetricsProcessor.Config(log_freq=1),
-        debug=DebugConfig(seed=42, deterministic=True),
-    )
+    """Ten-step multimodal training on two NPUs (EP2)."""
+    config = qwen38_flash_next_debugmodel_mm()
+    apply_npu_adapter(config)
+    return config

@@ -1414,3 +1414,37 @@ tests/unit_tests/cpu/models/muse_glimmer/test_muse_glimmer_renderer.py::test_bri
 tests/unit_tests/cpu/models/muse_glimmer/test_muse_glimmer_renderer.py::test_bridge_returns_none_when_it_cannot_extend_safely
 tests/unit_tests/cpu/models/muse_glimmer/test_muse_glimmer_renderer.py::test_bridge_synthesizes_a_close_for_a_truncated_completion
 tests/unit_tests/cpu/models/muse_glimmer/test_muse_glimmer_renderer.py::test_rejects_incompatible_tokenizer
+
+# --- tests/unit_tests/cpu/models/common/test_flops_estimators.py (1 cases) ---
+tests/unit_tests/cpu/models/common/test_flops_estimators.py::test_multimodal_estimate_sums_items_and_modalities[qwen3_8_flash_next-debugmodel_mm]
+
+# --- tests/unit_tests/cpu/models/qwen3_8_flash_next/test_owned_table.py (2 cases) ---
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_owned_table.py::TestOwnedTable::test_dtensor_layout_matches_row_owners
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_owned_table.py::TestOwnedTable::test_hf_fragments_round_trip_without_gathering
+
+# --- tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py (18 cases) ---
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_adapter_roundtrip_and_numeric_shard_order
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_gated_norm_matches_hf_rounding
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_ngram_hashes_reset_at_eos_and_packed_document_boundaries
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_ple_dilated_convolution_and_gradients_respect_documents
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_auxiliary_gradient_only_updates_the_indexer[complete]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_auxiliary_gradient_only_updates_the_indexer[frozen]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_auxiliary_gradient_only_updates_the_indexer[padding]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_auxiliary_gradient_only_updates_the_indexer[short_documents]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_block_kl_and_gradients
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_output_and_backward_against_dense_selected_attention[False]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_output_and_backward_against_dense_selected_attention[True]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_selection_matches_document_local_block_oracle[False]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_selection_matches_document_local_block_oracle[True]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_qsa_teacher_sums_tp_head_shards_and_scales_indexer_gradient
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_released_architecture_and_checkpoint_schema
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_selective_remat_matches_no_remat_for_ple_and_gated_residuals
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_split_projection_preserves_head_order_and_parameter_gradients[0]
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_qwen3_8_flash_next.py::test_split_projection_preserves_head_order_and_parameter_gradients[3]
+
+# --- tests/unit_tests/cpu/models/qwen3_8_flash_next/test_row_sharded_embedding.py (2 cases) ---
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_row_sharded_embedding.py::TestRowShardedEmbedding::test_invalid_routing_fails_on_entire_row_group
+tests/unit_tests/cpu/models/qwen3_8_flash_next/test_row_sharded_embedding.py::TestRowShardedEmbedding::test_lookup_and_adamw_match_dense
+
+# --- tests/unit_tests/cpu/models/test_build_model_config.py (1 cases) ---
+tests/unit_tests/cpu/models/test_build_model_config.py::test_hybrid_layers_have_one_attention_config[qwen3_8_flash_next]

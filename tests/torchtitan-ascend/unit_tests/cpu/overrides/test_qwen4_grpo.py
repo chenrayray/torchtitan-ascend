@@ -225,10 +225,11 @@ torchtitan_ascend.setup()
 from torchtitan_ascend_recipes.models.qwen3_8_flash_next import qwen38_flash_next_debugmodel_npu
 from torchtitan_ascend_recipes.models.qwen4 import qwen4_35b_a3b
 from torchtitan_ascend.models.qwen3_8_flash_next.model import Qwen38FlashNextBlock
-for recipe in (qwen38_flash_next_debugmodel_npu, qwen4_35b_a3b):
+from torchtitan.models.qwen3_8_flash_next.model import Qwen38FlashNextBlock as UpstreamBlock
+for recipe, block in ((qwen38_flash_next_debugmodel_npu, UpstreamBlock), (qwen4_35b_a3b, Qwen38FlashNextBlock)):
     layers = recipe().model.layers
     assert any(layer.ple is not None for layer in layers)
-    assert all(type(layer) is Qwen38FlashNextBlock.Config for layer in layers)
+    assert all(type(layer) is block.Config for layer in layers)
 assert "torchtitan_ascend.experiments.rl.trainer.losses.grpo" not in sys.modules
 assert "torchtitan_ascend.experiments.rl.qwen4" not in sys.modules
 assert "torchtitan_ascend.patches.rl._qwen4" not in sys.modules
