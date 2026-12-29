@@ -13,6 +13,8 @@ import spmd_types as spmd
 import torch
 import torch_remat as remat
 from torchtitan.config import derive, override
+from torchtitan.distributed import ParallelismContext
+from torchtitan.distributed.parallelism_context import MeshAxisName
 from torchtitan.distributed.spmd_types import maybe_set_sparse_mesh
 from torchtitan.models.common.moe.token_dispatcher import (
     _ep_process_group,
@@ -37,12 +39,67 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
     _sync_token_count_exchange: Callable[
         ..., tuple[torch.Tensor, torch.Tensor, torch.Tensor]
     ]
-    _dispatch_token_exchange: Callable[..., torch.Tensor]
-    _combine_token_exchange: Callable[..., torch.Tensor]
 
     @dataclass(kw_only=True, slots=True)
     class Config(AllToAllTokenDispatcher.Config):
-        pass
+        fused_permute: bool = True
+        mxfp8_all_to_all: bool = False
+
+    def __init__(self, config: Config):
+        super().__init__(config)
+        self.fused_permute = config.fused_permute
+        self._mxfp8 = None
+        if config.mxfp8_all_to_all:
+            from torchtitan_ascend.overrides.quantization.mxfp8_all_to_all import (
+                MXFP8AllToAll,
+            )
+
+            self._mxfp8 = MXFP8AllToAll()
+
+    def _parallelize(self, parallelism_context: ParallelismContext) -> None:
+        if self._mxfp8 is not None and not parallelism_context.ep_enabled:
+            raise ValueError("MXFP8 AllToAll requires expert_parallel_degree > 1")
+        super()._parallelize(parallelism_context)
+
+    def _dispatch_token_exchange(
+        self, routed_input_ND, ep_group, output_splits, input_splits
+    ):
+        if self._mxfp8 is None:
+            return super()._dispatch_token_exchange(
+                routed_input_ND, ep_group, output_splits, input_splits
+            )
+        with spmd.no_typecheck():
+            routed_input_RD = self._mxfp8.dispatch(
+                routed_input_ND,
+                group_name=ep_group.group_name,
+                output_splits=output_splits,
+                input_splits=input_splits,
+            )
+        if spmd.is_type_checking():
+            spmd.assert_type_like(
+                routed_input_RD, routed_input_ND, {MeshAxisName.EP: spmd.V}
+            )
+        return routed_input_RD
+
+    def _combine_token_exchange(
+        self, routed_output_RD, ep_group, input_splits, output_splits
+    ):
+        if self._mxfp8 is None:
+            return super()._combine_token_exchange(
+                routed_output_RD, ep_group, input_splits, output_splits
+            )
+        with spmd.no_typecheck():
+            routed_output_ND = self._mxfp8.combine(
+                routed_output_RD,
+                group_name=ep_group.group_name,
+                output_splits=input_splits,
+                input_splits=output_splits,
+            )
+        if spmd.is_type_checking():
+            spmd.assert_type_like(
+                routed_output_ND, routed_output_RD, {MeshAxisName.EP: spmd.V}
+            )
+        return routed_output_ND
 
     def dispatch(
         self,
@@ -72,6 +129,10 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
             metadata: Routing weights, inverse permutation maps and all-to-all
                 splits needed by combine() to restore and merge expert outputs.
         """
+        if not self.fused_permute:
+            return super().dispatch(
+                x_TD, topk_scores_TK, topk_expert_ids_TK, routing_map_TE
+            )
         num_local_tokens_per_expert_E = routing_map_TE.sum(dim=0)
 
         # EP=1: local dispatch — no all-to-all needed.
@@ -96,7 +157,7 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
             input_splits,
             output_splits,
         ) = remat.region(
-            self._dispatch,
+            self._fused_dispatch,
             self.remat_region_name("dispatch"),
             recompute=self.remat_should_recompute("dispatch"),
         )(
@@ -120,7 +181,7 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
             ),
         )
 
-    def _dispatch(
+    def _fused_dispatch(
         self,
         x_TD: torch.Tensor,
         topk_expert_ids_TK: torch.Tensor,
@@ -214,6 +275,8 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
             out_TD: Routing-weighted sum of top-K expert outputs [T, D],
                 arranged in the original local token order.
         """
+        if not self.fused_permute:
+            return super().combine(routed_output_RD, metadata, x_TD)
         if _ep_process_group() is None:
             remat.recompute_needs_tensor(routed_output_RD)
             return unpermute(
@@ -222,7 +285,7 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
                 metadata.topk_scores_experts_sorted_N,
             )
         out_TD = remat.region(
-            self._combine,
+            self._fused_combine,
             self.remat_region_name("combine"),
             recompute=self.remat_should_recompute("combine"),
         )(
@@ -235,7 +298,7 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
         )
         return out_TD
 
-    def _combine(
+    def _fused_combine(
         self,
         routed_output_RD: torch.Tensor,
         topk_scores_TK: torch.Tensor,
@@ -261,9 +324,17 @@ class AscendAllToAllTokenDispatcher(AllToAllTokenDispatcher):
 @override(
     target=AllToAllTokenDispatcher.Config,
     exact=True,
-    description="NPU fused npu_moe_token_permute/unpermute for MoE dispatch/combine",
+    description="MoE dispatch/combine with optional NPU fused permutation and MXFP8 EP",
 )
 def npu_token_dispatcher(
     cfg: AllToAllTokenDispatcher.Config,
+    *,
+    fused_permute: bool = True,
+    mxfp8_all_to_all: bool = False,
 ) -> AscendAllToAllTokenDispatcher.Config:
-    return derive(cfg, AscendAllToAllTokenDispatcher.Config)
+    return derive(
+        cfg,
+        AscendAllToAllTokenDispatcher.Config,
+        fused_permute=fused_permute,
+        mxfp8_all_to_all=mxfp8_all_to_all,
+    )

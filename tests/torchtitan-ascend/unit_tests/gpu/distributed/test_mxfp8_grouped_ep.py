@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""Ascend 950 grouped MXFP8 GEMM and stock dispatcher EP2 tests."""
+"""Ascend 950 grouped MXFP8 GEMM and EP2 dispatcher tests."""
 
 import logging
 import math
@@ -18,6 +18,7 @@ from torchtitan.models.common.moe.token_dispatcher import (
     LocalTokenDispatcher,
 )
 
+from torchtitan_ascend.overrides.common.moe.token_dispatcher import npu_token_dispatcher
 from torchtitan_ascend.overrides.quantization.mxfp8 import MXFP8_BLOCK_SIZE, MXFP8_DTYPE
 from torchtitan_ascend.overrides.quantization.mxfp8.grouped import (
     AscendMXFP8GroupedLinear,
@@ -332,7 +333,7 @@ def _build_experts(dispatcher, w13_E2FD, w2_EDF):
         ),
         w2=group(group_size=_NUM_EXPERTS, in_features=_HIDDEN, out_features=_DIM),
         activation_fn=SiTUGLU.Config(beta=4.0, linear_beta=25.0),
-        token_dispatcher=dispatcher.Config(num_experts=_NUM_EXPERTS, top_k=_TOP_K),
+        token_dispatcher=dispatcher,
     ).build()
     # The dispatcher runs across the HCCL group. Model construction uses the
     # same parameter layout as the post-EP shard (global config, local weight).
@@ -342,7 +343,7 @@ def _build_experts(dispatcher, w13_E2FD, w2_EDF):
     return experts
 
 
-def _run_experts(experts, x_TD, scores_TK, ids_TK, counts_E, dy_TD):
+def _run_experts(experts, x_TD, scores_TK, ids_TK, routing_map_TE, dy_TD):
     trace = []
 
     def record(_module, args, output):
@@ -354,7 +355,7 @@ def _run_experts(experts, x_TD, scores_TK, ids_TK, counts_E, dy_TD):
         project.register_forward_hook(record) for project in (experts.w13, experts.w2)
     ]
     try:
-        output_TD = experts(x_TD, scores_TK, ids_TK, counts_E)
+        output_TD = experts(x_TD, scores_TK, ids_TK, routing_map_TE)
         output_TD.backward(dy_TD)
         torch.npu.synchronize()
     finally:
@@ -365,7 +366,11 @@ def _run_experts(experts, x_TD, scores_TK, ids_TK, counts_E, dy_TD):
 
 @pytest.mark.multi_gpu
 @pytest.mark.parametrize("empty_rank", [False, True], ids=["mixed", "empty-rank"])
-def test_mxfp8_native_dispatcher_ep2(ep2_runtime, empty_rank):
+@pytest.mark.parametrize("mxfp8_a2a", [False, True], ids=["bf16-a2a", "mxfp8-a2a"])
+@pytest.mark.parametrize("fused_permute", [False, True], ids=["native", "fused"])
+def test_mxfp8_native_dispatcher_ep2(
+    ep2_runtime, empty_rank, mxfp8_a2a, fused_permute, monkeypatch
+):
     rank, mesh, device = ep2_runtime
     generator = torch.Generator().manual_seed(42)
     third_expert = 2 if empty_rank else 5
@@ -388,33 +393,97 @@ def test_mxfp8_native_dispatcher_ep2(ep2_runtime, empty_rank):
     local_tokens = slice(rank * 24, (rank + 1) * 24)
     num_local_experts = _NUM_EXPERTS // 2
     local_experts = slice(rank * num_local_experts, (rank + 1) * num_local_experts)
-    counts_E = torch.bincount(ids_TK.flatten(), minlength=_NUM_EXPERTS)
-    local_ids_TK = ids_TK[local_tokens]
-    local_counts_E = torch.bincount(local_ids_TK.flatten(), minlength=_NUM_EXPERTS)
-    set_spmd_meshes(dense_mesh=mesh, sparse_mesh=mesh, dense_sp_enabled=False)
-    actual = _build_experts(
-        AllToAllTokenDispatcher, w13_E2FD[local_experts], w2_EDF[local_experts]
+    routing_map_TE = torch.zeros(len(ids_TK), _NUM_EXPERTS, dtype=torch.bool).scatter_(
+        1, ids_TK, True
     )
+    counts_E = routing_map_TE.sum(dim=0)
+    set_spmd_meshes(dense_mesh=mesh, sparse_mesh=mesh, dense_sp_enabled=False)
+    dispatcher = AllToAllTokenDispatcher.Config(num_experts=_NUM_EXPERTS, top_k=_TOP_K)
+    if fused_permute or mxfp8_a2a:
+        dispatcher = npu_token_dispatcher(
+            dispatcher, fused_permute=fused_permute, mxfp8_all_to_all=mxfp8_a2a
+        )
+    experts = _build_experts(
+        dispatcher,
+        w13_E2FD[local_experts],
+        w2_EDF[local_experts],
+    )
+    if mxfp8_a2a:
+        from torchao.prototype.moe_training.ep import a2a_combine, a2a_dispatch
+
+        expert_grads = []
+
+        def record_expert_grad(_module, _args, output):
+            output.register_hook(expert_grads.append)
+
+        experts.w2.register_forward_hook(record_expert_grad)
+        payloads = []
+        exchange = a2a_dispatch.all_to_all_single
+
+        def record_exchange(tokens, **kwargs):
+            payloads.append((tokens.dtype, tokens.size(-1)))
+            return exchange(tokens, **kwargs)
+
+        monkeypatch.setattr(a2a_dispatch, "all_to_all_single", record_exchange)
+        monkeypatch.setattr(a2a_combine, "all_to_all_single", record_exchange)
+
     with set_current_spmd_mesh(mesh):
         out_TD, dx_TD, dscores_TK, actual_trace = _run_experts(
-            actual,
+            experts,
             x_TD[local_tokens],
             scores_TK[local_tokens],
-            local_ids_TK.to(device, torch.int32),
-            local_counts_E.to(device),
+            ids_TK[local_tokens].to(device, torch.int32),
+            routing_map_TE[local_tokens].to(device),
             dy_TD[local_tokens],
         )
 
     # Stable global sorting starts with rank-major rows. This fixes the order
     # of each 32-token block for the single-device weight gradient reference.
     set_spmd_meshes(dense_mesh=mesh, sparse_mesh=None, dense_sp_enabled=False)
-    reference = _build_experts(LocalTokenDispatcher, w13_E2FD, w2_EDF)
+    reference = _build_experts(
+        LocalTokenDispatcher.Config(num_experts=_NUM_EXPERTS, top_k=_TOP_K),
+        w13_E2FD,
+        w2_EDF,
+    )
+    if mxfp8_a2a:
+        from torchao_ascend.patches.torchao.prototype.moe_training.ep.common import (
+            _npu_to_mxfp8_dim0,
+        )
+
+        assert len(expert_grads) == 1
+        for tensor in (actual_trace[0][0], expert_grads[0]):
+            assert type(tensor) is torch.Tensor
+            assert tensor.dtype == torch.bfloat16
+
+        fp8 = [(MXFP8_DTYPE, _DIM), (torch.uint8, _DIM // MXFP8_BLOCK_SIZE)]
+        bf16 = [(torch.bfloat16, _DIM)]
+        assert payloads == fp8 + bf16 + fp8 + bf16
+
+        def round_trip(tokens_RD):
+            data, scales = _npu_to_mxfp8_dim0(
+                tokens_RD.contiguous(), scaling_mode="floor"
+            )
+            factors = torch.exp2(scales.view(torch.uint8).float() - 127)
+            blocks = data.float().unflatten(-1, (-1, MXFP8_BLOCK_SIZE))
+            return (blocks * factors.unsqueeze(-1)).flatten(-2).bfloat16()
+
+        # Rowwise quantization commutes with dispatch sorting. Combine's
+        # inverse exchange quantizes after routing scores have been applied.
+        quantized_TD = round_trip(x_TD)
+        assert not torch.equal(x_TD, quantized_TD)
+        x_TD = quantized_TD
+
+        def quantize_combine_grad(_module, _args, output):
+            output.register_hook(round_trip)
+
+        reference.w2.register_forward_hook(quantize_combine_grad)
+
     ref_out_TD, ref_dx_TD, ref_dscores_TK, ref_trace = _run_experts(
         reference,
         x_TD,
         scores_TK,
         ids_TK.to(device, torch.int32),
-        counts_E.to(device),
+        routing_map_TE.to(device),
         dy_TD,
     )
 
@@ -433,7 +502,7 @@ def test_mxfp8_native_dispatcher_ep2(ep2_runtime, empty_rank):
         _assert_relative_l2(
             output, ref_output[local_rows], label=f"{label} {name} output", limit=0.01
         )
-        grad = getattr(actual, name).weight.grad
+        grad = getattr(experts, name).weight.grad
         ref_grad = getattr(reference, name).weight.grad[local_experts]
         _assert_relative_l2(
             grad, ref_grad, label=f"{label} {name} weight gradient", limit=0.01
