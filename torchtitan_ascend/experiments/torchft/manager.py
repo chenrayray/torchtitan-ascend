@@ -17,8 +17,8 @@ import torch.distributed as dist
 import torchft
 from torch.distributed._composable.fsdp.fully_shard import FSDPModule
 
-from torchft_ascend.extensions.manager import ManagerEx
-from torchft_ascend.extensions.process_group import ProcessGroupHCCLEx
+from torchft_ascend.manager import Manager
+from torchft_ascend.process_group import ProcessGroupHCCL
 from torchtitan.experiments.torchft.config.job_config import FaultTolerance
 from torchtitan.experiments.torchft.manager import TorchFTManager
 
@@ -67,7 +67,7 @@ class NPUTorchFTManager(TorchFTManager):
 
     if TYPE_CHECKING:
         # TorchFT is optional in base CI; inherited members redeclared for the type checker.
-        manager: ManagerEx
+        manager: Manager
         enabled: bool
 
     @dataclass(kw_only=True, slots=True)
@@ -83,9 +83,7 @@ class NPUTorchFTManager(TorchFTManager):
         use_async_quorum: bool = False
         quorum_timeout_seconds: int = 300
         """Vote deadline; must cover state export/load and a dead peer's full restart recycle."""
-        device_recovery_timeout_seconds: int = 60
         max_consecutive_hccl_recoveries: int = 3
-        quorum_warmup_timeout_seconds: int = 90
 
     @staticmethod
     def validate_config(config: Config) -> None:
@@ -105,8 +103,6 @@ class NPUTorchFTManager(TorchFTManager):
             raise ValueError("replica_id must be between 0 and group_size - 1")
         if (
             config.quorum_timeout_seconds <= 0
-            or config.device_recovery_timeout_seconds <= 0
-            or config.quorum_warmup_timeout_seconds <= 0
             or config.max_consecutive_hccl_recoveries <= 0
         ):
             raise ValueError(
@@ -119,14 +115,10 @@ class NPUTorchFTManager(TorchFTManager):
         self.replica_id = config.replica_id
         # Required by the optimizer container interface; quorum runs synchronously below.
         self.use_async_quorum = False
-        self.process_group = ProcessGroupHCCLEx(
-            timedelta(milliseconds=config.process_group_timeout_ms),
-            warmup_timeout=timedelta(seconds=config.quorum_warmup_timeout_seconds),
-            recovery_timeout=timedelta(seconds=config.device_recovery_timeout_seconds),
-            # Post-recovery canary: fails a worker with an unusable device so torchrun restarts it.
-            canary_timeout=timedelta(seconds=15),
+        self.process_group = ProcessGroupHCCL(
+            timedelta(milliseconds=config.process_group_timeout_ms)
         )
-        self._manager = ManagerEx(
+        self._manager = Manager(
             pg=self.process_group,
             min_replica_size=config.min_replica_size,
             load_state_dict=None,

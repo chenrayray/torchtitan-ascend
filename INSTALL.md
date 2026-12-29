@@ -100,7 +100,7 @@ source .venv/bin/activate
 | --- | --- |
 | MXFP8 / HIF8 / W4A8 量化 | `uv pip install -c constraints.txt --override overrides.txt -e '.[quant]'` |
 | HyperParallel | `uv pip install -c constraints.txt --override overrides.txt -e '.[hyper-parallel]'`。需要补丁的 FSDP2 配方直接按[补丁说明](fixes/README.md#hyperparallel-fsdp2)安装。 |
-| TorchFT | 在 aarch64 上先按 [TorchFT 源码构建步骤](https://gitcode.com/Ascend/torchft-ascend/blob/10a932dcfebdeeb416d039aefb26ac27be7278fc/INSTALL.md)准备 Rust 和 protoc，再回到本仓执行 `uv pip install -c constraints.txt --override overrides.txt -e '.[ft]'` 一并安装 torchft 及其 Ascend 插件。 |
+| TorchFT | 在 aarch64 上先按 [TorchFT 源码构建步骤](https://gitcode.com/Ascend/torchft-ascend/blob/8170c79c72beb12667dc0f120e6ab256513531d7/INSTALL.md)准备 Rust 和 protoc，再回到本仓执行 `uv pip install -c constraints.txt --override overrides.txt -e '.[ft]'` 一并安装 torchft 及其 Ascend 插件。 |
 | FSDPTurbo | `uv pip install -c constraints.txt --override overrides.txt -e '.[fsdpturbo]'` |
 | TileKernels 和 TileLang | `uv pip install -c constraints.txt --override overrides.txt -e '.[tilekernels]'` |
 | MoonEP / DSA 训练算子 | 分别按 [MoonEP 安装说明](docs/models/kimi_k3.md#安装-moonep可选)和 [DSA 算子构建步骤](docs/models/kimi_k3_1.md#安装-dsa-训练算子)安装。 |

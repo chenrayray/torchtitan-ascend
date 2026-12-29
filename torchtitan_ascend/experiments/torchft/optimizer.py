@@ -14,8 +14,7 @@ from typing import Any, TYPE_CHECKING
 from torchtitan.experiments.torchft.optimizer import TorchFTOptimizersContainer
 
 if TYPE_CHECKING:
-    from torchft_ascend.extensions.manager import ManagerEx
-    from torchft_ascend.extensions.recovery.hccl import HcclRecovery
+    from torchft_ascend.manager import Manager
 
     from .manager import NPUTorchFTManager
 
@@ -25,8 +24,8 @@ class NPUTorchFTOptimizersContainer(TorchFTOptimizersContainer):
 
     # optimizers is set by the Any-typed base constructor; all redeclared for the type checker.
     optimizers: Any
-    hccl_recovery: "HcclRecovery"
-    _transaction_manager: "ManagerEx"
+    hccl_recovery: Any
+    _transaction_manager: "Manager"
 
     @dataclass(kw_only=True, slots=True)
     class Config(TorchFTOptimizersContainer.Config):

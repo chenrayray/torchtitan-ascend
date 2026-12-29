@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 import torch
 from torch.distributed._composable.fsdp.fully_shard import FSDPModule
@@ -22,8 +22,7 @@ if TYPE_CHECKING:
     from torch import nn
     from torch.distributed.checkpoint.stateful import Stateful
 
-    from torchft_ascend.extensions.manager import ManagerEx
-    from torchft_ascend.extensions.recovery.hccl import HcclRecovery
+    from torchft_ascend.manager import Manager
     from torchtitan.components.optim import LRSchedulersContainer
 
 logger = logging.getLogger(__name__)
@@ -60,9 +59,9 @@ def reset_rejected_moe_state(model_parts):
 class StepRecovery:
     def __init__(
         self,
-        hccl: HcclRecovery,
+        hccl: Any,
         *,
-        manager: ManagerEx,
+        manager: Manager,
         model_parts: list[nn.Module],
         train_state: Stateful,
         lr_schedulers: LRSchedulersContainer,

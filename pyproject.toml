@@ -27,8 +27,9 @@ hyper-parallel = [
     "hyper-parallel @ git+https://gitcode.com/MindSpore/hyper-parallel.git@ec4a291d8590c581dd0fbc55b2eab2db883bb7e1",
 ]
 ft = [
-    "torchft @ git+https://github.com/meta-pytorch/torchft.git@eff90963bcbb7d85313308fabffd365d449bc93f",
-    "torchft-ascend @ git+https://gitcode.com/Ascend/torchft-ascend.git@10a932dcfebdeeb416d039aefb26ac27be7278fc",
+    # v0.3.1: the release torchft-ascend master anchors to.
+    "torchft @ git+https://github.com/meta-pytorch/torchft.git@v0.3.1",
+    "torchft-ascend @ git+https://gitcode.com/Ascend/torchft-ascend.git@8170c79c72beb12667dc0f120e6ab256513531d7",
     # torchft imports LoggingHandler, removed in OpenTelemetry SDK 1.46.
     "opentelemetry-sdk<1.46",
 ]

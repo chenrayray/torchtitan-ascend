@@ -13,7 +13,7 @@ from typing import Any, TYPE_CHECKING
 
 import torch
 
-from torchft_ascend.extensions.manager import ManagerEx
+from torchft_ascend.manager import Manager
 from torchtitan.components.data.types import TrainingMicrobatch
 from torchtitan.distributed import utils as dist_utils
 from torchtitan.experiments.torchft.checkpoint import TorchFTCheckpointManager
@@ -68,8 +68,8 @@ class NPUFaultTolerantTrainer(FaultTolerantTrainer):
         if not isinstance(ft_manager, NPUTorchFTManager):
             raise TypeError("NPUFaultTolerantTrainer requires NPUTorchFTManager")
         manager = ft_manager.manager
-        if not isinstance(manager, ManagerEx):
-            raise TypeError("NPUFaultTolerantTrainer requires ManagerEx")
+        if not isinstance(manager, Manager):
+            raise TypeError("NPUFaultTolerantTrainer requires Manager")
         if not isinstance(engine.optim.optimizers, NPUTorchFTOptimizersContainer):
             raise TypeError(
                 "NPUFaultTolerantTrainer requires NPUTorchFTOptimizersContainer"
