@@ -12,7 +12,8 @@ from torchtitan.config.parallelism import ParallelismConfig
 if TYPE_CHECKING:
     from torchtitan_ascend.experiments.torchft.trainer import NPUFaultTolerantTrainer
 
-# Recipe topology defaults; FT_* env vars (docs/ft.md §2) override at launch.
+# FT_* environment variables override these topology defaults at launch.
+# See torchtitan_ascend/experiments/torchft/README.md.
 GROUP_SIZE = 2
 # Planned maximum when a scale-out third replica joins; every replica must agree on it.
 SCALE_OUT_GROUP_SIZE = 3
@@ -40,9 +41,9 @@ def ft_config(
     """Wrap a model recipe factory into the NPU TorchFT trainer config (FT_* env vars override).
 
     The shard degree is fixed on one ParallelismConfig before the factory builds
-    the base config, and that same instance reaches the trainer (the upstream
-    ``_llama3_torchft_config`` pattern). Pass ``parallelism`` to keep a model's
-    non-shard topology, e.g. Qwen3's sequence parallel.
+    the base config, and that same instance reaches the trainer. Pass
+    ``parallelism`` to keep a model's non-shard topology, e.g. Qwen3's sequence
+    parallelism.
     """
     from torchtitan.experiments.torchft.optimizer import TorchFTOptim
 

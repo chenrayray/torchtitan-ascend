@@ -101,6 +101,7 @@
 
 - [安装指南](INSTALL.md)：镜像构建、本机安装与可选依赖。
 - [模型与配方](docs/models/README.md)：模型依赖、数据准备与训练配置。
+- [容错训练（TorchFT）](torchtitan_ascend/experiments/torchft/README.md)：双副本启动、故障恢复与扩容。
 - [性能采集](docs/profiling.md)：性能采集与内存快照。
 - [运行测试](CONTRIBUTING.md#运行测试) · [CI 镜像与用例运行](ci/OVERVIEW.zh.md)：检查前提、执行方式与覆盖范围。
 

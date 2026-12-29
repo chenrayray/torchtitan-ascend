@@ -43,8 +43,11 @@ def kimi_k3_ft_replica_1() -> "NPUFaultTolerantTrainer.Config":
 
 
 def kimi_k3_ft_replica_2() -> "NPUFaultTolerantTrainer.Config":
-    """Scale-out joiner: raises the planned group size (commit policy stays two-replica); all
-    members must agree on it — launch the whole group with GROUP_SIZE=3 (docs/ft.md §2)."""
+    """Join a three-replica group that can train with two active replicas.
+
+    Set FT_GROUP_SIZE=3 for all replicas from the start.
+    See torchtitan_ascend/experiments/torchft/README.md.
+    """
     config = ft_config(
         kimi_k3_debugmodel_npu,
         2,
