@@ -25,6 +25,7 @@ import torch.nn.functional as F
 from torch.distributed._functional_collectives import all_to_all_single, wait_tensor
 from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.tensor import DTensor, Shard
+from torch.utils.weak import WeakTensorKeyDictionary
 
 from torchtitan.components.optim import Adam, OptimizersContainer
 from torchtitan.config import derive, override
@@ -72,18 +73,16 @@ class VocabRowGrad:
         self._pending = None
 
 
-# Parameters are looked up by identity; the optimizer is built after the table
-# moved to host storage, so the registry is populated by then.
-_LEDGERS: dict[int, tuple[torch.nn.Parameter, VocabRowGrad]] = {}
+# Look up by identity without extending the lifetime of the host table shard.
+_LEDGERS = WeakTensorKeyDictionary()
 
 
 def _register(param: torch.nn.Parameter, ledger: VocabRowGrad) -> None:
-    _LEDGERS[id(param)] = (param, ledger)
+    _LEDGERS[param] = ledger
 
 
 def ledger_of(param: torch.Tensor) -> VocabRowGrad | None:
-    entry = _LEDGERS.get(id(param))
-    return entry[1] if entry is not None and entry[0] is param else None
+    return _LEDGERS.get(param)
 
 
 class _HostLookup(torch.autograd.Function):
