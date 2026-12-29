@@ -130,8 +130,8 @@ stages:
     name: CodeCheck
     select: selected_by_default
     jobs:
-      CodeCheck_pre_commit:
-        name: CodeCheck_pre_commit
+      pre-commit:
+        name: pre-commit
         if: ${{ jobs.Detect_file_changes.outputs.need_build_ut == 'yes' }}
         runs-on: [ self-hosted, x86, cpu=16 ]
         container:
@@ -204,7 +204,7 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               path: pr-merge
-          - name: Run unit tests
+          - name: UT_step
             run: bash "$ATOMGIT_WORKSPACE/pr-merge/ci/run-testlist.sh" cpu
 
       UT_A2_1:
@@ -218,7 +218,7 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               path: pr-merge
-          - name: Run unit tests
+          - name: UT_step
             run: bash "$ATOMGIT_WORKSPACE/pr-merge/ci/run-testlist.sh" a2-1card
 
       UT_A2_2:
@@ -232,7 +232,7 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               path: pr-merge
-          - name: Run unit tests
+          - name: UT_step
             run: bash "$ATOMGIT_WORKSPACE/pr-merge/ci/run-testlist.sh" a2-2card
 
       UT_A2_8:
@@ -246,7 +246,7 @@ stages:
             with:
               ref: refs/merge-requests/${{ env.pr_id }}/merge
               path: pr-merge
-          - name: Run unit tests
+          - name: UT_step
             run: bash "$ATOMGIT_WORKSPACE/pr-merge/ci/run-testlist.sh" a2-8card
 
 
