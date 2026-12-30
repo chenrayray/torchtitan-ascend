@@ -110,7 +110,7 @@ For the complete list, see the [models and recipes index](docs/models/README.md)
 - [Installation guide](INSTALL.en.md): environment, dependencies, and minimal run verification.
 - [Models and recipes](docs/models/README.md): model dependencies, data preparation, and training configuration.
 - [Profiling](docs/profiling.md): performance collection and memory snapshots.
-- [Test entry points](CONTRIBUTING.md#现有测试入口) · [CI images and test case execution](ci/OVERVIEW.zh.md): prerequisites for the checks, execution methods, and coverage.
+- [Test entry points](CONTRIBUTING.md#运行测试) · [CI images and test case execution](ci/OVERVIEW.zh.md): prerequisites for the checks, execution methods, and coverage.
 
 **Development and extension**
 
@@ -126,7 +126,7 @@ Join the **[Ascend for PyTorch Distributed SIG](https://gitcode.com/Ascend/commu
 
 You are welcome to improve the documentation, join the verification work, and submit code. You can also contribute documentation and configuration checks that meet the dependency conditions without an NPU.
 
-Start with the [contributing guide](CONTRIBUTING.md). Read the [development guidelines](AGENTS.md). Complete the [static checks and related tests](CONTRIBUTING.md#3-验证改动) for the scope of your changes. Record the actual verification results in your [PR](CONTRIBUTING.md#4-提交-pr).
+Start with the [contributing guide](CONTRIBUTING.md). Read the [development guidelines](AGENTS.md). Complete the [static checks and related tests](CONTRIBUTING.md#运行测试) for the scope of your changes. Record the actual verification results in your [PR](CONTRIBUTING.md#提交-pull-request).
 
 ## Disclaimer
 

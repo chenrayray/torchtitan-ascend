@@ -1,0 +1,78 @@
+name: Mirror GitCode and publish documentation
+
+on:
+  push:
+    branches: [docs/vitepress]
+  schedule:
+    - cron: '19 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: documentation-pages
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'chenrayray/torchtitan-ascend' && github.ref == 'refs/heads/docs/vitepress'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.sync.outputs.revision }}
+    steps:
+      - name: Fast-forward mirror branches and copy tags
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git clone --bare https://gitcode.com/chenrayray/torchtitan-ascend.git mirror.git
+          cd mirror.git
+          revision=$(git rev-parse refs/heads/docs/vitepress)
+          git -c credential.helper='!gh auth git-credential' push --atomic \
+            "https://github.com/$GITHUB_REPOSITORY.git" \
+            'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*'
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: mirror
+    if: github.event_name != 'schedule' || needs.mirror.outputs.revision != github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.mirror.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci
+        working-directory: website
+      - run: npm run build
+        working-directory: website
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: website/.vitepress/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
