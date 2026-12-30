@@ -9,7 +9,7 @@ import unittest
 
 import torch
 
-from torchtitan.distributed.local_compile import apply_local_compile
+from torchtitan.distributed.local_compile import LocalCompileConfig
 from torchtitan.models.common.activation import SiTUGLU
 
 _DEVICE = torch.accelerator.current_accelerator().type
@@ -20,10 +20,10 @@ class TestSiTUGLULocalCompile(unittest.TestCase):
     def setUp(self):
         self.enterContext(torch.random.fork_rng(device_type=_DEVICE))
         torch.manual_seed(0)
-        apply_local_compile(["fused_binary_activation"])
+        LocalCompileConfig(regions=["fused_binary_activation"]).apply()
 
     def tearDown(self):
-        apply_local_compile([])
+        LocalCompileConfig().apply()
         torch._dynamo.reset()
 
     def test_forward_and_backward_emit_triton(self):

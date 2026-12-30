@@ -38,6 +38,7 @@ from torchtitan.components.data.types import TrainingMicrobatch
 from torchtitan.components.optim import AdamW, OptimizersContainer
 from torchtitan.components.renderer import from_renderers
 from torchtitan.components.validator import Validator
+from torchtitan.config import PrecisionConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.config.transform import apply_transforms, ContextParallelTransform
 from torchtitan.distributed.activation_remat import (
@@ -51,6 +52,8 @@ from torchtitan.models.common.attention.cp_attention import (
     UlyssesFlexInnerAttention,
     UlyssesVarlenInnerAttention,
 )
+from torchtitan.observability.metrics import TensorBoardLogger
+from torchtitan.observability.profiler import KinetoTraceProfiler
 from torchtitan.observability.sdc_replayer import SDCReplayer, SDCReplayMismatch
 from torchtitan.trainer import Trainer
 from torchtitan.training_engine import TrainingEngine
@@ -74,19 +77,19 @@ logger = logging.getLogger(__name__)
 class SDCReplayMismatchTrainingEngine(TrainingEngine):
     """Inject a gradient mismatch into the first SDC replay execution."""
 
-    model_parts: list[torch.nn.Module]
-
     def __init__(
         self,
         config: TrainingEngine.Config,
         *,
         model_config: BaseModel.Config,
+        precision: PrecisionConfig,
         max_num_documents: int | None,
         output_dir: str,
     ) -> None:
         super().__init__(
             config,
             model_config=model_config,
+            precision=precision,
             max_num_documents=max_num_documents,
             output_dir=output_dir,
         )
@@ -111,7 +114,7 @@ class SDCReplayMismatchTrainingEngine(TrainingEngine):
             return loss
 
         with torch.no_grad():
-            for model_part in cast(TrainingEngine, self).model_parts:
+            for model_part in self.model_parts:
                 for parameter in model_part.parameters():
                     if parameter.grad is None:
                         continue
@@ -178,7 +181,7 @@ def deepseek_v3_debugmodel_sdc_replay_mismatch() -> Trainer.Config:
     return config
 
 
-def llama3_debugmodel_sdc_replay_cuda_graph() -> Trainer.Config:
+def llama3_debugmodel_sdc_replay_accelerator_graph() -> Trainer.Config:
     config = llama3_debugmodel(seq_len=2048)
     config.debug.deterministic = True
     config.debug.seed = 42
@@ -190,8 +193,11 @@ def llama3_debugmodel_sdc_replay_cuda_graph() -> Trainer.Config:
 def llama3_debugmodel_default() -> Trainer.Config:
     config = llama3_debugmodel(seq_len=2048)
     _set_spmd_typechecking(config, typechecking=True)
-    config.profiler.enable_profiling = True
-    config.metrics.enable_tensorboard = True
+    # TODO: re-enable once rocprofiler-sdk stops deadlocking in queue
+    # interposition when Kineto starts tracing (rocm10.1/gfx950 hangs at step 2).
+    if torch.version.hip is None:
+        config.profiler.trace = KinetoTraceProfiler.Config()
+    config.metrics.loggers = [TensorBoardLogger.Config()]
     return config
 
 
@@ -262,7 +268,7 @@ def llama3_debugmodel_hf_checkpoint_load() -> Trainer.Config:
     )
     config.checkpointer.initial_load_path = os.path.join(
         test_output_dir,
-        "hf_checkpoint/step-10/",
+        "hf_checkpoint/exports/step-10/",
     )
     config.checkpointer.initial_load_model_only = True
     config.checkpointer.initial_load_in_hf = True
@@ -343,13 +349,13 @@ def muse_glimmer_debugmodel_pp2_interleaved_1f1b_send_budget() -> Trainer.Config
     return _muse_glimmer_debugmodel_pp2_max_outstanding_sends("Interleaved1F1B")
 
 
-def muse_glimmer_debugmodel_fsdp2_pp2_optimizer_cuda_graph() -> Trainer.Config:
+def muse_glimmer_debugmodel_fsdp2_pp2_optimizer_accelerator_graph() -> Trainer.Config:
     config = muse_glimmer_debugmodel_fsdp2_pp2_deferred_gradient_reduction()
     config.optim.enable_accelerator_graph = True
     return config
 
 
-def muse_glimmer_debugmodel_fsdp2_optimizer_cuda_graph() -> Trainer.Config:
+def muse_glimmer_debugmodel_fsdp2_optimizer_accelerator_graph() -> Trainer.Config:
     config = muse_glimmer_debugmodel_fsdp2_deferred_gradient_reduction()
     config.optim.enable_accelerator_graph = True
     return config
@@ -390,17 +396,9 @@ def llama3_debugmodel_fsdp2_tp2_pp2_save() -> Trainer.Config:
 def llama3_debugmodel_fsdp2_tp2_pp2_load() -> Trainer.Config:
     config = llama3_debugmodel_fsdp2_tp2_pp2_save()
     config.training.steps = 20
-    return config
-
-
-def llama3_debugmodel_fsdp2_tp2_pp2() -> Trainer.Config:
-    config = llama3_debugmodel(seq_len=2048)
-    _set_spmd_typechecking(config, typechecking=False)
-    config.parallelism.pipeline_parallel_degree = 2
-    config.parallelism.num_pp_microbatches = 8
-    config.parallelism.data_parallel_shard_degree = 2
-    config.parallelism.tensor_parallel_degree = 2
-    config.training.num_tokens_per_microbatch_per_dp_rank = 2048
+    # Resume device moments into half pinned host, half device moments.
+    optimizers = config.optim.optimizer.optimizers
+    optimizers[0] = replace(optimizers[0], moment_cpu_offload_fraction=0.5)
     return config
 
 
@@ -463,7 +461,7 @@ def llama3_debugmodel_pp2_custom_csv() -> Trainer.Config:
 def muse_glimmer_debugmodel_optimizer_bf16_states() -> Trainer.Config:
     config = muse_glimmer_debugmodel(seq_len=2048)
     _set_spmd_typechecking(config, typechecking=True)
-    config.training.mixed_precision_reduce = "float32"
+    config.precision.reduce_dtype = "float32"
     config.optim.optimizer = OptimizersContainer.Config(
         optimizers=[AdamW.Config(pattern=r".*", moment_dtype="bfloat16")]
     )
@@ -651,7 +649,7 @@ def llama3_debugmodel_gradient_accumulation() -> Trainer.Config:
     return config
 
 
-def muse_glimmer_debugmodel_fsdp2_per_group_cuda_graph() -> Trainer.Config:
+def muse_glimmer_debugmodel_fsdp2_per_group_accelerator_graph() -> Trainer.Config:
     """Three fixed accumulation groups with FSDP degree 2.
 
     GPU unit tests cover changing group counts.
@@ -675,7 +673,7 @@ def muse_glimmer_debugmodel_fsdp2_deferred_gradient_reduction() -> Trainer.Confi
     return config
 
 
-def muse_glimmer_debugmodel_shared_eval_cuda_graph() -> Trainer.Config:
+def muse_glimmer_debugmodel_shared_eval_accelerator_graph() -> Trainer.Config:
     """Train and validate with shared graph workspace on two FSDP ranks."""
     config = muse_glimmer_debugmodel(seq_len=128)
     config.debug.deterministic = True
@@ -807,12 +805,11 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
     sdc_replay_disabled = not get_device_name().startswith("Ascend950")
     return [
         IntegrationTestDefinition(
-            configs=[llama3_debugmodel_sdc_replay_cuda_graph],
-            test_descr="SDC replay with CUDA graphs",
-            test_name="sdc_replay_cuda_graph",
+            configs=[llama3_debugmodel_sdc_replay_accelerator_graph],
+            test_descr="SDC replay with accelerator graphs",
+            test_name="sdc_replay_accelerator_graph",
             disabled=sdc_replay_disabled,
             ngpu=1,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[deepseek_v3_debugmodel_sdc_replay_mismatch],
@@ -823,7 +820,6 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             # Cross-rank mismatch propagation (all_reduce + all_gather_object)
             # requires real collectives.
             use_real_pg=True,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[llama3_debugmodel_default],
@@ -895,7 +891,6 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             disabled=True,  # NPU: HCCL does not support split_group
             ngpu=4,
             use_real_pg=True,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[
@@ -906,24 +901,21 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             test_name="pp_max_outstanding_sends",
             ngpu=2,
             use_real_pg=True,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
-            configs=[muse_glimmer_debugmodel_fsdp2_pp2_optimizer_cuda_graph],
-            test_descr="FSDP+PP forward-backward and optimizer CUDA graphs",
-            test_name="fsdp_pp_optimizer_cuda_graph",
+            configs=[muse_glimmer_debugmodel_fsdp2_pp2_optimizer_accelerator_graph],
+            test_descr="FSDP+PP forward-backward and optimizer accelerator graphs",
+            test_name="fsdp_pp_optimizer_accelerator_graph",
             disabled=True,  # NPU: HCCL does not support split_group
             ngpu=4,
             use_real_pg=True,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
-            configs=[muse_glimmer_debugmodel_fsdp2_optimizer_cuda_graph],
-            test_descr="FSDP forward-backward and optimizer CUDA graphs",
-            test_name="fsdp_optimizer_cuda_graph",
+            configs=[muse_glimmer_debugmodel_fsdp2_optimizer_accelerator_graph],
+            test_descr="FSDP forward-backward and optimizer accelerator graphs",
+            test_name="fsdp_optimizer_accelerator_graph",
             ngpu=2,
             use_real_pg=True,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[llama3_debugmodel_tp2_pp2_gpipe],
@@ -938,14 +930,6 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             ],
             test_descr="PP+DP+TP 3D test with save/load resume ckpt",
             test_name="pp_dp_tp",
-            ngpu=8,
-            use_real_pg=True,
-        ),
-        IntegrationTestDefinition(
-            configs=[llama3_debugmodel_fsdp2_tp2_pp2],
-            test_descr="PP+DP+TP 3D test",
-            test_name="3d",
-            disabled=True,  # NPU: HCCL does not support split_group
             ngpu=8,
             use_real_pg=True,
         ),
@@ -1027,7 +1011,6 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             test_descr="Ulysses CP with varlen attention",
             test_name="cp_ulysses_varlen",
             ngpu=2,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[llama3_debugmodel_fsdp2_ulysses_cp2_varlen],
@@ -1035,7 +1018,6 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             test_name="fsdp+cp_ulysses_varlen",
             ngpu=4,
             use_real_pg=True,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[llama3_debugmodel_fsdp2_tp2_ulysses_cp2_varlen],
@@ -1043,7 +1025,6 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             test_name="fsdp+tp+cp_ulysses_varlen",
             ngpu=8,
             use_real_pg=True,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[llama3_debugmodel_ddp2_cp2],
@@ -1085,18 +1066,16 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             ngpu=2,
         ),
         IntegrationTestDefinition(
-            configs=[muse_glimmer_debugmodel_fsdp2_per_group_cuda_graph],
-            test_descr="Per-group CUDA graph replay with FSDP accumulation",
-            test_name="fsdp_per_group_cuda_graph",
+            configs=[muse_glimmer_debugmodel_fsdp2_per_group_accelerator_graph],
+            test_descr="Per-group accelerator graph replay with FSDP accumulation",
+            test_name="fsdp_per_group_accelerator_graph",
             ngpu=2,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
-            configs=[muse_glimmer_debugmodel_shared_eval_cuda_graph],
-            test_descr="Shared train and eval CUDA graphs with FSDP",
-            test_name="shared_eval_cuda_graph",
+            configs=[muse_glimmer_debugmodel_shared_eval_accelerator_graph],
+            test_descr="Shared train and eval accelerator graphs with FSDP",
+            test_name="shared_eval_accelerator_graph",
             ngpu=2,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[muse_glimmer_debugmodel_fsdp2_deferred_gradient_reduction],
@@ -1104,7 +1083,6 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             test_name="fsdp_deferred_gradient_reduction",
             ngpu=2,
             use_real_pg=True,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[llama3_debugmodel_validation_tp2_cp2_pp2],
@@ -1136,7 +1114,6 @@ def build_features_test_list() -> list[IntegrationTestDefinition]:
             test_descr="FSDP+VARLEN_ATTN + selective AC",
             test_name="fsdp+varlen_attn+per_op_sac",
             ngpu=4,
-            skip_rocm_test=True,
             use_real_pg=True,
         ),
         IntegrationTestDefinition(

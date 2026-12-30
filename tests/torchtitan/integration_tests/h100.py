@@ -143,7 +143,7 @@ def qwen35_debugmodel_mm_allgather_kv_cp2() -> Trainer.Config:
     )
 
 
-def qwen35_debugmodel_mm_ulysses_cp2() -> Trainer.Config:
+def qwen35_debugmodel_mm_ulysses_tp2_cp2() -> Trainer.Config:
     from torchtitan.config.transform import apply_transforms, ContextParallelTransform
     from torchtitan.models.common.attention import FlexInnerAttention
     from torchtitan.models.common.attention.cp_attention import (
@@ -157,6 +157,8 @@ def qwen35_debugmodel_mm_ulysses_cp2() -> Trainer.Config:
     config = qwen35_debugmodel(attn_backend="flex")
     _set_spmd_typechecking(config, typechecking=True)
     config.parallelism.data_parallel_shard_degree = 1
+    # 1 TP-local KV head on 2 CP ranks exercises Ulysses KV head copies.
+    config.parallelism.tensor_parallel_degree = 2
     config.parallelism.context_parallel_degree = 2
     config.parallelism.context_parallel_load_balancer = None
     config.training.disable_accelerator_graphs = True
@@ -186,15 +188,12 @@ def build_h100_tests_list() -> list[IntegrationTestDefinition]:
             test_name="fsdp_symm_mem",
             disabled=True,  # NPU: symmetric memory is unavailable
             ngpu=2,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[deepseek_v3_debugmodel_hybridep_fsdp4_ep2],
             test_descr="DeepSeek V3 FSDP+HybridEP",
-            test_name="deepseek_v3_fsdp+hybridep",
+            test_name="fsdp+hybridep",
             ngpu=4,
-            # deep_ep/NVSHMEM is CUDA-only, so skip on ROCm.
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[llama3_debugmodel_dist_gemm_tp2],
@@ -203,15 +202,12 @@ def build_h100_tests_list() -> list[IntegrationTestDefinition]:
             test_name="dist_gemm",
             disabled=True,  # NPU: symmetric memory is unavailable
             ngpu=4,
-            # symmetric memory is CUDA-only.
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[qwen3_moe_deepep_fsdp4_ep4],
             test_descr="Qwen3 FSDP+DeepEP",
             test_name="qwen3_fsdp+deepep",
             ngpu=4,
-            skip_rocm_test=True,
         ),
         IntegrationTestDefinition(
             configs=[qwen35_debugmodel_moe_lora],
@@ -240,9 +236,9 @@ def build_h100_tests_list() -> list[IntegrationTestDefinition]:
             ngpu=2,
         ),
         IntegrationTestDefinition(
-            configs=[qwen35_debugmodel_mm_ulysses_cp2],
+            configs=[qwen35_debugmodel_mm_ulysses_tp2_cp2],
             test_descr="Qwen3.5 multimodal Ulysses context parallelism",
             test_name="qwen3_5_mm_ulysses_cp",
-            ngpu=2,
+            ngpu=4,
         ),
     ]

@@ -6,6 +6,7 @@
 # LICENSE file in the root directory of this source tree.
 
 import unittest
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -50,17 +51,18 @@ pytestmark = pytest.mark.skipif(
 
 def _metadata():
     boundaries = torch.tensor([0, 32, 64], device="npu", dtype=torch.int32)
-    return VarlenAttentionMetadata(boundaries, boundaries, 32, 32)
+    return VarlenAttentionMetadata(
+        cu_seq_q=boundaries, cu_seq_k=boundaries, max_q=32, max_k=32
+    )
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("upcast_qk", [False, True])
-@pytest.mark.parametrize("causal", [False, True])
-def test_forward_backward_precision(dtype, upcast_qk, causal):
+@pytest.mark.parametrize("window_size", [(-1, -1), (-1, 0), (7, 0)])
+def test_forward_backward_precision(dtype, upcast_qk, window_size):
     torch.manual_seed(42)
-    attention = VarlenInnerAttention.Config(
-        window_size=(-1, 0) if causal else (-1, -1)
-    ).build()
+    left, right = window_size
+    attention = VarlenInnerAttention.Config().build()
     inputs = [
         torch.randn(
             64,
@@ -73,17 +75,25 @@ def test_forward_backward_precision(dtype, upcast_qk, causal):
         for index in range(3)
     ]
     reference_inputs = [x.detach().cpu().double().requires_grad_() for x in inputs]
-    actual = attention(*inputs, attention_metadata=_metadata())
+    metadata = replace(_metadata(), window_size=window_size)
+    actual = attention(*inputs, attention_metadata=metadata)
     reference_q, reference_k, reference_v = (
         x.reshape(2, 32, 4, 64).transpose(1, 2) for x in reference_inputs
     )
     with sdpa_kernel(SDPBackend.MATH):
+        indices = torch.arange(32, device="cpu")
+        mask = None
+        if left >= 0:
+            mask = (indices[:, None] >= indices[None, :]) & (
+                indices[:, None] - indices[None, :] <= left
+            )
         expected = (
             F.scaled_dot_product_attention(
                 reference_q,
                 reference_k,
                 reference_v,
-                is_causal=causal,
+                is_causal=left == -1 and right == 0,
+                attn_mask=mask,
             )
             .transpose(1, 2)
             .reshape(64, 4, 64)

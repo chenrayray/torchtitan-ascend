@@ -125,6 +125,8 @@ class TestKDAContextParallelMetadata(unittest.TestCase):
             fragments=[[(0, 1), (3, 4)], [(1, 3)]],
             cp_rank=0,
             device=varlen.cu_seq_q.device,
+            slots=2,
+            max_subsequences=3,
             conv_history=3,
         )
 

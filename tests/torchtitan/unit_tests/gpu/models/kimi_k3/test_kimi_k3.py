@@ -8,6 +8,8 @@
 import unittest
 from dataclasses import replace
 
+from functools import partial
+
 import torch
 from torch.nn.attention.flex_attention import BlockMask
 
@@ -24,11 +26,15 @@ from torchtitan.models.common.attention import (
 from torchtitan.models.common.attention.kda import KDA, KDAKernel
 from torchtitan.models.common.feed_forward import DenseFeedForward
 from torchtitan.models.kimi_k3.attention import KimiMLAAttention
-from torchtitan.models.kimi_k3.flavors import _kimi_k3_config, _vision_encoder_config
+from torchtitan.models.kimi_k3.flavors import (
+    kimi_k3_config,
+    mla_config,
+    vision_encoder_config,
+)
 from torchtitan.models.kimi_k3.model import KimiK3Model
 from torchtitan.models.kimi_k3.moe import KimiLatentMoE
 from torchtitan.models.kimi_k3.state_dict_adapter import KimiK3StateDictAdapter
-from torchtitan_recipes.tests.models.kimi_k3 import _dist_muon_optimizer
+from torchtitan_recipes.models.kimi_k3 import dist_muon_optimizer
 
 from torchtitan_ascend.overrides.common.attention.kda import AscendKDAKernel
 
@@ -36,7 +42,7 @@ from torchtitan_ascend.overrides.common.attention.kda import AscendKDAKernel
 def _small_model_config(*, attn_backend: str = "flex") -> KimiK3Model.Config:
     """Build a reduced KDA+MLA, dense+MoE, multimodal Kimi K3 config."""
     dim = 64
-    return _kimi_k3_config(
+    return kimi_k3_config(
         parallelism=ParallelismConfig(),
         max_context_length=128,
         dim=dim,
@@ -58,7 +64,7 @@ def _small_model_config(*, attn_backend: str = "flex") -> KimiK3Model.Config:
         num_experts=2,
         top_k=1,
         num_shared_experts=1,
-        vision_encoder=_vision_encoder_config(
+        vision_encoder=vision_encoder_config(
             text_dim=dim,
             dim=48,
             qkv_dim=48,
@@ -71,7 +77,7 @@ def _small_model_config(*, attn_backend: str = "flex") -> KimiK3Model.Config:
             init_pos_emb_width=2,
             max_num_frames=1,
         ),
-        attn_backend=attn_backend,
+        full_attention_config_factory=partial(mla_config, attn_backend=attn_backend),
     )
 
 
@@ -183,7 +189,7 @@ class TestKimiK3(unittest.TestCase):
             ),
             model_config,
         )
-        optimizer = _dist_muon_optimizer(
+        optimizer = dist_muon_optimizer(
             model_config,
             muon_lr=1e-3,
             adamw_lr=1e-3,
@@ -254,7 +260,7 @@ class TestKimiK3(unittest.TestCase):
         assert attention_metadata[kda_backend].varlen is not None
         torch.testing.assert_close(
             attention_metadata[kda_backend].varlen.cu_seq_q,
-            torch.tensor([0, 4], dtype=torch.int32),
+            torch.tensor([0, 4], dtype=torch.int32, device="cpu"),
         )
 
     def test_padded_tail_is_one_kda_segment(self):
@@ -281,7 +287,7 @@ class TestKimiK3(unittest.TestCase):
         assert masks[kda_backend].varlen is not None
         torch.testing.assert_close(
             masks[kda_backend].varlen.cu_seq_q,
-            torch.tensor([0, 3, 7, 12], dtype=torch.int32),
+            torch.tensor([0, 3, 7, 12], dtype=torch.int32, device="cpu"),
         )
 
     @unittest.skipIf(
@@ -324,7 +330,14 @@ class TestKimiK3(unittest.TestCase):
         kernel = derive(
             KDAKernel.Config(lower_bound=lower_bound), AscendKDAKernel.Config
         ).build()
-        actual_BLHV = kernel(*actual_inputs)
+        # The NPU kernel consumes a single packed sequence. Keep the two
+        # independent reference states to check the reset at token 64.
+        packed = [value.flatten(0, 1).unsqueeze(0) for value in actual_inputs[:5]]
+        actual_BLHV = kernel(
+            *packed,
+            *actual_inputs[5:],
+            cu_seqlens=torch.tensor([0, 64, 128], dtype=torch.int32, device="npu"),
+        ).view_as(actual_inputs[2])
         expected_BLHV = _kda_recurrent_reference(
             *expected_inputs,
             lower_bound=lower_bound,

@@ -10,7 +10,7 @@ import unittest
 import torch
 import torch.nn.functional as F
 
-from torchtitan.distributed.local_compile import apply_local_compile
+from torchtitan.distributed.local_compile import LocalCompileConfig
 from torchtitan.models.common.activation import ClampedSwiGLU, SiTUGLU, SwiGLU
 
 _DEVICE = torch.accelerator.current_accelerator().type
@@ -21,10 +21,10 @@ class TestSwiGLULocalCompile(unittest.TestCase):
     def setUp(self):
         self.enterContext(torch.random.fork_rng(device_type=_DEVICE))
         torch.manual_seed(0)
-        apply_local_compile(["fused_binary_activation"])
+        LocalCompileConfig(regions=["fused_binary_activation"]).apply()
 
     def tearDown(self):
-        apply_local_compile([])
+        LocalCompileConfig().apply()
         torch._dynamo.reset()
 
     def test_forward_and_backward_emit_triton(self):
@@ -169,7 +169,7 @@ class TestSwiGLULocalCompile(unittest.TestCase):
 
     def test_gpt_oss_forward_and_backward_match_reference(self):
         limit = 2.0
-        swiglu = ClampedSwiGLU.Config(swiglu_limit=limit).build()
+        swiglu = ClampedSwiGLU.Config(limit=limit).build()
         gate = torch.randn(
             64,
             128,

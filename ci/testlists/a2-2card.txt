@@ -25,3 +25,21 @@ tests/unit_tests/gpu/models/common/test_quantile_balance.py::TestQuantileBalanci
 tests/unit_tests/gpu/models/common/test_tensor_parallel_feed_forward.py::TestTensorParallelFeedForwardNumerics::test_matches_unsharded_with_and_without_sequence_parallel
 tests/unit_tests/gpu/models/common/test_tensor_parallel_feed_forward.py::TestTensorParallelFeedForwardNumerics::test_shared_expert_without_sp_reduces_at_parent_boundary
 tests/unit_tests/gpu/models/common/test_tensor_parallel_feed_forward.py::TestTensorParallelFeedForwardNumerics::test_shared_expert_with_sp_reduce_scatters_at_w2_boundary
+
+# --- tests/unit_tests/gpu/distributed/test_remat_all_to_all.py (3 cases) ---
+tests/unit_tests/gpu/distributed/test_remat_all_to_all.py::TestAllToAllRematRegions::test_collective_replay_follows_region_policy
+tests/unit_tests/gpu/distributed/test_remat_all_to_all.py::TestAllToAllRematRegions::test_saved_w2_output_is_not_retained_under_ep
+tests/unit_tests/gpu/distributed/test_remat_all_to_all.py::TestAllToAllRematRegions::test_torchao_padded_dispatch_matches_unpadded
+
+# --- tests/unit_tests/gpu/models/common/test_varlen_attention.py (1 cases) ---
+tests/unit_tests/gpu/models/common/test_varlen_attention.py::TestVarlenUlyssesNumerics::test_packed_forward_backward_matches_unsharded
+
+# --- tests/unit_tests/gpu/models/flux/test_flux_attention.py (1 cases) ---
+tests/unit_tests/gpu/models/flux/test_flux_attention.py::TestFluxVarlenContextParallel::test_gathered_kv_preserves_batch_boundaries
+
+# --- tests/unit_tests/gpu/models/kimi_k2_7/test_qk_clip.py (2 cases) ---
+tests/unit_tests/gpu/models/kimi_k2_7/test_qk_clip.py::QKClipDistributedTest::test_reduces_head_maxima_and_clips_local_dtensor_weights
+tests/unit_tests/gpu/models/kimi_k2_7/test_qk_clip.py::QKClipDistributedTest::test_weight_scaling_is_communication_free
+
+# --- tests/unit_tests/gpu/models/qwen3_5/test_offset_rmsnorm.py (1 cases) ---
+tests/unit_tests/gpu/models/qwen3_5/test_offset_rmsnorm.py::TestOffsetRMSNormTensorParallel::test_compiled_qk_norm

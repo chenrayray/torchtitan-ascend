@@ -8,7 +8,7 @@
 import pytest
 import torch
 
-from torchtitan.distributed.local_compile import apply_local_compile
+from torchtitan.distributed.local_compile import LocalCompileConfig
 from torchtitan.models.muse_spark import build_model_config
 
 
@@ -34,34 +34,37 @@ def test_attention_region_matches_eager(region, layer_id):
     attention = layer.attention.build().npu()
     num_tokens, num_heads, num_kv_heads = 64, attention.n_heads, attention.n_kv_heads
     head_dim = attention.head_dim
-    query_TNH = torch.randn(
-        num_tokens, num_heads, head_dim, device="npu", dtype=torch.bfloat16
-    )
     if region == "muse_spark_attention_qk":
         positions_T = torch.arange(num_tokens, device="npu")
 
-        def fn(query_TNH, key_TKH):
-            return attention._prepare_query_and_key(query_TNH, key_TKH, positions_T)
+        def fn(qkv):
+            return attention._prepare_query_key_value(qkv, positions_T)
 
-        key_TKH = torch.randn(
-            num_tokens, num_kv_heads, head_dim, device="npu", dtype=torch.bfloat16
+        qkv = torch.randn(
+            num_tokens,
+            (num_heads + 2 * num_kv_heads) * head_dim,
+            device="npu",
+            dtype=torch.bfloat16,
         )
-        inputs_ = (query_TNH, key_TKH)
+        inputs_ = (qkv,)
     else:
         fn = attention._flatten_attention_output
+        query_TNH = torch.randn(
+            num_tokens, num_heads, head_dim, device="npu", dtype=torch.bfloat16
+        )
         gate_TO = torch.randn(
             num_tokens, num_heads * head_dim, device="npu", dtype=torch.bfloat16
         )
         inputs_ = (query_TNH, gate_TO)
 
     try:
-        apply_local_compile([])
+        LocalCompileConfig().apply()
         reference = _run(fn, [t.float() for t in inputs_])
         expected = _run(fn, inputs_)
-        apply_local_compile([region])
+        LocalCompileConfig(regions=[region]).apply()
         actual = _run(fn, inputs_)
     finally:
-        apply_local_compile([])
+        LocalCompileConfig().apply()
 
     # The compiled region rounds to bf16 once at the end, eager rounds between ops,
     # so the two differ by a few bf16 ulps. Check the compiled path is at least as
@@ -81,7 +84,7 @@ def test_rmsnorm_region_matches_eager():
     stream_TD = torch.randn(64, norm.normalized_shape[0], device="npu")
 
     def norm_and_weight_grad(regions):
-        apply_local_compile(regions)
+        LocalCompileConfig(regions=regions).apply()
         norm.weight.grad = None
         return [*_run(norm, (stream_TD,)), norm.weight.grad]
 
@@ -89,7 +92,7 @@ def test_rmsnorm_region_matches_eager():
         expected = norm_and_weight_grad([])
         actual = norm_and_weight_grad(["muse_spark_rmsnorm"])
     finally:
-        apply_local_compile([])
+        LocalCompileConfig().apply()
 
     for actual_tensor, expected_tensor in zip(actual, expected, strict=True):
         torch.testing.assert_close(actual_tensor, expected_tensor, atol=2e-2, rtol=2e-2)

@@ -59,8 +59,7 @@ def kimi_k3_debugmodel_mm() -> Trainer.Config:
     config = kimi_k3_debugmodel(
         attn_backend="flex", parallelism=ParallelismConfig(expert_parallel_degree=2)
     )
-    # DistMuon rejects TP-produced _StridedShard storage, so the TP coverage
-    # keeps AdamW; kimi_k3_debugmodel_mm_muon covers the default optimizer.
+    # AdamW TP baseline; kimi_k3_debugmodel_mm_muon covers the default optimizer.
     config.optim.optimizer = OptimizersContainer.Config(
         optimizers=[AdamW.Config(pattern=r".*", lr=8e-4)]
     )
@@ -107,7 +106,7 @@ def kimi_k3_debugmodel_fsdp2_tp2_ep2_pp2_vpp4() -> Trainer.Config:
     from torchtitan.distributed.pipeline_parallel import (
         _generate_llm_fqn_per_model_part,
     )
-    from torchtitan.models.kimi_k3.model import KimiK3Model
+    from torchtitan.models.kimi_k3.model import KimiK3MultimodalModel
 
     from torchtitan_recipes.tests.models.kimi_k3 import kimi_k3_debugmodel
 
@@ -131,14 +130,12 @@ def kimi_k3_debugmodel_fsdp2_tp2_ep2_pp2_vpp4() -> Trainer.Config:
         parallelism.pipeline_parallel_first_stage_less_layers,
         parallelism.pipeline_parallel_last_stage_less_layers,
     )
-    split[0][:0] = KimiK3Model.pipeline_first_stage_module_fqns
-    split[-1].extend(KimiK3Model.pipeline_last_stage_module_fqns)
+    split[0][:0] = KimiK3MultimodalModel.pipeline_first_stage_module_fqns
+    split[-1].extend(KimiK3MultimodalModel.pipeline_last_stage_module_fqns)
     parallelism.pipeline_parallel_module_fqns_per_model_part = split
-    # DistMuon does not support tensor parallelism yet (#3353), so this cell
-    # keeps AdamW the way kimi_k3_debugmodel_mm does.
-    config.optim.optimizer = OptimizersContainer.Config(
-        optimizers=[AdamW.Config(pattern=r".*", lr=8e-4)]
-    )
+    # Keeps the recipe's DistMuon with its CTA cap: covers the TP compute
+    # layouts, QK-Clip on TP-local heads, and transport group creation across
+    # interleaved stages.
     npu_changes(config)
     return config
 
@@ -209,7 +206,7 @@ def build_b200_tests_list() -> list[IntegrationTestDefinition]:
             ngpu=2,
             golden_numerics_path="tests/assets/losses/real_pg/kimi_k3_b200.txt",
             loss_compare_seed_config=kimi_k3_debugmodel_mm,
-            disabled=True or _FLEX_DISABLED,  # NPU: loss mismatch
+            disabled=True,  # NPU: loss mismatch
         ),
         IntegrationTestDefinition(
             configs=[kimi_k3_debugmodel_fsdp2_tp2_ep2_pp2_vpp4],
@@ -239,7 +236,7 @@ def build_b200_tests_list() -> list[IntegrationTestDefinition]:
                 deepseek_v3_debugmodel_dist_moe_mxfp8_fsdp2_ep2_vmm,
             ],
             test_descr="Eager BF16, MXFP8, and VMM Dist-MoE with FSDP and EP",
-            test_name="dist_moe_eager_fsdp_ep_cudagraph",
+            test_name="dist_moe_eager_fsdp_ep_accelerator_graph",
             disabled=True,  # NPU: dist_moe requires an SM100+ CUDA device
             ngpu=2,
             use_real_pg=True,
@@ -247,7 +244,7 @@ def build_b200_tests_list() -> list[IntegrationTestDefinition]:
         IntegrationTestDefinition(
             configs=[deepseek_v3_debugmodel_dist_moe_mxfp8_fsdp2_ep2_pp2],
             test_descr="Eager MXFP8 Dist-MoE PP with BF16 reduction",
-            test_name="dist_moe_eager_fsdp_ep_pp_cudagraph",
+            test_name="dist_moe_eager_fsdp_ep_pp_accelerator_graph",
             disabled=True,  # NPU: dist_moe requires an SM100+ CUDA device
             ngpu=4,
             use_real_pg=True,

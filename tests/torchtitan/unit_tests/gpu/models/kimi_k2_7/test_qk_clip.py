@@ -167,7 +167,7 @@ class QKClipTest(unittest.TestCase):
         ).build(model_parts=[model])
         reduction_mesh = cast(
             DeviceMesh,
-            SimpleNamespace(size=lambda: 1),
+            SimpleNamespace(size=lambda: 1, mesh=torch.tensor([0])),
         )
 
         def get_mesh(mesh_name: str) -> DeviceMesh:
@@ -186,6 +186,7 @@ class QKClipTest(unittest.TestCase):
         mock_qk_clip.assert_called_once_with(
             [model],
             reduction_mesh=reduction_mesh,
+            reduction_ranks=frozenset({0}),
         )
 
 
@@ -263,6 +264,7 @@ class QKClipDistributedTest(_DTensorTestBase):
         qk_clip(
             [model],
             reduction_mesh=mesh,
+            reduction_ranks=frozenset(mesh.mesh.tolist()),
         )
 
         local_scale = 0.5 if self.rank == 0 else 0.25
@@ -360,7 +362,11 @@ class QKClipDistributedTest(_DTensorTestBase):
             model.add_module(f"layer_{layer_id}", attention)
 
         with CommDebugMode() as comm_mode:
-            qk_clip([model], reduction_mesh=mesh)
+            qk_clip(
+                [model],
+                reduction_mesh=mesh,
+                reduction_ranks=frozenset(mesh.mesh.tolist()),
+            )
 
         collectives = {
             str(op): count for op, count in comm_mode.get_comm_counts().items() if count
