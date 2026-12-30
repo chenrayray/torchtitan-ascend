@@ -14,79 +14,11 @@ from torchtitan_ascend.models.kimi_k3_1.dsa import (
     Indexer,
     KimiDSALatentAttention,
 )
+from torchtitan_ascend.overrides.common.attention.sparse_flash import (
+    AscendSparseFlashAttention,
+)
 
 _CAUSAL = 3
-_ABSORBED_MLA = 2
-_TOKEN_BLOCK = 1
-
-
-class _SparseFlashAttention(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, q, kv, q_tail, k_tail, indices, cu_q, cu_k, scale):
-        import torch_npu
-
-        out, maximum, total = torch_npu.npu_sparse_flash_attention(
-            q,
-            kv,
-            kv,
-            indices,
-            scale,
-            actual_seq_lengths_query=cu_q,
-            actual_seq_lengths_kv=cu_k,
-            query_rope=q_tail,
-            key_rope=k_tail,
-            sparse_block_size=_TOKEN_BLOCK,
-            layout_query="TND",
-            layout_kv="TND",
-            sparse_mode=_CAUSAL,
-            attention_mode=_ABSORBED_MLA,
-            return_softmax_lse=True,
-        )
-        ctx.save_for_backward(
-            q, kv, q_tail, k_tail, indices, cu_q, cu_k, out, maximum, total
-        )
-        ctx.scale = scale
-        ctx.mark_non_differentiable(maximum, total)
-        return out, maximum, total
-
-    @staticmethod
-    def backward(ctx, d_out, _d_maximum, _d_total):
-        import torch_npu
-
-        (
-            q,
-            kv,
-            q_tail,
-            k_tail,
-            indices,
-            cu_q,
-            cu_k,
-            out,
-            maximum,
-            total,
-        ) = ctx.saved_tensors
-        dq, dk, dv, dq_tail, dk_tail = torch_npu.npu_sparse_flash_attention_grad(
-            q,
-            kv,
-            kv,
-            indices,
-            d_out.contiguous(),
-            out,
-            maximum,
-            total,
-            ctx.scale,
-            _TOKEN_BLOCK,
-            query_rope=q_tail,
-            key_rope=k_tail,
-            actual_seq_qlen=cu_q,
-            actual_seq_kvlen=cu_k,
-            layout="TND",
-            sparse_mode=_CAUSAL,
-            attention_mode=_ABSORBED_MLA,
-        )
-        # Passing value=None on CANN 9.2 and 9.3 drops the value contribution.
-        dkv = (dk.float() + dv.float()).to(kv.dtype)
-        return dq, dkv, dq_tail, dk_tail, None, None, None, None
 
 
 def _packed_key_offsets(
@@ -168,7 +100,7 @@ class AscendDSALatentAttention(KimiDSALatentAttention):
             torch.gt(slots_K[None, :], query_positions_T[:, None]), -1
         )
         local_TK = torch.where(empty_T[:, None], safe_TK, local_TK)
-        out_THL, maximum_1TH, total_1TH = _SparseFlashAttention.apply(
+        out_THL, maximum_1TH, total_1TH = AscendSparseFlashAttention.apply(
             q_latent_THL.contiguous(),
             kv_latent_TL.unsqueeze(1).contiguous(),
             q_shared_THR.contiguous(),
